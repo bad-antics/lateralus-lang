@@ -24,7 +24,7 @@ lateralus test examples/advent_of_code/2024/day01.ltl   # verify answer
 
 | Year | Days solved   | File                                        |
 |------|---------------|---------------------------------------------|
-| 2024 | 1, 2, 3       | [`2024/`](2024/)                            |
+| 2024 | 1..25 (all)   | [`2024/`](2024/)                            |
 | 2023 | 1, 2, 3, 4, 5 | [`2023/`](2023/)                            |
 
-Want to fill in the rest? See [`BOUNTIES.md`](../../BOUNTIES.md) — AoC-2024 complete set is a $500 bounty.
+Advent of Code 2024 is fully solved across all 25 days with self-contained embedded inputs and regression tests (`@test`). For additional challenges, see [`BOUNTIES.md`](../../BOUNTIES.md).
