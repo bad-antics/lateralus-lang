@@ -247,11 +247,14 @@ def main(argv=None) -> int:
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry", default=None, help="Registry URL or path")
 
     # publish  (v1.7)
     pub_p = sub.add_parser("publish", help="Publish package to registry")
     pub_p.add_argument("--dry-run", action="store_true",
                        help="Preview without uploading")
+    pub_p.add_argument("--registry", default=None, help="Registry URL or path")
+    pub_p.add_argument("--token", default=None, help="Auth token")
 
     # serve  (v2.2)
     serve_p = sub.add_parser("serve", help="Serve .ltlml docs as HTML pages")
@@ -712,19 +715,23 @@ print(f"\n  {_passed} passed  {_failed} failed")
                   file=sys.stderr)
             return 1
         manifest = ProjectManifest.from_file(manifest_path)
-        dep = Dependency(
-            name=ns.package,
-            version=getattr(ns, "version", "*"),
-            path=getattr(ns, "path", None),
-            git=getattr(ns, "git", None),
-        )
-        if getattr(ns, "dev", False):
-            manifest.dev_dependencies[ns.package] = dep
-        else:
-            manifest.dependencies[ns.package] = dep
-        manifest.save(manifest_path)
-        print(f"Added {ns.package}@{dep.version}")
-        return 0
+        from .package_manager import DependencyResolver
+        resolver = DependencyResolver(manifest_path.parent, registry=getattr(ns, "registry", None))
+        try:
+            entry = resolver.add_package(
+                manifest_path,
+                ns.package,
+                version_req=getattr(ns, "version", "*"),
+                registry=getattr(ns, "registry", None),
+                dev=getattr(ns, "dev", False),
+                path=getattr(ns, "path", None),
+                git=getattr(ns, "git", None),
+            )
+            print(f"✓ Added {ns.package}@{entry.version} into vendor/{ns.package}/")
+            return 0
+        except Exception as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
 
     elif ns.cmd == "publish":
         from .package_manager import PackageBundle, ProjectManifest, _find_manifest
@@ -734,18 +741,23 @@ print(f"\n  {_passed} passed  {_failed} failed")
             return 1
         manifest = ProjectManifest.from_file(manifest_path)
         bundle = PackageBundle.create(manifest_path.parent, manifest)
-        if getattr(ns, "dry_run", False):
+        res = bundle.publish(
+            manifest_path.parent,
+            registry=getattr(ns, "registry", None),
+            token=getattr(ns, "token", None),
+            dry_run=getattr(ns, "dry_run", False),
+        )
+        if res.get("status") == "dry-run":
             print(f"Would publish {bundle.name}@{bundle.version}")
             print(f"  Files: {len(bundle.files)}")
             print(f"  Size:  {bundle.size:,} bytes")
             print(f"  Integrity: {bundle.integrity}")
-            for f in bundle.files[:10]:
-                print(f"    {f}")
-            if len(bundle.files) > 10:
-                print(f"    ... and {len(bundle.files) - 10} more")
+        elif res.get("status") == "published":
+            print(f"✓ Published {bundle.name}@{bundle.version} to {res.get('registry')}")
+            print(f"  Integrity: {bundle.integrity}")
         else:
-            print(f"Publishing {bundle.name}@{bundle.version}")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            print(f"error: {res.get('error', 'publish failed')}", file=sys.stderr)
+            return 1
         return 0
 
     elif ns.cmd == "serve":
