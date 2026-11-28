@@ -185,9 +185,20 @@ pub fn lex_filter(expr: str) -> list {
         if c == "\"" {
             let start = i + 1
             i = start
-            while i < n && char_at(expr, i) != "\"" {
+            let closed = false
+            while i < n {
+                let ch = char_at(expr, i)
+                if ch == "\\" {
+                    i = i + 2
+                    continue
+                }
+                if ch == "\"" {
+                    closed = true
+                    break
+                }
                 i = i + 1
             }
+            if not closed { return [] }
             toks = toks + ["\"" + slice(expr, start, i) + "\""]
             i = i + 1
             continue
@@ -219,9 +230,11 @@ pub fn parse_filter(expr: str) -> map {
 
 pub fn parse_or(state: map) -> map {
     let left = parse_and(state)
+    if left == nil { return nil }
     while state["i"] < len(state["toks"]) && low(state["toks"][state["i"]]) == "or" {
         state["i"] = state["i"] + 1
         let right = parse_and(state)
+        if right == nil { return nil }
         let n = {}
         n["kind"]  = "or"
         n["left"]  = left
@@ -233,9 +246,11 @@ pub fn parse_or(state: map) -> map {
 
 pub fn parse_and(state: map) -> map {
     let left = parse_atom(state)
+    if left == nil { return nil }
     while state["i"] < len(state["toks"]) && low(state["toks"][state["i"]]) == "and" {
         state["i"] = state["i"] + 1
         let right = parse_atom(state)
+        if right == nil { return nil }
         let n = {}
         n["kind"]  = "and"
         n["left"]  = left
@@ -246,16 +261,20 @@ pub fn parse_and(state: map) -> map {
 }
 
 pub fn parse_atom(state: map) -> map {
+    if state["i"] >= len(state["toks"]) { return nil }
     let t = state["toks"][state["i"]]
     if t == "(" {
         state["i"] = state["i"] + 1
         let inner = parse_or(state)
-        // skip closing ")"
+        if inner == nil { return nil }
+        if state["i"] >= len(state["toks"]) { return nil }
+        if state["toks"][state["i"]] != ")" { return nil }
         state["i"] = state["i"] + 1
         return inner
     }
     let attr = t
     state["i"] = state["i"] + 1
+    if state["i"] >= len(state["toks"]) { return nil }
     let op = low(state["toks"][state["i"]])
     state["i"] = state["i"] + 1
     if op == "pr" {
@@ -264,6 +283,7 @@ pub fn parse_atom(state: map) -> map {
         n["attr"] = attr
         return n
     }
+    if state["i"] >= len(state["toks"]) { return nil }
     let val = state["toks"][state["i"]]
     state["i"] = state["i"] + 1
     // Strip surrounding quotes if any.
@@ -330,6 +350,7 @@ pub fn get_path(resource: map, path: str) -> str {
     let cur = resource
     let i = 0
     while i < len(parts) {
+        if not isinstance(cur, dict) { return "" }
         if not contains(keys(cur), parts[i]) { return "" }
         cur = cur[parts[i]]
         i = i + 1
