@@ -87,7 +87,11 @@ pub fn redirect_binding_url(xml: str, deflate_raw, relay_state: str,
     if relay_state != "" {
         params["RelayState"] = relay_state
     }
-    return destination + "?" + oauth2_form_encode(params)
+    let sep = "?"
+    if index_of(destination, "?") >= 0 {
+        sep = "&"
+    }
+    return destination + sep + oauth2_form_encode(params)
 }
 
 /// HTTP-POST binding — the XML is base64-encoded (no DEFLATE) and
@@ -161,13 +165,17 @@ pub fn attr_of(xml: str, local: str, attr: str) -> str {
         if start >= 0 {
             // Narrow to this element's opening tag.
             let tag_end = index_of_from(xml, ">", start)
-            let tag = slice(xml, start, tag_end)
-            let needle = " " + attr + "=\""
-            let a = index_of(tag, needle)
-            if a >= 0 {
-                let start_at = a + len(needle)
-                let to = index_of_from(tag, "\"", start_at)
-                return slice(tag, start_at, to)
+            if tag_end >= 0 {
+                let tag = slice(xml, start, tag_end)
+                let needle = " " + attr + "=\""
+                let a = index_of(tag, needle)
+                if a >= 0 {
+                    let start_at = a + len(needle)
+                    let to = index_of_from(tag, "\"", start_at)
+                    if to >= 0 {
+                        return slice(tag, start_at, to)
+                    }
+                }
             }
         }
         i = i + 1
@@ -188,18 +196,32 @@ pub fn index_of_from(s: str, needle: str, start_at: int) -> int {
 }
 
 pub fn between_tags(xml: str, local: str) -> str {
-    let candidates = ["<" + local + ">",
-                      "<saml:" + local + ">"]
+    let candidates = ["<" + local,
+                      "<saml:" + local,
+                      "<samlp:" + local]
     let i = 0
     while i < len(candidates) {
-        let start = index_of(xml, candidates[i])
-        if start >= 0 {
-            let content_start = start + len(candidates[i])
-            let close_tag = "</" + slice(candidates[i], 1, len(candidates[i]) - 1) + ">"
-            let end = index_of_from(xml, close_tag, content_start)
-            if end > 0 {
-                return slice(xml, content_start, end)
+        let prefix = candidates[i]
+        let cursor = 0
+        while cursor < len(xml) {
+            let start = index_of_from(xml, prefix, cursor)
+            if start < 0 { break }
+            let after = start + len(prefix)
+            if after < len(xml) {
+                let ch = char_at(xml, after)
+                if ch == ">" || ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+                    let tag_end = index_of_from(xml, ">", start)
+                    if tag_end >= 0 {
+                        let content_start = tag_end + 1
+                        let close_tag = "</" + slice(prefix, 1, len(prefix)) + ">"
+                        let end = index_of_from(xml, close_tag, content_start)
+                        if end > 0 {
+                            return slice(xml, content_start, end)
+                        }
+                    }
+                }
             }
+            cursor = start + 1
         }
         i = i + 1
     }
