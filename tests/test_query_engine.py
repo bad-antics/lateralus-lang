@@ -105,6 +105,20 @@ class TestBasicQuery:
         exists = Query().from_(USERS).where(lambda u: u["dept"] == "hr").exists()
         assert exists is False
 
+    def test_first_preserves_limit(self):
+        rows = [{"id": 1}, {"id": 2}]
+        query = Query().from_(rows).limit(2)
+        assert query.first() == {"id": 1}
+        assert query.execute() == rows
+        assert query.count() == 2
+
+    def test_exists_zero_limit_does_not_mutate(self):
+        rows = [{"id": 1}, {"id": 2}]
+        query = Query().from_(rows).limit(0)
+        assert query.exists() is False
+        assert query.first() is None
+        assert query.execute() == []
+
     def test_pluck(self):
         names = Query().from_(USERS).pluck("name")
         assert len(names) == 6
