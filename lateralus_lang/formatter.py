@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .compiler import Target, compile_file
+
 
 @dataclass
 class FormatConfig:
@@ -301,7 +303,12 @@ class LateralusFormatter:
 
 def format_file(path: Path, config: Optional[FormatConfig] = None,
                 check: bool = False, diff: bool = False) -> bool:
-    """Format a single file. Returns True if file was already formatted."""
+    """Format a parseable file. Returns False on skip or pending check/diff changes."""
+    result = compile_file(str(path), target=Target.CHECK)
+    if not result.ok:
+        print(f"  Skipped (does not parse): {path}", file=sys.stderr)
+        return False
+
     formatter = LateralusFormatter(config)
     original = path.read_text()
     formatted = formatter.format(original)
@@ -326,7 +333,7 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
 
     path.write_text(formatted)
     print(f"  Formatted: {path}")
-    return False
+    return True
 
 
 def main():
