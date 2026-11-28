@@ -23,6 +23,9 @@ pub fn read(archive: list) -> list {
         if all_zero(hdr) {
             return out
         }
+        if not valid_checksum_field(hdr) || checksum(hdr) != octal(hdr, 148, 8) {
+            panic("tar: bad header checksum")
+        }
         let entry = {}
         let name   = cstr(hdr, 0, 100)
         let prefix = cstr(hdr, 345, 155)
@@ -39,13 +42,20 @@ pub fn read(archive: list) -> list {
         entry["type"]  = cstr(hdr, 156, 1)
         entry["link"]  = cstr(hdr, 157, 100)
 
+        let size = entry["size"]
+        if size < 0 {
+            panic("tar: negative entry size")
+        }
         let data_start = i + bs
-        let data_end = data_start + entry["size"]
+        let data_end = data_start + size
+        if data_end > len(archive) {
+            panic("tar: truncated entry")
+        }
         entry["bytes"] = slice(archive, data_start, data_end)
         out = out + [entry]
 
         i = data_end
-        let rem = entry["size"] % bs
+        let rem = size % bs
         if rem != 0 {
             i = i + (bs - rem)
         }
@@ -95,9 +105,38 @@ pub fn write_entry(e: map) -> list {
         link = e["link"]
     }
 
+    let name_bytes = bytes_of(name)
+    let prefix = ""
+    let base = name
+    if len(name_bytes) > 255 {
+        panic("tar: path too long")
+    }
+    if len(name_bytes) > 100 {
+        let split = 0
+        let found = false
+        let k = 0
+        while k < len(name_bytes) {
+            if name_bytes[k] == 47 {
+                let pre_len = k
+                let base_len = len(name_bytes) - k - 1
+                if pre_len <= 155 && base_len <= 100 && base_len > 0 {
+                    split = k
+                    found = true
+                }
+            }
+            k = k + 1
+        }
+        if not found {
+            panic("tar: path too long")
+        }
+        prefix = bytes_to_str(slice(name_bytes, 0, split))
+        base = bytes_to_str(slice(name_bytes, split + 1, len(name_bytes)))
+    }
+
     // Build zero-filled header.
     let hdr = make_zeros(bs)
-    hdr = put_str(hdr, 0,   100, name)
+    hdr = put_str(hdr, 0,   100, base)
+    hdr = put_str(hdr, 345, 155, prefix)
     hdr = put_oct(hdr, 100, 8,   mode)
     hdr = put_oct(hdr, 108, 8,   0)
     hdr = put_oct(hdr, 116, 8,   0)
@@ -147,6 +186,34 @@ pub fn all_zero(b: list) -> bool {
         }
     }
     return true
+}
+
+pub fn valid_checksum_field(hdr: list) -> bool {
+    let i = 148
+    while i < 154 {
+        if hdr[i] < 48 || hdr[i] > 55 {
+            return false
+        }
+        i = i + 1
+    }
+    if hdr[154] != 0 && hdr[154] != 32 {
+        return false
+    }
+    return hdr[155] == 0 || hdr[155] == 32
+}
+
+pub fn checksum(hdr: list) -> int {
+    let sum = 0
+    let i = 0
+    while i < len(hdr) {
+        if i >= 148 && i < 156 {
+            sum = sum + 32
+        } else {
+            sum = sum + hdr[i]
+        }
+        i = i + 1
+    }
+    return sum
 }
 
 pub fn cstr(b: list, off: int, n: int) -> str {
