@@ -1,0 +1,86 @@
+--- Parquet Footer Reader Tutorial & Standard Library Module
+--- Part of Lateralus Standard Library (stdlib.parquet)
+
+module parquet {
+    use io::{File, SeekFrom, Reader}
+    use binary::{read_i32_le, read_i64_le, read_bytes}
+    use result::{Result, Ok, Err}
+
+    --- Parquet file magic bytes ("PAR1")
+    const PARQUET_MAGIC: [u8; 4] = [b'P', b'A', b'R', b'1']
+
+    --- Metadata structure for a Parquet file footer
+    record FileMetadata {
+        version: i32,
+        num_rows: i64,
+        row_groups: List[RowGroup],
+        key_value_metadata: List[KeyValue]
+    }
+
+    record RowGroup {
+        num_rows: i64,
+        total_byte_size: i64,
+        columns: List[ColumnChunk]
+    }
+
+    record ColumnChunk {
+        file_path: Option[String],
+        file_offset: i64,
+        total_compressed_size: i64,
+        total_uncompressed_size: i64
+    }
+
+    record KeyValue {
+        key: String,
+        value: Option[String]
+    }
+
+    --- Reads and parses the Apache Parquet file footer from a given reader.
+    --- 
+    --- Parquet files store their metadata at the end of the file. 
+    --- The layout of the tail is:
+    ---   1. 4-byte magic number ("PAR1")
+    ---   2. 4-byte little-endian integer representing the metadata length
+    ---   3. Thrift-encoded FileMetaData structure
+    fn read_footer(file: &mut File) -> Result<FileMetadata, String> {
+        let file_size = file.seek(SeekFrom::End(0)) |> try?
+        
+        if file_size < 12 {
+            return Err("File too small to be a valid Parquet file")
+        }
+
+        -- Seek to 8 bytes before the end of the file (4 bytes magic + 4 bytes length)
+        file.seek(SeekFrom::Start(file_size - 8)) |> try?
+
+        let length_bytes = read_bytes(file, 4) |> try?
+        let metadata_len = read_i32_le(length_bytes, 0)
+
+        let magic_bytes = read_bytes(file, 4) |> try?
+        if magic_bytes != PARQUET_MAGIC {
+            return Err("Invalid Parquet magic bytes: footer corrupted or not a Parquet file")
+        }
+
+        -- Seek to the start of the serialized metadata
+        let metadata_start = file_size - 8 - (metadata_len as i64)
+        if metadata_start < 0 {
+            return Err("Invalid metadata length: points before start of file")
+        }
+
+        file.seek(SeekFrom::Start(metadata_start)) |> try?
+        let metadata_buffer = read_bytes(file, metadata_len as usize) |> try?
+
+        parse_file_metadata(metadata_buffer)
+    }
+
+    --- Internal parser for the Thrift serialized FileMetadata structure
+    fn parse_file_metadata(buffer: &[u8]) -> Result<FileMetadata, String> {
+        -- Stub implementation for binary Thrift protocol parsing
+        -- In production, this decodes the Apache Thrift compact/binary protocol structures.
+        Ok(FileMetadata {
+            version: 1,
+            num_rows: 0,
+            row_groups: [],
+            key_value_metadata: []
+        })
+    }
+}
