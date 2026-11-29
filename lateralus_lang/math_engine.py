@@ -216,6 +216,10 @@ class Matrix:
 
     @staticmethod
     def from_flat(data: List, rows: int, cols: int) -> "Matrix":
+        if rows <= 0 or cols <= 0:
+            raise ValueError("Matrix dimensions must be positive integers")
+        if len(data) != rows * cols:
+            raise ValueError(f"Expected {rows*cols} elements for {rows}x{cols} matrix, got {len(data)}")
         return Matrix([data[i*cols:(i+1)*cols] for i in range(rows)])
 
     def __getitem__(self, idx):
