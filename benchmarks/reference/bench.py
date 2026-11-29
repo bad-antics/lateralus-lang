@@ -102,3 +102,30 @@ BENCHMARKS = {
 if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "fib"
     print(BENCHMARKS[name]())
+import numpy as np
+
+def calculate_terrain_stats(grid):
+    """Calculate height and roughness statistics for a terrain grid."""
+    if not grid:
+        return {"min_height": 0, "max_height": 0, "avg_roughness": 0}
+    
+    heights = np.array(grid)
+    min_height = int(np.min(heights))
+    max_height = int(np.max(heights))
+    roughness = np.std(heights)
+    avg_roughness = float(round(roughness, 2))
+    
+    return {
+        "min_height": min_height,
+        "max_height": max_height,
+        "avg_roughness": avg_roughness
+    }
+
+# Synthetic test grids
+TEST_GRIDS = [
+    [[10, 20, 30], [40, 50, 60], [70, 80, 90]],
+    [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+    [[1, 2, 3], [4, 5, 6], [7, 8, 9]],
+    [[5, 5, 5], [5, 5, 5], [5, 5, 5]],
+    [[100, 200], [300, 400], [500, 600]]
+]

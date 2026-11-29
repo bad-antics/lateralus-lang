@@ -184,5 +184,22 @@ def main() -> int:
     return 0
 
 
+def run_terrain_benchmark():
+    """Run terrain grid statistics benchmark with synthetic inputs."""
+    from benchmarks.reference.bench import calculate_terrain_stats, TEST_GRIDS
+    
+    results = []
+    
+    for i, grid in enumerate(TEST_GRIDS):
+        stats = calculate_terrain_stats(grid)
+        results.append({
+            "test_case": f"grid_{i+1}",
+            "input": grid,
+            "output": stats
+        })
+    
+    return json.dumps(results, indent=2)
+
+
 if __name__ == "__main__":
     sys.exit(main())
