@@ -665,7 +665,17 @@ def median(data: List[float]) -> float:
     n = len(s)
     if n % 2 == 1:
         return s[n // 2]
-    return (s[n // 2 - 1] + s[n // 2]) / 2
+        left = s[n // 2 - 1]
+        right = s[n // 2]
+        # Use safe averaging to avoid overflow for floats
+        if isinstance(left, float) and isinstance(right, float):
+            # Direct addition may overflow to inf; compute via halving if needed
+            avg = (left + right) / 2
+            if math.isinf(avg):
+                avg = left / 2 + right / 2
+            return avg
+        else:
+            return (left + right) / 2
 
 
 def variance(data: List[float], population: bool = False) -> float:
