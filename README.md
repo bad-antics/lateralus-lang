@@ -96,6 +96,14 @@ fn main() {
 - docs/ — Language specification, tutorials, and papers
 - tests/ — Test suite
 
+## Standard Library Modules
+
+### `stdlib/bloom` - Probabilistic Set Membership
+- [Tutorial](examples/bloom_tutorial.ltl) demonstrating URL deduplication and cache-miss protection
+- [Test Vectors](tests/stdlib_bloom_tutorial.ltl) validating zero false negatives, set operations, and false-positive rate bounds
+- Implements Kirsch–Mitzenmacher double-hashing with FNV-1a
+- Provides `optimal_params(n, fp_per_1000)` for sizing heuristics
+
 ## Standard Library Highlights
 
 Collections: HashMap, BTreeMap, Vec, LinkedList, BinaryHeap, Trie, SkipList, LRU Cache, BloomFilter
