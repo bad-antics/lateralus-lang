@@ -157,6 +157,10 @@ def gcd(a: int, b: int) -> int:
 
 
 def lcm(a: int, b: int) -> int:
+    """Return the least common multiple of a and b.
+    Handles zero correctly: lcm(0, x) == 0 for any integer x, matching math.lcm behavior."""
+    if a == 0 or b == 0:
+        return 0
     return abs(a * b) // gcd(a, b)
 
 
