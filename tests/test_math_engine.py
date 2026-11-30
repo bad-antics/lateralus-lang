@@ -252,6 +252,12 @@ class TestStatistics:
     def test_mean(self):
         assert mean([1, 2, 3, 4, 5]) == pytest.approx(3.0)
 
+    def test_mean_large_values(self):
+        # Identical large finite floats should not overflow
+        assert mean([1e308, 1e308]) == pytest.approx(1e308)
+        assert mean([-1e308, -1e308]) == pytest.approx(-1e308)
+        assert mean([1e308, -1e308]) == pytest.approx(0.0)
+
     def test_median_odd(self):
         assert median([1, 3, 5]) == 3
 
