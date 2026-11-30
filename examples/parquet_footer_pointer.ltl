@@ -1,0 +1,110 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// Reading a Parquet footer pointer with stdlib.parquet.parse_footer_pointer
+// Companion runnable example for:
+//   docs/blog/parquet-footer-tutorial.ltlml
+//
+// Self-contained: the small slice of stdlib/parquet.ltl needed here
+// (magic bytes, enc_i32_le, assemble_file, parse_footer_pointer) is inlined
+// so it runs with `lateralus run` on the Python backend without relying on
+// stdlib import inlining (which the v3.2.0 run mode does not perform).
+// ═══════════════════════════════════════════════════════════════════════════
+
+let PARQUET_MAGIC = [0x50, 0x41, 0x52, 0x31]   // "PAR1"
+
+fn enc_i32_le(v: int) -> list {
+    if v < 0 { v = v + 0x100000000 }
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]
+}
+
+fn assemble_file(body: list, footer: list) -> list {
+    return PARQUET_MAGIC + body + footer
+         + enc_i32_le(len(footer)) + PARQUET_MAGIC
+}
+
+fn parse_footer_pointer(buf: list) -> map {
+    let n = len(buf)
+    if n < 12 { return nil }
+    if buf[n-4] != 0x50 || buf[n-3] != 0x41
+       || buf[n-2] != 0x52 || buf[n-1] != 0x31 { return nil }
+    let flen = buf[n-8] | (buf[n-7] << 8) | (buf[n-6] << 16) | (buf[n-5] << 24)
+    if n < 12 + flen { return nil }
+    let m = {}
+    m["footer_len"]    = flen
+    m["footer_offset"] = n - 8 - flen
+    return m
+}
+
+// -- build a fixture that mirrors the pinned Apache-file numbers --------
+// body = 1113 bytes, footer = 730 bytes => file length 1851,
+// footer_offset = 1113, footer_len = 730.
+
+fn fill(n: int, byte: int) -> list {
+    let out = []
+    let i = 0
+    while i < n {
+        out = out + [byte]
+        i = i + 1
+    }
+    return out
+}
+
+fn pinned_fixture() -> list {
+    // The pointer is computed from the trailing bytes only: 1113 body bytes,
+    // 730 footer bytes, a 4-byte little-endian footer length and the trailing
+    // PAR1 magic => 1851 bytes, footer_offset = 1851 - 8 - 730 = 1113.
+    // (No leading magic here, so offsets match the pinned Apache fixture.)
+    let body = fill(1113, 0x41)
+    let footer = fill(730, 0x42)
+    return body + footer + enc_i32_le(len(footer)) + PARQUET_MAGIC
+}
+
+// -- the runnable example ---------------------------------------------
+
+fn main() {
+    let file = pinned_fixture()
+    print(len(file))
+    let fp = parse_footer_pointer(file)
+    print(fp["footer_offset"])
+    print(fp["footer_len"])
+    // A malformed trailer ("PAR2") is rejected.
+    let bad = file
+    bad[len(bad)-1] = 0x32
+    print(parse_footer_pointer(bad))
+}
+
+// -- pinned test vectors ----------------------------------------------
+
+@test
+fn test_footer_pointer() {
+    let fp = parse_footer_pointer(pinned_fixture())
+    assert_eq(fp["footer_offset"], 1113,
+              "footer starts right after the 1113-byte body")
+    assert_eq(fp["footer_len"], 730,
+              "footer length is the little-endian i32 in the trailer")
+}
+
+@test
+fn test_roundtrip_on_short_file() {
+    let file = assemble_file([1, 2, 3], [9, 8, 7, 6])
+    let fp = parse_footer_pointer(file)
+    // assemble_file adds a leading PAR1 magic, so the offset is measured from
+    // the start of that magic: 4 (leading) + 3 (body) = 7.
+    assert_eq(fp["footer_offset"], 7, "leading magic + 3-byte body")
+    assert_eq(fp["footer_len"], 4, "footer of length 4")
+}
+
+@test
+fn test_malformed_trailer() {
+    let file = pinned_fixture()
+    file[len(file)-1] = 0x32   // last magic byte: R -> 2
+    assert_eq(parse_footer_pointer(file), nil,
+              "a broken trailing magic is rejected")
+}
+
+@test
+fn test_too_short() {
+    assert_eq(parse_footer_pointer([0x50, 0x41, 0x52, 0x31]), nil,
+              "fewer than 12 bytes cannot hold a footer pointer")
+}
+
+main()

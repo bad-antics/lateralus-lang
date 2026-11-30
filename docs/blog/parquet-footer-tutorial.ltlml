@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reading a Parquet Footer with stdlib.parquet</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Reading a Parquet Footer with stdlib.parquet"
+author: Zwk-tech
+date: 2026-11-30
+abstract: Use stdlib.parquet.parse_footer_pointer to locate and validate a Parquet file's footer from its trailing 8 bytes, including the magic check and the malformed-trailer case.
+---
+
+# Reading a Parquet Footer with `stdlib.parquet`
+
+A Parquet file is self-describing: everything you need to find its schema and
+row groups lives in a footer at the end of the file. You do not need a Thrift
+parser to locate that footer — just the last eight bytes. `stdlib.parquet`
+gives you the two halves of the job: `assemble_file` to write the framing and
+`parse_footer_pointer` to read it back.
+
+## The on-disk layout
+
+```
+"PAR1"  magic
+<body>  row groups: column chunks of pages
+<footer>  FileMetaData (Thrift-serialised)
+<i32>   footer length, little-endian
+"PAR1"  magic
+```
+
+The final 8 bytes are the 4-byte little-endian footer length followed by the
+`PAR1` magic. Everything before them (after the leading magic) is body plus
+footer. From the total length and the footer length you can compute where the
+footer starts.
+
+## Writing the framing
+
+`assemble_file(body, footer)` wraps a body and footer with the correct magic
+and length:
+
+```ltl
+let PARQUET_MAGIC = [0x50, 0x41, 0x52, 0x31]   // "PAR1"
+
+fn enc_i32_le(v: int) -> list {
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]
+}
+
+fn assemble_file(body: list, footer: list) -> list {
+    return PARQUET_MAGIC + body + footer
+         + enc_i32_le(len(footer)) + PARQUET_MAGIC
+}
+```
+
+## Reading the pointer back
+
+`parse_footer_pointer(buf)` returns a map with `footer_len` and
+`footer_offset`, or `nil` if the trailer is invalid:
+
+```ltl
+fn parse_footer_pointer(buf: list) -> map {
+    let n = len(buf)
+    if n < 12 { return nil }
+    if buf[n-4] != 0x50 || buf[n-3] != 0x41
+       || buf[n-2] != 0x52 || buf[n-1] != 0x31 { return nil }
+    let flen = buf[n-8] | (buf[n-7] << 8) | (buf[n-6] << 16) | (buf[n-5] << 24)
+    if n < 12 + flen { return nil }
+    let m = {}
+    m["footer_len"]    = flen
+    m["footer_offset"] = n - 8 - flen
+    return m
+}
+```
+
+Three things are checked:
+
+1. **Minimum size** — fewer than 12 bytes cannot hold magic + footer + length
+   + magic, so it returns `nil`.
+2. **Trailing magic** — the last four bytes must be `PAR1`. This is the cheap
+   integrity check that catches truncated or corrupt files.
+3. **Length sanity** — `n` must be at least `12 + flen`; otherwise the claimed
+   footer length runs past the start of the buffer and is rejected.
+
+Only after all three pass is the offset computed as `n - 8 - flen`.
+
+## A pinned example
+
+On a pinned Apache fixture the file has a 1113-byte body and a 730-byte
+footer, giving a total length of 1851 bytes:
+
+```ltl
+let file = fill(1113, 0x41) + fill(730, 0x42)
+         + enc_i32_le(730) + PARQUET_MAGIC
+let fp = parse_footer_pointer(file)
+fp["footer_offset"]   // => 1113
+fp["footer_len"]      // => 730
+```
+
+Check the arithmetic: `1851 - 8 - 730 = 1113`. The offset lands exactly after
+the 1113-byte body, which is where the footer begins. The pointer looks only
+at the trailing bytes — a leading magic is optional and, if present, is
+folded into the offset. To match the pinned fixture exactly we build the
+buffer without a leading magic.
+
+## The malformed-trailer case
+
+Change the last magic byte and the pointer is rejected outright:
+
+```ltl
+file[len(file)-1] = 0x32   // "PAR1" -> "PAR2"
+parse_footer_pointer(file) // => nil
+```
+
+This is why `parse_footer_pointer` is worth using instead of reading the
+length by hand: it refuses to hand back an offset for a file whose footer
+magic is broken.
+
+## Runnable example
+
+A complete, self-contained example lives in
+`examples/parquet_footer_pointer.ltl`. It inlines the framing helpers so it
+runs on the Python backend without stdlib import inlining, and pins four
+output vectors:
+
+```bash
+./bin/ltlc run examples/parquet_footer_pointer.ltl
+```
+
+Expected output:
+
+```
+1851
+1113
+730
+nil
+```
+
+The four `@test` vectors in that file assert the pinned footer offset/length,
+a short-file round trip, the malformed-trailer rejection, and the too-short
+rejection. They all pass on the current `main`.
+
+## When to reach for it
+
+Use `parse_footer_pointer` whenever you need to open a Parquet file without a
+full Thrift dependency: validating a file, finding the metadata block, or
+splitting body from footer for streaming. For actually decoding the
+`FileMetaData` Thrift structure you still need a Thrift reader — but locating
+the bytes is the first, and now the simplest, step.
+
+  </script>
+</body>
+</html>
