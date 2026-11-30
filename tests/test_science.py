@@ -271,3 +271,30 @@ class TestInterpolation:
     def test_lagrange_single_point(self):
         points = [(3, 7)]
         assert lagrange_interpolate(points, 3) == 7
+import math
+import pytest
+
+def test_poisson_pmf():
+    # Test case from issue description
+    assert abs(poisson_pmf(200, 200.0) - 0.02819772768592082) < 1e-12
+    assert abs(poisson_pmf(150, 150.0) - 0.03255540945683655) < 1e-12
+    # Test edge case
+    assert abs(poisson_pmf(0, 1.0) - math.exp(-1.0)) < 1e-12
+import math
+import pytest
+
+def test_poisson_pmf():
+    # Test case from issue description
+    assert abs(poisson_pmf(200, 200.0) - 0.02819772768592082) < 1e-12
+    assert abs(poisson_pmf(150, 150.0) - 0.03255540945683655) < 1e-12
+    # Test edge case
+    assert abs(poisson_pmf(0, 1.0) - math.exp(-1.0)) < 1e-12
+import math
+import pytest
+
+def test_poisson_pmf():
+    # Test case from issue description
+    assert abs(poisson_pmf(200, 200.0) - 0.02819772768592082) < 1e-12
+    assert abs(poisson_pmf(150, 150.0) - 0.03255540945683655) < 1e-12
+    # Test edge case
+    assert abs(poisson_pmf(0, 1.0) - math.exp(-1.0)) < 1e-12

@@ -453,3 +453,9 @@ SCIENCE_BUILTINS = {
     "watts": watts,
     "kelvin_unit": kelvin,
 }
+import math
+
+def poisson_pmf(k, lam):
+    # Use log domain to avoid overflow
+    log_pmf = k * math.log(lam) - lam - math.lgamma(k + 1)
+    return math.exp(log_pmf)
