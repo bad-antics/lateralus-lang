@@ -216,6 +216,19 @@ class Matrix:
 
     @staticmethod
     def from_flat(data: List, rows: int, cols: int) -> "Matrix":
+        """
+        Construct a Matrix from a flat list of values.
+
+        The number of values must exactly match rows * cols. If the length
+        does not match, a ValueError is raised to avoid silent data loss or
+        shape mismatches.
+        """
+        expected = rows * cols
+        if len(data) != expected:
+            raise ValueError(
+                f"Matrix.from_flat requires exactly {expected} values "
+                f"({rows}×{cols}), but got {len(data)}"
+            )
         return Matrix([data[i*cols:(i+1)*cols] for i in range(rows)])
 
     def __getitem__(self, idx):
