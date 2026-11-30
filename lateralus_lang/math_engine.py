@@ -742,7 +742,10 @@ def newton_raphson(
         if abs(fpx) < 1e-15:
             raise ValueError("Newton-Raphson: derivative too small — no convergence")
         x = x - fx / fpx
-    raise ValueError(f"Newton-Raphson: did not converge in {max_iter} iterations")
+        # After exhausting iterations, check if the last estimate satisfies the tolerance.
+        if abs(f(x)) <= tol:
+            return x
+        raise ValueError(f"Newton-Raphson: did not converge in {max_iter} iterations")
 
 
 def _numerical_deriv(f, x, h=1e-8):
