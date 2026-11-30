@@ -102,3 +102,31 @@ BENCHMARKS = {
 if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "fib"
     print(BENCHMARKS[name]())
+# Reference Python benchmark for perimeter-bounded Pythagorean triple counter
+def count_pythagorean_triples(max_perimeter: int) -> int:
+    count = 0
+    # Euclid's formula: a = k*(m^2 - n^2), b = k*(2*m*n), c = k*(m^2 + n^2)
+    # Perimeter P = a + b + c = 2 * k * m * (m + n)
+    m = 2
+    while True:
+        p_base = 2 * m * (m + 1)
+        if p_base > max_perimeter:
+            break
+        for n in range(1, m):
+            if (m - n) % 2 == 1 and __import__('math').gcd(m, n) == 1:
+                p_prim = 2 * m * (m + n)
+                if p_prim > max_perimeter:
+                    break
+                k = 1
+                while k * p_prim <= max_perimeter:
+                    count += 1
+                    k += 1
+        m += 1
+    return count
+
+if __name__ == "__main__":
+    import time
+    start = time.time()
+    res = count_pythagorean_triples(1000)
+    end = time.time()
+    print(f"Python Pythagorean triples count (P <= 1000): {res} in {end - start:.6f}s")
