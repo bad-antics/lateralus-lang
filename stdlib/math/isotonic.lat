@@ -1,0 +1,81 @@
+--- FILE: stdlib/math/isotonic.lat
+---
+module math::isotonic
+
+pub struct IsotonicResult {
+    y: list[float],
+    weights: list[float]
+}
+
+--- Pool-Adjacent-Violators Algorithm for Weighted Isotonic Regression
+pub fn weighted_isotonic_regression(y: list[float], w: list[float]) -> Result[IsotonicResult, str] {
+    let n = len(y)
+    if n != len(w) {
+        return Err("y and w must have the same length")
+    }
+    if n == 0 {
+        return Ok(IsotonicResult { y: [], weights: [] })
+    }
+
+    let mut values = y
+    let mut weights = w
+    let mut block_sizes = [1; n]
+
+    let mut i = 0
+    while i < n - 1 {
+        if values[i] > values[i + 1] {
+            -- Merge pools
+            let total_w = weights[i] + weights[i + 1]
+            if total_w > 0.0 {
+                values[i] = (weights[i] * values[i] + weights[i + 1] * values[i + 1]) / total_w
+                weights[i] = total_w
+            } else {
+                values[i] = (values[i] + values[i + 1]) / 2.0
+                weights[i] = 0.0
+            }
+            block_sizes[i] = block_sizes[i] + block_sizes[i + 1]
+
+            -- Remove element i+1 from lists
+            values = slice_remove(values, i + 1)
+            weights = slice_remove(weights, i + 1)
+            block_sizes = slice_remove(block_sizes, i + 1)
+
+            -- Backtrack to check previous violations
+            if i > 0 {
+                i = i - 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+
+    -- Expand blocks back to original size
+    let mut expanded_y: list[float] = []
+    let mut expanded_w: list[float] = []
+    let mut idx = 0
+    
+    for val in values {
+        let bsize = block_sizes[idx]
+        let mut k = 0
+        while k < bsize {
+            expanded_y = push(expanded_y, val)
+            expanded_w = push(expanded_w, weights[idx])
+            k = k + 1
+        }
+        idx = idx + 1
+    }
+
+    Ok(IsotonicResult { y: expanded_y, weights: expanded_w })
+}
+
+fn slice_remove(lst: list[float], index: int) -> list[float] {
+    let mut res: list[float] = []
+    let mut i = 0
+    for item in lst {
+        if i != index {
+            res = push(res, item)
+        }
+        i = i + 1
+    }
+    res
+}
