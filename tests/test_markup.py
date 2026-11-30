@@ -152,6 +152,14 @@ class TestLTLMLParser:
         assert cites[0].attrs["key"] == "knuth1997"
 
 
+def test_cubic_spline_natural_knot():
+    from lateralus_lang.science import cubic_spline
+    knots = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)]
+    assert abs(cubic_spline(knots, 0.5) - 11/16) < 1e-7
+    assert abs(cubic_spline(knots, 1.5) - 11/16) < 1e-7
+    assert abs(cubic_spline(knots, 1.0) - 1.0) < 1e-7
+
+
 class TestLTLMLRenderer:
     def test_renders_html(self):
         html = render_ltlml("# Hello\n\nWorld")
