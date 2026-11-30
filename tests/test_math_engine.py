@@ -57,6 +57,18 @@ class TestLTLNumber:
     def test_power(self):
         assert int(LTLNumber(2) ** LTLNumber(10)) == 1024
 
+    def test_integer_division_precision(self):
+        from decimal import Decimal
+        n = 2**53 + 1
+        q = (LTLNumber(n) / LTLNumber(1)).value
+        assert q == Decimal(n)
+
+    def test_large_integer_division(self):
+        from decimal import Decimal
+        big = 10**400
+        q = (LTLNumber(big) / LTLNumber(1)).value
+        assert q == Decimal(big)
+
 
 # -------------------------------------------------------------------------
 # Matrix

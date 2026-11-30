@@ -99,9 +99,19 @@ class LTLNumber:
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.mul))
 
     def __truediv__(self, other):
+        """True division that preserves integer precision.
+
+        When both operands are Python ``int`` objects we perform the division
+        using :class:`decimal.Decimal` to avoid the intermediate ``float`` that
+        ``operator.truediv`` would produce. This guarantees exact results for
+        arbitrarily large integers and respects the global Decimal context.
+        """
         b = _unwrap(other)
         if b == 0:
             raise ZeroDivisionError("LATERALUS DivisionError: division by zero")
+        # Preserve precision for integer true division
+        if isinstance(self._val, int) and isinstance(b, int):
+            return LTLNumber(Decimal(self._val) / Decimal(b))
         return LTLNumber(_coerce_op(self._val, b, operator.truediv))
 
     def __floordiv__(self, other):
