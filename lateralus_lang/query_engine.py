@@ -465,6 +465,58 @@ _COMPARE_OPS = {
 }
 
 
+def _split_top_level(expr: str, op_keyword: str) -> Optional[list[str]]:
+    """Split an expression by a top-level operator keyword (respecting parenthesis depth)."""
+    upper_expr = expr.upper()
+    upper_op = f" {op_keyword.upper()} "
+    
+    depth = 0
+    in_single_quote = False
+    in_double_quote = False
+    i = 0
+    parts = []
+    current = []
+    
+    while i < len(expr):
+        char = expr[i]
+        if char == "'" and not in_double_quote:
+            # check escape
+            if i == 0 or expr[i-1] != '\\':
+                in_single_quote = not in_single_quote
+            current.append(char)
+            i += 1
+        elif char == '"' and not in_single_quote:
+            if i == 0 or expr[i-1] != '\\':
+                in_double_quote = not in_double_quote
+            current.append(char)
+            i += 1
+        elif not in_single_quote and not in_double_quote:
+            if char == '(':
+                depth += 1
+                current.append(char)
+                i += 1
+            elif char == ')':
+                depth -= 1
+                current.append(char)
+                i += 1
+            elif depth == 0 and upper_expr.startswith(upper_op, i):
+                # Found top-level operator
+                parts.append("".join(current))
+                current = []
+                i += len(upper_op)
+            else:
+                current.append(char)
+                i += 1
+        else:
+            current.append(char)
+            i += 1
+            
+    if parts:
+        parts.append("".join(current))
+        return parts
+    return None
+
+
 def _parse_condition(expr: str) -> Predicate:
     """
     Parse a simple condition string into a predicate function.
@@ -476,16 +528,35 @@ def _parse_condition(expr: str) -> Predicate:
     """
     expr = expr.strip()
 
-    # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
-        parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
-        preds = [_parse_condition(p) for p in parts]
-        return lambda r, ps=preds: all(p(r) for p in ps)
+    # Unwrap outer matching parentheses if they wrap the entire expression
+    while expr.startswith('(') and expr.endswith(')'):
+        # Check if they correspond to each other
+        depth = 0
+        valid_unwrap = True
+        for idx, char in enumerate(expr[:-1]):
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth -= 1
+            if depth == 0:
+                valid_unwrap = False
+                break
+        if valid_unwrap:
+            expr = expr[1:-1].strip()
+        else:
+            break
 
-    if " OR " in expr.upper():
-        parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
-        preds = [_parse_condition(p) for p in parts]
+    # Evaluate OR first (lower precedence than AND in SQL)
+    or_parts = _split_top_level(expr, "OR")
+    if or_parts is not None:
+        preds = [_parse_condition(p) for p in or_parts]
         return lambda r, ps=preds: any(p(r) for p in ps)
+
+    # Evaluate AND second (higher precedence)
+    and_parts = _split_top_level(expr, "AND")
+    if and_parts is not None:
+        preds = [_parse_condition(p) for p in and_parts]
+        return lambda r, ps=preds: all(p(r) for p in ps)
 
     if expr.upper().startswith("NOT "):
         inner = _parse_condition(expr[4:])
