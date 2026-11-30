@@ -94,7 +94,9 @@ class MutationReport:
     @property
     def score(self) -> float:
         testable = self.total - len(self.equivalents)
-        return (self.caught / testable) if testable else 1.0
+        if testable <= 0:
+            return 1.0
+        return self.caught / testable
 
 
 # ─── Source-line scope helpers ─────────────────────────────────────────────
