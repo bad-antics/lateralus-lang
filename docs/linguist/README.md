@@ -11,7 +11,7 @@ Status as of 2026-04-21:
 
 | Requirement                                                  | Status | Evidence |
 |--------------------------------------------------------------|--------|----------|
-| Used in ≥ 200 unique `:user/:repo` repositories on GitHub    | ⏳ in progress | see `repo-search.md` — current count: **77** |
+| Used in ≥ 200 unique `:user/:repo` repositories on GitHub    | ⏳ in progress | see `repo-search.md` — current count: **112** |
 | TextMate grammar (or tree-sitter) with stable scope name     | ✅ done | `source.ltl`, shipped in [`lateralus.lateralus-lang` v3.1.0](https://marketplace.visualstudio.com/items?itemName=lateralus.lateralus-lang) |
 | File extension registered                                    | ✅ done | `.ltl` (plus `.ltasm`, `.ltlm`, `.ltlml`, `.ltlcfg`, `.ltlnb`) |
 | Representative samples (≥ 10, ideally ≥ 20 non-trivial)      | ✅ done (ideal hit) | `samples/` — **20 files, 3,733 LoC, 15+ domains, 20/20 compile cleanly** |
