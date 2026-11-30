@@ -283,6 +283,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def println(*a):          _builtins.print(*a)"
         self._w += "def print_ltl(*a):        _builtins.print(*a, end='')"
         self._w += "def len(v):               return _builtins.len(v)"
+        self._w += "def substr(s, start, length): return s[start:start + length]"
         self._w += "def abs(v):               return _builtins.abs(v)"
         self._w += "def sum(lst):             return _builtins.sum(lst)"
         self._w += "def idiv(a, b):           return a // b"
