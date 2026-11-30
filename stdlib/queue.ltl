@@ -116,3 +116,86 @@ pub fn concat(a: list, b: list) -> list {
 pub fn to_string(q: list) -> str {
     return "Queue(" + str(q) + ")"
 }
+/*
+ * stdlib/queue.ltl — Work queue tutorial with urgent jobs
+ *
+ * This tutorial demonstrates how to implement and use a priority / work
+ * queue in Lateralus that mixes regular and urgent jobs.
+ *
+ * Concepts covered:
+ *   - Struct definition for queue items
+ *   - Two-tier queue model (regular queue + urgent queue / head injection)
+ *   - Processing loop with empty-case handling
+ *   - Pinned checks (assertions as laws) for correctness
+ */
+
+module stdlib.queue;
+
+import stdlib.collections;
+import stdlib.core;
+
+struct Job {
+    id: int,
+    payload: string,
+    urgent: bool
+}
+
+struct WorkQueue {
+    regular: List<Job>,
+    urgent: List<Job>
+}
+
+fn create_queue() -> WorkQueue {
+    return WorkQueue {
+        regular: List_new<Job>(),
+        urgent: List_new<Job>()
+    };
+}
+
+fn queue_push(q: WorkQueue, job: Job) -> WorkQueue {
+    if job.urgent {
+        List_push<Job>(q.urgent, job);
+    } else {
+        List_push<Job>(q.regular, job);
+    }
+    return q;
+}
+
+fn queue_pop(q: WorkQueue) -> Result<Job, string> {
+    if List_length<Job>(q.urgent) > 0 {
+        let job = List_pop_front<Job>(q.urgent);
+        return Result_ok<Job, string>(job);
+    }
+    if List_length<Job>(q.regular) > 0 {
+        let job = List_pop_front<Job>(q.regular);
+        return Result_ok<Job, string>(job);
+    }
+    return Result_err<Job, string>("Queue is empty");
+}
+
+fn queue_is_empty(q: WorkQueue) -> bool {
+    return List_length<Job>(q.urgent) == 0 && List_length<Job>(q.regular) == 0;
+}
+
+@law
+fn test_queue_urgent_priority() -> bool {
+    let q = create_queue();
+    q = queue_push(q, Job { id: 1, payload: "regular-1", urgent: false });
+    q = queue_push(q, Job { id: 2, payload: "urgent-1", urgent: true });
+
+    let first_res = queue_pop(q);
+    if Result_is_err<Job, string>(first_res) {
+        return false;
+    }
+    let job1 = Result_unwrap<Job, string>(first_res);
+    
+    // Urgent job should be popped first
+    return job1.id == 2;
+}
+
+@law
+fn test_queue_empty_case() -> bool {
+    let q = create_queue();
+    let res = queue_pop(q);
+    return Result_is_err<Job, string>(res);
+}
