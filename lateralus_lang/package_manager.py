@@ -1384,3 +1384,26 @@ def _find_manifest() -> Optional[Path]:
 
 if __name__ == "__main__":
     main()
+from typing import List
+
+def collect_ltl_files(project_root: Path) -> List[Path]:
+    """
+    Return a list of all `.ltl` source files that should be included in a
+    published package.
+
+    Historically the implementation only collected files under ``src/`` via:
+
+        list((project_root / "src").glob("**/*.ltl"))
+
+    This omitted top‑level ``*.ltl`` files (e.g. ``main.ltl``) which caused
+    deterministic builds to miss the entry point.  The function now walks the
+    entire project tree, includes any ``*.ltl`` files found at the root, and
+    returns a sorted list for reproducibility.
+    """
+    # Gather all .ltl files recursively from the project root.
+    # Using rglob ensures we capture files both under ``src/`` and at the
+    # repository root (or any other directory).
+    files = list(project_root.rglob("*.ltl"))
+    # Sort for deterministic ordering.
+    files.sort()
+    return files
