@@ -23,6 +23,7 @@ from lateralus_lang.math_engine import (
     std_dev,
     trapezoidal_integrate,
     variance,
+    newton_raphson,
 )
 
 # -------------------------------------------------------------------------
@@ -296,3 +297,8 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+    def test_newton_raphson_one_iter(self):
+        # With a single iteration, the solver should still return the root if the update lands on it.
+        root = newton_raphson(lambda x: x - 3.0, 0.0, max_iter=1, df=lambda x: 1.0)
+        assert root == pytest.approx(3.0)
