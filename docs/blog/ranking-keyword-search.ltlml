@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Keyword Ranking with stdlib.ranking</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Keyword Ranking with stdlib.ranking"
+author: Zwk-tech
+date: 2026-11-30
+abstract: Use stdlib.ranking to rank three fixed documents against a keyword query with BM25 — build an index, score each document, and read the expected ranking order from a reproducible example.
+---
+
+# Keyword Ranking with `stdlib.ranking`
+
+Search is a ranking problem. Given a keyword query and a pile of documents,
+you need an ordering: which document answered the query best? The
+`stdlib.ranking` module gives you the primitives to do that locally, in pure
+Lateralus, with no search server and no external index.
+
+This tutorial ranks three tiny documents against one query and walks through
+why the order comes out the way it does.
+
+## The pieces
+
+`stdlib/ranking.ltl` is built around BM25, the same family of scoring
+functions used in full-text search engines. The relevant functions are:
+
+- `tokenize(text)` — lowercase ASCII text and split it into word tokens.
+- `term_freq(tokens)` — count how often each term appears in one document.
+- `build_index(docs)` — turn a list of raw documents into a corpus index.
+- `rank_bm25(idx, query)` — score every document against the query and return
+  them sorted, best first.
+
+You rarely call `term_freq` directly. `build_index` runs it for every document
+and also computes the corpus statistics BM25 needs: document lengths, the
+average document length, and document frequency (how many documents contain
+each term).
+
+## Build an index
+
+```ltl
+fn demo_docs() -> list {
+    return [
+        "the quick brown fox jumps over the lazy dog",
+        "the quick brown fox",
+        "a lazy dog sleeps all day long"
+    ]
+}
+
+let idx = build_index(demo_docs())
+```
+
+An index is a compact list of five fields: the per-document term-frequency
+tables, the document lengths, the average document length `avgdl`, the
+document-frequency table, and the document count. `rank_bm25` reads fields out
+of it by position.
+
+## Rank against a query
+
+```ltl
+let ranked = rank_bm25(idx, "quick brown fox")
+```
+
+`rank_bm25` tokenizes the query, scores every document with `bm25_score`, then
+selection-sorts the `[doc_index, score]` pairs from highest score to lowest.
+The result is a list you can read top to bottom as the answer.
+
+## Why that order?
+
+BM25 rewards two things: a term appearing often in a document (term
+frequency), and a term being rare across the corpus (inverse document
+frequency). It also penalizes long documents, so a short document that says
+exactly what you asked for beats a long one that buries the same words.
+
+For the query `quick brown fox`:
+
+1. **Document 1** — `"the quick brown fox"` is short and contains all three
+   query terms. Highest score.
+2. **Document 0** — `"the quick brown fox jumps over the lazy dog"` also has
+   all three terms, but its extra words lower the score through the length
+   normalization.
+3. **Document 2** — `"a lazy dog sleeps all day long"` has none of the query
+   terms. Every term scores zero, so it lands last with a score of `0.0`.
+
+A document with no query terms always scores zero: `bm25_term_score` returns
+`0.0` immediately when `tf == 0`, and the scores are summed, so nothing can
+lift it off the floor.
+
+## Runnable example
+
+A complete, self-contained example lives in
+`examples/ranking_keyword_search.ltl`. It inlines the BM25 slice of
+`stdlib/ranking.ltl` so it runs on the Python backend without stdlib import
+inlining, and pins four output vectors:
+
+```bash
+./bin/ltlc run examples/ranking_keyword_search.ltl
+```
+
+Expected output — doc index followed by score, best first:
+
+```
+1 1.719525472850253
+0 1.2181519548485593
+2 0.0
+```
+
+The four `@test` vectors in that file assert tokenization, term-frequency
+counting, the full ranking order `(1, 0, 2)`, and the zero score for the
+non-matching document. They all pass on the current `main`. The exact float
+scores come from the module's `ln_approx` and may shift by a tiny amount on
+another backend; the *order* is what the tests pin down.
+
+## When to reach for `ranking`
+
+- You want a relevance ordering over a small in-memory document set.
+- You are prototyping search and do not want to stand up an index server.
+- You need transparent, reproducible scoring you can pin in tests.
+
+For a string-similarity nudge rather than a full ranking pass, look at
+`cosine_similarity` and `tfidf_vector` in the same module.
+
+  </script>
+</body>
+</html>
