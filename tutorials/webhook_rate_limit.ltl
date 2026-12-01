@@ -1,0 +1,75 @@
+---
+--- $25 Tutorial Bounty: Webhook Worker Rate Limiter
+--- Module: stdlib.rate_limit
+--- Target Runtime: Lateralus v3 Runtime / Standard Library
+---
+
+use stdlib.rate_limit::{RateLimiter, LimitConfig};
+use stdlib.http::{Request, Response, StatusCode};
+use stdlib.time::{Duration, Instant};
+
+--- Represents a simulated webhook event
+record WebhookEvent {
+    id: String,
+    payload: String,
+}
+
+--- Mock handler representing the upstream service
+fn call_upstream(event: WebhookEvent) -> Response {
+    print("Upstream service processed webhook: " ++ event.id);
+    Response.new(StatusCode.OK, "Processed")
+}
+
+--- Webhook worker with rate limiting applied
+fn handle_webhook(
+    limiter: RateLimiter,
+    event: WebhookEvent
+) -> Response {
+    match limiter.try_acquire() {
+        Ok(_) => {
+            call_upstream(event)
+        },
+        Err(e) => {
+            print("Rate limit exceeded for webhook: " ++ event.id);
+            Response.new(StatusCode.TooManyRequests, "Rate limit exceeded")
+        }
+    }
+}
+
+fn main() {
+    print("=== Initializing Webhook Worker Rate Limit Tutorial ===");
+
+    --- Configure rate limiter: max 2 burst capacity, refill rate of 1 token per second
+    let config = LimitConfig {
+        capacity: 2,
+        refill_rate_per_sec: 1,
+    };
+
+    let limiter = RateLimiter.new(config);
+
+    --- Test Vector 1: Initial Burst (Should succeed within capacity)
+    let ev1 = WebhookEvent { id: "evt_001", payload: "ping" };
+    let ev2 = WebhookEvent { id: "evt_002", payload: "ping" };
+
+    let res1 = handle_webhook(limiter, ev1);
+    assert(res1.status == StatusCode.OK);
+
+    let res2 = handle_webhook(limiter, ev2);
+    assert(res2.status == StatusCode.OK);
+
+    --- Test Vector 2: Over-limit Request (Should be rejected immediately)
+    let ev3 = WebhookEvent { id: "evt_003", payload: "ping" };
+    let res3 = handle_webhook(limiter, ev3);
+    assert(res3.status == StatusCode.TooManyRequests);
+
+    --- Test Vector 3: Capacity Recovery
+    --- Wait / advance time to allow token refill (simulated for 1 second)
+    print("Waiting for rate limit capacity refill...");
+    stdlib.time.sleep(Duration.from_secs(1));
+
+    let ev4 = WebhookEvent { id: "evt_004", payload: "ping" };
+    let res4 = handle_webhook(limiter, ev4);
+    assert(res4.status == StatusCode.OK);
+
+    print("=== Webhook Worker Tutorial Completed Successfully ===");
+}
