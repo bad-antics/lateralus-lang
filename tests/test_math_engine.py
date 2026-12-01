@@ -296,3 +296,15 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+import pytest
+from lateralus_lang.math_engine import variance, std_dev
+
+def test_variance_single_data_point():
+    assert variance([7.0], population=True) == 0.0
+    with pytest.raises(ValueError):
+        variance([7.0], population=False)
+
+def test_std_dev_single_data_point():
+    assert std_dev([7.0], population=True) == 0.0
+    with pytest.raises(ValueError):
+        std_dev([7.0], population=False)
