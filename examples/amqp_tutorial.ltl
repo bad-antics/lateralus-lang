@@ -1,0 +1,66 @@
+// ===================================================================
+// examples/amqp_tutorial.ltl — stdlib/amqp in one runnable program
+// -------------------------------------------------------------------
+// Companion to docs/blog/stdlib-amqp-tutorial.md (bounty claim #1433).
+//
+// What it does, with no broker and no network:
+//   1. prints the 8-byte AMQP 0-9-1 protocol header,
+//   2. builds the Connection.StartOk / Connection.Open / Channel.Open
+//      handshake frames a client sends first,
+//   3. builds one Basic.Publish triple (method + header + body) for
+//      the message "db timeout" on exchange "logs", routing key
+//      "app.error", then re-parses the triple frame by frame with
+//      parse_frame and prints each frame's type, channel and size,
+//   4. round-trips a short string and a long string through the
+//      enc/dec helpers.
+//
+// Run it:
+//
+//   python -m lateralus_lang run examples/amqp_tutorial.ltl
+//
+// NOTE: on current main this fails before it starts — `import amqp`
+// becomes a Python `import amqp` (ModuleNotFoundError) or is silently
+// dropped (NameError). That stdlib-import bug is fixed by PR #1309,
+// which this tutorial was verified against. See the tutorial's
+// "What can go wrong" section for the exact errors.
+// ===================================================================
+
+import amqp
+
+fn main() {
+    // 1. Protocol header: "AMQP" + 0x00 + version 0.9.1.
+    println(amqp.protocol_header())
+
+    // 2. Handshake. PLAIN auth is "\0" + user + "\0" + password.
+    let auth = amqp.plain_auth("guest", "guest")
+    let start_ok = amqp.method_frame(0, amqp.class_connection(), amqp.method_connection_start_ok(), amqp.connection_start_ok("PLAIN", auth, "en_US"))
+    println(start_ok)
+    let open = amqp.method_frame(0, amqp.class_connection(), amqp.method_connection_open(), amqp.connection_open("/"))
+    println(open)
+    let ch_open = amqp.method_frame(1, amqp.class_channel(), amqp.method_channel_open(), amqp.channel_open())
+    println(ch_open)
+
+    // 3. Publish triple: method frame, content-header frame, body frame.
+    let body = bytes_of("db timeout")
+    let frames = amqp.publish_frames(1, "logs", "app.error", true, false, body)
+    println(frames)
+
+    // 4. Walk the triple back apart with parse_frame.
+    let i = 0
+    while i < len(frames) {
+        let f = amqp.parse_frame(frames, i)
+        if f == nil {
+            println("parse failed")
+            i = len(frames)
+        } else {
+            println(f["type"])
+            println(f["channel"])
+            println(f["consumed"])
+            i = i + f["consumed"]
+        }
+    }
+
+    // 5. Short-string and long-string round-trips.
+    println(amqp.dec_short_str(amqp.enc_short_str("PLAIN"), 0))
+    println(amqp.dec_long_str(amqp.enc_long_str("hello"), 0))
+}
