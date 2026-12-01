@@ -1,7 +1,8 @@
 """
 Tests for the LATERALUS formatter and linter.
 """
-from lateralus_lang.formatter import FormatConfig, LateralusFormatter
+from lateralus_lang.__main__ import main
+from lateralus_lang.formatter import FormatConfig, LateralusFormatter, format_file
 from lateralus_lang.linter import LateralusLinter, Severity
 
 
@@ -103,6 +104,37 @@ class TestFormatter:
             if line.strip().startswith("pub fn"):
                 if i > 0 and lines[i - 1].strip() != "":
                     assert lines[i - 1].strip() == "", "Expected blank line before pub fn"
+
+
+class TestFormatFile:
+    broken_source = "fn main() {\n  let x = (1 + 2\n}\n"
+
+    def test_skips_unparseable_file_without_writing(self, tmp_path, capsys):
+        path = tmp_path / "broken.ltl"
+        path.write_text(self.broken_source)
+
+        assert format_file(path) is False
+        assert path.read_text() == self.broken_source
+        captured = capsys.readouterr()
+        assert f"  Skipped (does not parse): {path}" in captured.err
+
+    def test_fmt_cli_exits_nonzero_for_unparseable_file(self, tmp_path, capsys):
+        path = tmp_path / "broken.ltl"
+        path.write_text(self.broken_source)
+
+        assert main(["fmt", str(path)]) == 1
+        assert path.read_text() == self.broken_source
+        captured = capsys.readouterr()
+        assert f"  Skipped (does not parse): {path}" in captured.err
+
+    def test_fmt_cli_formats_parseable_file_and_exits_zero(self, tmp_path, capsys):
+        path = tmp_path / "valid.ltl"
+        path.write_text("fn main() {\nprintln(42)\n}\n")
+
+        assert main(["fmt", str(path)]) == 0
+        assert "    println(42)," in path.read_text()
+        captured = capsys.readouterr()
+        assert "Skipped (does not parse)" not in captured.err
 
 
 class TestLinter:

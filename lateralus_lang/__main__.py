@@ -658,7 +658,7 @@ print(f"\n  {_passed} passed  {_failed} failed")
                 print("All files are properly formatted.")
             else:
                 return 1
-        return 0
+        return 0 if all_ok else 1
 
     elif ns.cmd == "lint":
         import pathlib
