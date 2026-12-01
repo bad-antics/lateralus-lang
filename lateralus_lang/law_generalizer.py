@@ -21,6 +21,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
+import re
 
 from lateralus_lang.law_discovery import _equal, _get_param_types, _sample
 
@@ -109,9 +110,27 @@ def _ltl_type(t: type) -> str:
 
 
 def _rename_var(expr: str, old: str, new: str) -> str:
-    """Token-level rename respecting word boundaries."""
-    import re
-    return re.sub(rf"\b{re.escape(old)}\b", new, expr)
+    """
+    Rename occurrences of ``old`` to ``new`` in ``expr`` only when ``old``
+    appears as a whole identifier. This prevents accidental replacement inside
+    longer identifiers (e.g. ``x`` inside ``xx``).
+
+    Parameters
+    ----------
+    expr: str
+        The expression string.
+    old: str
+        Identifier to replace.
+    new: str
+        Replacement identifier.
+
+    Returns
+    -------
+    str
+        The expression with the identifier renamed.
+    """
+    pattern = r'\b' + re.escape(old) + r'\b'
+    return re.sub(pattern, new, expr)
 
 
 # ─── The inference loop ────────────────────────────────────────────────────
