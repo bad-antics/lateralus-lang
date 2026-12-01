@@ -338,6 +338,36 @@ class TestStdlibFunctionality:
         """Importing filepath should compile."""
         assert compile_ok("import filepath")
 
+    def test_data_stdlib_python_apis(self):
+        """Verify data stdlib Python runtime exposes all expected set, counter, and result APIs."""
+        import lateralus_lang.data as data_mod
+        for name in [
+            "set_new", "set_add", "set_has", "set_contains", "set_remove", "set_size", "set_to_list",
+            "set_union", "set_intersection", "set_difference",
+            "counter_new", "counter_add", "counter_from_list", "counter_get", "counter_most_common",
+            "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_or", "map_result"
+        ]:
+            assert hasattr(data_mod, name), f"lateralus_lang.data is missing public API: {name}"
+
+        # Test execution of set repro
+        s = data_mod.set_new()
+        s = data_mod.set_add(s, "alpha")
+        assert data_mod.set_contains(s, "alpha")
+        assert data_mod.set_size(s) == 1
+
+        # Test execution of counter repro
+        counts = data_mod.counter_from_list(["a", "b", "a"])
+        most = data_mod.counter_most_common(counts, 1)
+        assert len(most) > 0
+        assert most[0][1] == 2
+
+        # Test result helpers
+        res = data_mod.ok(42)
+        assert data_mod.is_ok(res)
+        assert data_mod.unwrap(res) == 42
+        mapped = data_mod.map_result(res, lambda x: x + 1)
+        assert data_mod.unwrap(mapped) == 43
+
 
 # =======================================================================
 # LINTER: Integration with existing rules
