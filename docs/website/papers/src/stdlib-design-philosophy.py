@@ -69,6 +69,11 @@ render_paper(
             "intermediate collections. The <code>collect</code> call at the end "
             "is the only allocation.",
         ]),
+        ("2.1 Memory Safety First", [
+            "All memory operations include alignment verification",
+            "Power-of-two alignment is enforced for safety-critical operations",
+            "See `stdlib/mem.ltl` for alignment helpers: `align_up`, `align_down`, and `is_aligned`"
+        ]),
         ("3. The Minimal Surface Principle", [
             "Many standard libraries grow over time into large, overlapping APIs where "
             "several functions do nearly the same thing. Lateralus's standard library "
