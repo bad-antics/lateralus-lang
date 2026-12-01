@@ -44,3 +44,9 @@ opinion.
 
 If you want to port more tasks, see [`BOUNTIES.md`](../../BOUNTIES.md)
 — "rosetta-20" is a $300 bounty for 20 additional canonical tasks.
+# Roaring Bitmap Examples
+
+- [test_roaring_boundary.ltl](test_roaring_boundary.ltl): Demonstrates handling of event IDs across the 16-bit boundary (65535/65536) with duplicate detection and membership verification
+# Roaring Bitmap Examples
+
+- [test_roaring_boundary.ltl](test_roaring_boundary.ltl): Demonstrates handling of event IDs across the 16-bit boundary (65535/65536) with duplicate detection and membership verification
