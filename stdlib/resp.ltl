@@ -40,7 +40,8 @@ pub fn enc_integer(n: int) -> str {
 }
 
 pub fn enc_bulk_string(s: str) -> str {
-    return "$" + str(len(s)) + crlf() + s + crlf()
+    // Length must be expressed in UTF‑8 bytes, not characters.
+    return "$" + str(bytes_of(s)) + crlf() + s + crlf()
 }
 
 pub fn enc_null_bulk() -> str {
@@ -136,13 +137,19 @@ pub fn read_line(buf: str, i: int, kind: str) -> list {
 }
 
 pub fn decode_bulk(buf: str, i: int) -> list {
-    let hdr = read_line(buf, i, "raw")
-    if hdr[0] == nil { return [nil, i] }
+    // Preserve the original start offset for proper streaming semantics.
+    let start = i
+    let hdr = read_line(buf, start, "raw")
+    if hdr[0] == nil { return [nil, start] }
     let n = try_int(hdr[0])
+    // Guard against malformed length fields.
+    if n == nil || n < 0 { return [nil, start] }
     i = hdr[1]
-    if n < 0 { return [nil, i] }
-    if i + n + 2 > len(buf) { return [nil, i] }
+    // Ensure the payload and its terminating CRLF are fully present.
+    if i + n + 2 > len(buf) { return [nil, start] }
     let payload = slice(buf, i, i + n)
+    // Verify trailing CRLF.
+    if buf[i + n] != "\r" || buf[i + n + 1] != "\n" { return [nil, start] }
     return [payload, i + n + 2]
 }
 
@@ -156,6 +163,8 @@ pub fn decode_array(buf: str, i: int) -> list {
     let k = 0
     while k < n {
         let r = decode(buf, i)
+        // If an element is incomplete, propagate the incomplete state.
+        if r[0] == nil { return [nil, i] }
         items = items + [r[0]]
         i = r[1]
         k = k + 1
@@ -172,8 +181,12 @@ pub fn decode_map(buf: str, i: int) -> list {
     let k = 0
     while k < n {
         let kr = decode(buf, i)
+        // If a key is incomplete, propagate the incomplete state.
+        if kr[0] == nil { return [nil, i] }
         i = kr[1]
         let vr = decode(buf, i)
+        // If a value is incomplete, propagate the incomplete state.
+        if vr[0] == nil { return [nil, i] }
         i = vr[1]
         // Keys are usually bulk/simple strings; coerce to str.
         let key_str = ""
@@ -190,8 +203,9 @@ pub fn decode_map(buf: str, i: int) -> list {
 
 pub fn type_of_simple(v) -> str {
     if v == nil { return "nil" }
-    // Duck-typing: a string will concat with "" cleanly.
-    let p = v + ""
-    if p == v { return "str" }
+    // Strings are the only values that support indexing.
+    // Attempt to read the first character; if it succeeds, treat as string.
+    let ch = char_at(v, 0)
+    if ch != nil { return "str" }
     return "other"
 }
