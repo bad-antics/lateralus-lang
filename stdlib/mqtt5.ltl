@@ -62,9 +62,15 @@ pub fn dec_varint(buf: list, i: int) -> list {
     let result = 0
     let mult = 1
     let go = true
+    let count = 0
     while go {
+        if i >= len(buf) || count >= 4 { return nil }
         let b = buf[i]
         i = i + 1
+        count = count + 1
+        // The fourth byte has only four usable payload bits (MQTT 5.0
+        // maximum: 268,435,455).
+        if count == 4 && (b & 0x7f) > 0x0f { return nil }
         result = result + ((b & 0x7f) * mult)
         mult = mult * 128
         if (b & 0x80) == 0 { go = false }
@@ -101,8 +107,25 @@ pub fn dec_utf8(buf: list, i: int) -> list {
     let s = ""
     let k = 0
     while k < n[0] {
-        s = s + chr(buf[i + k])
-        k = k + 1
+        let b = buf[i + k]
+        let cp = 0
+        let width = 1
+        if (b & 0xe0) == 0xc0 {
+            cp = (b & 0x1f) << 6 | (buf[i + k + 1] & 0x3f)
+            width = 2
+        } elif (b & 0xf0) == 0xe0 {
+            cp = (b & 0x0f) << 12 | (buf[i + k + 1] & 0x3f) << 6 |
+                 (buf[i + k + 2] & 0x3f)
+            width = 3
+        } elif (b & 0xf8) == 0xf0 {
+            cp = (b & 0x07) << 18 | (buf[i + k + 1] & 0x3f) << 12 |
+                 (buf[i + k + 2] & 0x3f) << 6 | (buf[i + k + 3] & 0x3f)
+            width = 4
+        } else {
+            cp = b
+        }
+        s = s + chr(cp)
+        k = k + width
     }
     return [s, i + n[0]]
 }
@@ -211,6 +234,7 @@ pub fn parse_packet(buf: list, i: int) -> map {
     if i >= len(buf) { return nil }
     let first = buf[i]
     let r = dec_varint(buf, i + 1)
+    if r == nil { return nil }
     let rem = r[0]
     let body_start = r[1]
     if len(buf) < body_start + rem { return nil }
