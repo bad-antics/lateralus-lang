@@ -655,7 +655,17 @@ def gradient(fn: Callable, point: List[float]) -> List[float]:
 def mean(data: List[float]) -> float:
     if not data:
         raise ValueError("mean of empty dataset")
-    return sum(data) / len(data)
+    it = iter(data)
+    try:
+        first = next(it)
+    except StopIteration:
+        raise ValueError("mean of empty dataset")
+    mean_val = first
+    count = 1
+    for x in it:
+        count += 1
+        mean_val += (x - mean_val) / count
+    return mean_val
 
 
 def median(data: List[float]) -> float:
