@@ -73,7 +73,8 @@ pub fn dec_u32(buf: list, i: int) -> list {
 // Short string: 1-byte length + bytes.
 pub fn enc_short_str(s: str) -> list {
     let bytes = bytes_of(s)
-    return [len(bytes) & 0xff] + bytes
+    if len(bytes) > 255 { throw ValueError("AMQP shortstr exceeds 255 octets") }
+    return [len(bytes)] + bytes
 }
 
 // Long string: 4-byte length + bytes.
@@ -83,27 +84,45 @@ pub fn enc_long_str(s: str) -> list {
 }
 
 pub fn dec_short_str(buf: list, i: int) -> list {
+    if i < 0 || i >= len(buf) { return nil }
     let n = buf[i]
     i = i + 1
-    let s = ""
-    let k = 0
-    while k < n {
-        s = s + chr(buf[i + k])
-        k = k + 1
-    }
-    return [s, i + n]
+    if i + n > len(buf) { return nil }
+    return [_amqp_utf8(slice(buf, i, i + n)), i + n]
 }
 
 pub fn dec_long_str(buf: list, i: int) -> list {
+    if i < 0 || i + 4 > len(buf) { return nil }
     let n = dec_u32(buf, i)
     i = n[1]
+    if n[0] < 0 || i + n[0] > len(buf) { return nil }
+    return [_amqp_utf8(slice(buf, i, i + n[0])), i + n[0]]
+}
+
+// Decode a UTF-8 byte sequence without treating each byte as a character.
+fn _amqp_utf8(buf: list) -> str {
     let s = ""
-    let k = 0
-    while k < n[0] {
-        s = s + chr(buf[i + k])
-        k = k + 1
+    let i = 0
+    while i < len(buf) {
+        let b = buf[i]
+        if b < 0x80 {
+            s = s + chr(b)
+            i = i + 1
+        } else if b < 0xE0 && i + 1 < len(buf) {
+            s = s + chr(((b & 0x1F) << 6) | (buf[i + 1] & 0x3F))
+            i = i + 2
+        } else if b < 0xF0 && i + 2 < len(buf) {
+            s = s + chr(((b & 0x0F) << 12) | ((buf[i + 1] & 0x3F) << 6) | (buf[i + 2] & 0x3F))
+            i = i + 3
+        } else if i + 3 < len(buf) {
+            s = s + chr(((b & 0x07) << 18) | ((buf[i + 1] & 0x3F) << 12) | ((buf[i + 2] & 0x3F) << 6) | (buf[i + 3] & 0x3F))
+            i = i + 4
+        } else {
+            s = s + chr(b)
+            i = i + 1
+        }
     }
-    return [s, i + n[0]]
+    return s
 }
 
 // -- Protocol header ------------------------------------------------
