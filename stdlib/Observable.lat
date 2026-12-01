@@ -1,0 +1,74 @@
+module Observable
+
+// Observable implementation for reactive streams in Lateralus v3
+
+pub trait Observer<T> {
+    fn on_next(self, value: T) -> ()
+    fn on_error(self, err: Error) -> ()
+    fn on_completed(self) -> ()
+}
+
+pub type Observable<T> = fn(Observer<T>) -> Subscription
+
+pub type Subscription = record {
+    unsubscribe: fn() -> ()
+    is_closed: fn() -> Bool
+}
+
+--- Creates an observable sequence of numbers from start to stop with a given step.
+pub fn range(start: Int, stop: Int, step: Int) -> Observable<Int> {
+    fn(observer: Observer<Int>) -> Subscription {
+        let mut current = start
+        let mut active = true
+
+        let sub = Subscription {
+            unsubscribe: fn() -> () {
+                active = false
+            },
+            is_closed: fn() -> Bool {
+                !active
+            }
+        }
+
+        // Emit values asynchronously or synchronously based on execution model
+        // For range, we iterate in a loop or scheduled task.
+        if step == 0 {
+            observer.on_error(Error("Step cannot be zero"))
+            return sub
+        }
+
+        if step > 0 {
+            while current <= stop && active {
+                observer.on_next(current)
+                current = current + step
+            }
+        } else {
+            while current >= stop && active {
+                observer.on_next(current)
+                current = current + step
+            }
+        }
+
+        if active {
+            observer.on_completed()
+        }
+
+        sub
+    }
+}
+
+pub fn map<T, U>(obs: Observable<T>, f: fn(T) -> U) -> Observable<U> {
+    fn(observer: Observer<U>) -> Subscription {
+        obs(Observer {
+            on_next: fn(val: T) -> () {
+                observer.on_next(f(val))
+            },
+            on_error: fn(err: Error) -> () {
+                observer.on_error(err)
+            },
+            on_completed: fn() -> () {
+                observer.on_completed()
+            }
+        })
+    }
+}
