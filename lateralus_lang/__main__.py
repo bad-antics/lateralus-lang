@@ -31,7 +31,7 @@ def main(argv=None) -> int:
                        help="JSON IPC mode: read params from stdin, write result to stdout")
 
     # build
-    build_p = sub.add_parser("build", help="Compile .ltl → .ltbc bytecode")
+    build_p = sub.add_parser("build", help="Compile .ltl -> .ltbc bytecode")
     build_p.add_argument("file")
     build_p.add_argument("-o", "--output")
     build_p.add_argument("--profile", default="debug",
@@ -43,7 +43,7 @@ def main(argv=None) -> int:
     py_p.add_argument("-o", "--output")
 
     # c  (transpile to C99)
-    c_p = sub.add_parser("c", help="Transpile .ltl → C99")
+    c_p = sub.add_parser("c", help="Transpile .ltl -> C99")
     c_p.add_argument("file")
     c_p.add_argument("-o", "--output")
     c_p.add_argument("--freestanding", action="store_true",
@@ -52,14 +52,14 @@ def main(argv=None) -> int:
                      help="Target architecture (default: x86_64)")
 
     # js  (transpile to JavaScript ES2022+)
-    js_p = sub.add_parser("js", help="Transpile .ltl → JavaScript ES2022+")
+    js_p = sub.add_parser("js", help="Transpile .ltl -> JavaScript ES2022+")
     js_p.add_argument("file")
     js_p.add_argument("-o", "--output")
     js_p.add_argument("--format", default="esm", choices=["esm", "cjs", "iife"],
                       help="Module format (default: esm)")
 
     # wasm  (compile to WebAssembly)
-    wasm_p = sub.add_parser("wasm", help="Compile .ltl → WebAssembly (.wat)")
+    wasm_p = sub.add_parser("wasm", help="Compile .ltl -> WebAssembly (.wat)")
     wasm_p.add_argument("file")
     wasm_p.add_argument("-o", "--output")
 
