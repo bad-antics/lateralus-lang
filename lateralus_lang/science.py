@@ -392,24 +392,59 @@ def lagrange_interpolate(points: list[tuple[float, float]], x: float) -> float:
 
 
 def cubic_spline(points: list[tuple[float, float]], x: float) -> float:
-    """Natural cubic spline interpolation (simplified)."""
+    """Natural cubic spline interpolation."""
     n = len(points)
     if n < 2:
         return points[0][1] if points else 0.0
 
-    # Find the interval
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
 
+    # Handle clamping / extrapolation outside range
+    if x <= xs[0]:
+        return ys[0]
+    if x >= xs[-1]:
+        return ys[-1]
+
+    # Find the interval
     for i in range(n - 1):
         if xs[i] <= x <= xs[i + 1]:
-            t = (x - xs[i]) / (xs[i + 1] - xs[i])
-            return ys[i] * (1 - t) + ys[i + 1] * t
+            break
+    else:
+        i = n - 2
 
-    # Extrapolate
-    if x < xs[0]:
-        return ys[0]
-    return ys[-1]
+    # Compute natural cubic spline second derivatives (M)
+    h = [xs[j+1] - xs[j] for j in range(n - 1)]
+    if n > 2:
+        alpha = [0.0] * n
+        for j in range(1, n - 1):
+            alpha[j] = (3 / h[j]) * (ys[j+1] - ys[j]) - (3 / h[j-1]) * (ys[j] - ys[j-1])
+
+        l = [1.0] * n
+        mu = [0.0] * n
+        z = [0.0] * n
+
+        for j in range(1, n - 1):
+            l[j] = 2 * (xs[j+1] - xs[j-1]) - h[j-1] * mu[j-1]
+            mu[j] = h[j] / l[j]
+            z[j] = (alpha[j] - h[j-1] * z[j-1]) / l[j]
+
+        c = [0.0] * n
+        b = [0.0] * (n - 1)
+        d = [0.0] * (n - 1)
+
+        for j in range(n - 2, 0, -1):
+            c[j] = z[j] - mu[j] * c[j+1]
+
+        for j in range(n - 1):
+            b[j] = (ys[j+1] - ys[j]) / h[j] - h[j] * (c[j+1] + 2 * c[j]) / 3
+            d[j] = (c[j+1] - c[j]) / (3 * h[j])
+
+        dx = x - xs[i]
+        return ys[i] + b[i] * dx + c[i] * dx**2 + d[i] * dx**3
+    else:
+        t = (x - xs[0]) / h[0]
+        return ys[0] * (1 - t) + ys[1] * t
 
 
 # --- LATERALUS Integration --------------------------------------------
