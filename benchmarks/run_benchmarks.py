@@ -186,3 +186,49 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+import time
+import numpy as np
+from lateralus_lang.algorithms import DistanceTransform
+from benchmarks.reference.bench import city_block_distance
+
+def benchmark(input_size):
+    """Run benchmark with given input size."""
+    # Generate deterministic input
+    np.random.seed(42)
+    grid = np.random.choice([False, True], size=input_size, p=[0.9, 0.1])
+    
+    # Python implementation
+    start = time.time()
+    python_result = city_block_distance(grid.tolist())
+    python_time = time.time() - start
+    
+    # Lateralus implementation
+    start = time.time()
+    lateralus_result = DistanceTransform(grid)
+    lateralus_time = time.time() - start
+    
+    # Verify correctness
+    assert np.array_equal(python_result, lateralus_result), "Results mismatch"
+    
+    return {
+        "input_size": input_size,
+        "python_time": python_time,
+        "lateralus_time": lateralus_time,
+        "speedup": python_time / lateralus_time
+    }
+
+if __name__ == "__main__":
+    results = []
+    for size in [(100, 100), (500, 500), (1000, 1000)]:
+        print(f"\nBenchmarking {size[0]}x{size[1]} grid...")
+        result = benchmark(size)
+        result["checksum"] = hash(str(grid))
+        results.append(result)
+    
+    # Print results
+    print("\nBenchmark Results:")
+    for r in results:
+        print(f"{r['input_size']} grid: "
+              f"Python={r['python_time']:.6f}s, "
+              f"Lateralus={r['lateralus_time']:.6f}s, "
+              f"Speedup={r['speedup']:.2f}x")
