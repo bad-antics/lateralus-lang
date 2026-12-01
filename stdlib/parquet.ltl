@@ -133,3 +133,47 @@ pub fn data_page_v1_header(num_values: int, encoding: int,
     h["repetition_level_encoding"] = rep_level_enc
     return h
 }
+// stdlib/parquet.ltl — Apache Parquet file format footer reader
+//
+// Parquet files end with a fixed 8-byte trailer:
+//   - 4-byte little-endian integer: length of the Thrift metadata footer
+//   - 4-byte magic string: "PAR1"
+//
+// This module provides helper functions to parse and validate the Parquet
+// footer and metadata sections according to the Apache Parquet specification.
+
+namespace stdlib.parquet;
+
+struct ParquetFooter {
+    metadata_offset: int,
+    metadata_length: int,
+    magic: string
+}
+
+fn read_footer_bounds(file_bytes: bytes) -> ParquetFooter {
+    let total_len = file_bytes.length();
+    if total_len < 12 {
+        fail("Parquet file too small: must be at least 12 bytes");
+    }
+
+    // Check trailing magic "PAR1" (last 4 bytes)
+    let magic = file_bytes.slice(total_len - 4, total_len).to_string();
+    if magic != "PAR1" {
+        fail("Invalid Parquet magic bytes: expected 'PAR1', got " + magic);
+    }
+
+    // Read 4-byte little-endian length right before the magic
+    let length_bytes = file_bytes.slice(total_len - 8, total_len - 4);
+    let metadata_length = length_bytes.read_le_uint32(0);
+
+    let metadata_offset = total_len - 8 - metadata_length;
+    if metadata_offset < 0 {
+        fail("Malformed Parquet trailer: metadata length exceeds file size");
+    }
+
+    return ParquetFooter {
+        metadata_offset: metadata_offset,
+        metadata_length: metadata_length,
+        magic: magic
+    };
+}
