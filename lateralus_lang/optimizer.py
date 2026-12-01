@@ -66,7 +66,7 @@ PURE_BUILTINS = {
     "int": int,
     "float": float,
     "bool": bool,
-    "round": round,
+    "round": lambda x: math.copysign(math.floor(abs(x) + 0.5), x),
 }
 
 PURE_MATH = {

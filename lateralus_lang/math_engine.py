@@ -830,7 +830,7 @@ MATH_BUILTINS: Dict[str, Any] = {
     "abs": abs,
     "floor": math.floor,
     "ceil": math.ceil,
-    "round": round,
+    "round": lambda x: math.copysign(math.floor(abs(x) + 0.5), x),
     "sin": math.sin,
     "cos": math.cos,
     "tan": math.tan,
