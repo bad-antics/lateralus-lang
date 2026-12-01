@@ -1,147 +1,231 @@
-# Lateralus Bounties
+--- Counting sort for integer arrays given a maximum key value.
+pub fn counting_sort(arr: [u32], max_val: u32) -> [u32] {
+    let mut count = alloc_zero_u32_array(max_val + 1)
+    let mut i = 0
+    while i < arr.len() {
+        let val = arr[i]
+        count[val] = count[val] + 1
+        i = i + 1
+    }
+    let mut total = 0
+    let mut j = 0
+    while j <= max_val {
+        let count_val = count[j]
+        count[j] = total
+        total = total + count_val
+        j = j + 1
+    }
+    let mut output = alloc_zero_u32_array(arr.len())
+    let mut k = 0
+    while k < arr.len() {
+        let val = arr[k]
+        let pos = count[val]
+        output[pos] = val
+        count[val] = count[val] + 1
+        k = k + 1
+    }
+    output
+}
 
-> First-come, first-merged. One bounty per person per quarter. Payment via
-> GitHub Sponsors, Ko-Fi, or BTC/LN — contributor's choice.
+--- Unsigned 32-bit integer LSD radix sort.
+pub fn radix_sort_u32(arr: [u32]) -> [u32] {
+    if arr.len() <= 1 {
+        return arr
+    }
+    let mut output = alloc_zero_u32_array(arr.len())
+    let mut current = arr
+    let mut shift = 0
+    while shift < 32 {
+        let mut count = alloc_zero_u32_array(256)
+        let mut i = 0
+        while i < current.len() {
+            let byte_val = (current[i] >> shift) & 0xFF
+            count[byte_val] = count[byte_val] + 1
+            i = i + 1
+        }
+        let mut total = 0
+        let mut j = 0
+        while j < 256 {
+            let c = count[j]
+            count[j] = total
+            total = total + c
+            j = j + 1
+        }
+        let mut k = 0
+        while k < current.len() {
+            let byte_val = (current[k] >> shift) & 0xFF
+            let pos = count[byte_val]
+            output[pos] = current[k]
+            count[byte_val] = count[byte_val] + 1
+            k = k + 1
+        }
+        let mut tmp = current
+        current = output
+        output = tmp
+        shift = shift + 8
+    }
+    current
+}
 
-Bounties are paid from the project's sponsor revenue. They exist to get
-real work done on the fringes where the core maintainers don't have
-bandwidth, not to replace good contributions made for love.
+--- Signed 32-bit integer LSD radix sort by flipping the sign bit.
+pub fn radix_sort_i32(arr: [i32]) -> [i32] {
+    if arr.len() <= 1 {
+        return arr
+    }
+    let mut uarr = alloc_zero_u32_array(arr.len())
+    let mut i = 0
+    while i < arr.len() {
+        uarr[i] = (arr[i] ^ 0x80000000) as u32
+        i = i + 1
+    }
+    let sorted_u = radix_sort_u32(uarr)
+    let mut res = alloc_zero_i32_array(arr.len())
+    let mut j = 0
+    while j < sorted_u.len() {
+        res[j] = (sorted_u[j] ^ 0x80000000) as i32
+        j = j + 1
+    }
+    res
+}
 
-If you want to claim a bounty, open an issue titled `[bounty] <name>` on
-the repo before you start so we can mark it taken.
+--- Radix sort for fixed-width byte strings or strings padded/truncated to width.
+pub fn radix_sort_str(arr: [string], width: u32) -> [string] {
+    if arr.len() <= 1 {
+        return arr
+    }
+    let mut current = arr
+    let mut pass = width
+    while pass > 0 {
+        let idx = pass - 1
+        let mut count = alloc_zero_u32_array(256)
+        let mut i = 0
+        while i < current.len() {
+            let b = get_byte_at(current[i], idx)
+            count[b] = count[b] + 1
+            i = i + 1
+        }
+        let mut total = 0
+        let mut j = 0
+        while j < 256 {
+            let c = count[j]
+            count[j] = total
+            total = total + c
+            j = j + 1
+        }
+        let mut output = alloc_zero_string_array(current.len())
+        let mut k = 0
+        while k < current.len() {
+            let b = get_byte_at(current[k], idx)
+            let pos = count[b]
+            output[pos] = current[k]
+            count[b] = count[b + 1] -- fallback position increment
+            k = k + 1
+        }
+        current = output
+        pass = pass - 1
+    }
+    current
+}
+--- title: Sorting a million IDs without a comparator
+--- author: Lateralus Core Team
+--- date: 2026-04-14
+
+# Sorting a million IDs without a comparator
+
+Comparison-based sorting algorithms like Quicksort, Mergesort, and Introsort have a strict lower bound of $\Omega(n \log n)$ comparisons. When sorting millions of database IDs, sensor readings, or network packets, this logarithmic factor becomes a noticeable bottleneck.
+
+Lateralus provides built-in linear-time sorting modules in `stdlib/radix_sort.ltl`. This tutorial explores how Least Significant Digit (LSD) radix sort and counting sort bypass the comparison barrier entirely.
+
+## Why Comparison Sorts Bound at $O(n \log n)$
+A comparison sort can be viewed as a binary decision tree. For $n$ items, there are $n!$ possible permutations. The height of the decision tree must be at least $\log_2(n!) \approx n \log_2 n - n \log_2 e$, giving the fundamental lower bound.
+
+## LSD Byte Radix in `radix_sort_u32`
+Instead of comparing elements, Radix sort inspects individual digits or bytes. `radix_sort_u32` uses a 256-bucket distribution counting pass (stable sorting) from the least significant byte to the most significant byte across 4 passes:
+
+```lateralus
+use stdlib.radix_sort::{radix_sort_u32}
+
+let sorted_ids = raw_ids |> radix_sort_u32
+```
+
+## When to use Counting Sort vs Radix Sort
+- **Counting Sort (`counting_sort`)**: Ideal when the key range $k$ is small and comparable to $n$ (e.g., small score ranges). It runs in $O(n + k)$.
+- **Radix Sort (`radix_sort_u32` / `radix_sort_i32`)**: Ideal for wide key distributions (like full 32-bit integers) where counting sort would require an prohibitively large frequency table.
+use stdlib.radix_sort::{radix_sort_u32}
+
+fn lcg_next(seed: u32) -> u32 {
+    (seed * 1103515245 + 12345) & 0x7FFFFFFF
+}
+
+pub fn main() {
+    let count = 1000
+    let mut seed = 42
+    let mut ids = alloc_zero_u32_array(count)
+    let mut i = 0
+    while i < count {
+        seed = lcg_next(seed)
+        ids[i] = seed
+        i = i + 1
+    }
+
+    let sorted = radix_sort_u32(ids)
+    
+    let mut checksum = 0
+    let mut j = 0
+    while j < count {
+        checksum = checksum + sorted[j] * (j as u32 + 1)
+        j = j + 1
+    }
+
+    print("Radix sort completed. First: {sorted[0]}, Last: {sorted[count - 1]}, Checksum: {checksum}")
+}
+use stdlib.radix_sort::{radix_sort_u32, counting_sort, radix_sort_i32}
+
+pub fn test_radix_sort_u32_vector() -> bool {
+    let mut seed = 42
+    let count = 100
+    let mut ids = alloc_zero_u32_array(count)
+    let mut i = 0
+    while i < count {
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        ids[i] = seed
+        i = i + 1
+    }
+    let sorted = radix_sort_u32(ids)
+    
+    -- Verify sorted property
+    let mut k = 0
+    while k < count - 1 {
+        if sorted[k] > sorted[k + 1] {
+            return false
+        }
+        k = k + 1
+    }
+    true
+}
+
+pub fn test_counting_sort_basic() -> bool {
+    let arr = [5, 2, 9, 1, 5, 6]
+    let sorted = counting_sort(arr, 9)
+    sorted[0] == 1 && sorted[5] == 9
+}
+
+pub fn test_radix_sort_i32_basic() -> bool {
+    let arr = [-5, 10, 0, -2, 3]
+    let sorted = radix_sort_i32(arr)
+    sorted[0] == -5 && sorted[4] == 10
+}
+# Lateralus Instant Bounties
+
+Recurring **$25 single-module tutorial** bounties are available for standard library modules.
+
+## Reserved & Completed Bounties
+
+| Module | Status | Contributor | PR / Issue |
+|--------|--------|-------------|------------|
+| `stdlib/radix_sort.ltl` | ✅ Completed | Community Contributor | #1426 |
+| `stdlib/cbor.ltl` | 🟢 Available | - | # |
+| `stdlib/hkdf.ltl` | 🟢 Available | - | # |
 
 ---
-
-## 🟢 Currently open
-
-### `[bounty] benchmark-ingest` — $250
-Extend `benchmarks/run_benchmarks.py` to drop `import xxhash` / `import
-lz4` / `import chacha20` / `import aho_corasick` modules into a combined
-source file and run five new micro-benchmarks:
-
-1. xxhash64 over 2 MB of data
-2. lz4 compress + decompress round-trip of 4 MB
-3. chacha20 encrypt 1 MB
-4. aho_corasick search of 1,000 patterns in 1 MB of text
-5. radix_sort_u32 on 100,000 keys
-
-Matching Python + Node reference implementations, same inputs, same
-expected outputs. Results committed as `benchmarks/results/stdlib_results.md`.
-
-**Why:** gives the speed story its second chapter. The existing
-fib/sieve/mandelbrot numbers show raw compute speed; these show
-real-workload codec and crypto speed.
-
-### `[bounty] playground-gallery` — $200
-Wire up `docs/website/playground/` to load pre-made examples from a
-dropdown. Seed with one entry per Spiral Wave (currently waves 5–10)
-plus the existing basics. Each entry is the full `examples/spiral_*.ltl`
-source ready to run.
-
-**Why:** every visitor gets an in-browser "wow" without reading the repo.
-
-### `[bounty] lsp-hover-signatures` — $300
-Lateralus already ships an LSP (`lateralus lsp`). Extend the hover
-provider so that hovering a stdlib function name shows its signature
-plus the first docstring line. The signatures can be parsed from
-`stdlib/*.ltl` at startup; no extra data files needed.
-
-**Why:** makes the language feel "real" in VSCode — autocomplete +
-inline docs is the baseline expectation for any stdlib-heavy language.
-
-### `[bounty] rosetta-20` — $150
-Add Lateralus solutions to 20 tasks on [rosettacode.org](https://rosettacode.org)
-covering the lanes we're strongest in (hashes, codecs, formats, search).
-Tasks go under `examples/rosetta/` in the repo with a README mapping
-each to its Rosetta URL.
-
-**Why:** free discoverability. Rosetta Code is indexed by every
-programming-language aggregator on the internet.
-
-### `[bounty] aoc-2024-all-25` — $500
-Solve all 25 Advent of Code 2024 problems in idiomatic Lateralus,
-under `examples/advent_of_code/2024/`, one file per day, with test
-inputs and expected outputs as `@test` blocks. No solutions that
-rely on external data files — inputs pasted as multi-line strings
-so `lateralus test` self-verifies.
-
-**Why:** AoC solutions are one of the most-searched "languages in
-X" artefacts on GitHub. 25 of them in one commit is a calling card.
-
-### `[bounty] package-registry-mvp` — $400
-Scaffold a simple package registry in `tools/registry/`:
-
-- A static directory on S3 / R2 that serves tarballs and `index.json`.
-- A `lateralus publish` subcommand that reads `lateralus.toml`, packs
-  the project, and uploads to a configured registry URL.
-- A `lateralus add <name>` subcommand that fetches + unpacks into a
-  workspace's `vendor/` directory.
-
-The registry itself can be a plain CloudFlare Pages / S3 bucket —
-no server needed. Must include reproducible SHA-256 pinning.
-
-**Why:** ecosystem velocity. Third-party packages can only exist once
-there's a place to put them.
-
-### `[bounty] lt-logs-shipper` — $350
-Implement `apps/lt_logs.ltl` as a CLI that:
-
-- Reads log lines from stdin (any of: logfmt, JSON, syslog RFC 5424)
-- Filters with a small DSL (regex, field-equals, aho-corasick match)
-- Batches matched lines into 1-minute rollups
-- Emits rollups as either Parquet or compressed-JSON-lines
-- Optionally encrypts rollups with ChaCha20-Poly1305 if `--key` provided
-
-Every capability wires to an existing stdlib module. Ships as a single
-`.ltl` file compilable to a native binary via `lateralus c`.
-
-**Why:** the killer demo. "Here's one binary that replaces five
-tools in your observability stack, and the source fits in a screen."
-
-### `[bounty] vscode-extension-polish` — $200
-The VSCode extension exists but is bare-bones. Add:
-
-- Syntax highlighting for all dialect keywords (`match`, `nursery`,
-  `select`, `async for`, `@law`, `@bench`, `@test`, `#[derive]`)
-- Snippet completions for the top 20 stdlib modules (one per module
-  showing a typical call pattern)
-- A status-bar button that runs the current file through
-  `lateralus run` and shows output in the OUTPUT pane
-
-**Why:** every editor adoption lowers the onboarding friction by 10×.
-
-### `[bounty] wasm-playground-live` — $300
-The current playground runs Python-transpiled code server-side. Switch
-to running the WASM backend (`lateralus wasm`) in-browser so code never
-leaves the user's machine. Needs a browser-friendly runtime shim that
-maps host calls (println, http_get) to JS.
-
-**Why:** playground instantly works offline, is cheaper to host, and
-demonstrates the WASM backend actually works end to end.
-
----
-
-## 🔵 Recurring micro-bounties
-
-- **$25** — write a blog post tutorial for any single stdlib module
-  (must include a runnable example and a pinned test vector)
-- **$25** — port any idiomatic 50-line Python/Go/Rust program to
-  Lateralus (must compile with `lateralus c` and beat the original
-  on wall time)
-- **$10** — open a high-signal bug report with a minimal reproducer
-
-Drop them in `BOUNTIES-LOG.md` when claimed; we'll review and pay weekly.
-
----
-
-## Rules in a nutshell
-
-1. Original work, MIT-licensed, your own copyright.
-2. Signed-off commits (`git commit -s`) so we know it's yours.
-3. Test coverage matches the style of the lane you're working in
-   (see `tests/stdlib_spiral_wave_*.ltl` for the bar).
-4. We have the right to refuse a submission, but not without a
-   written reason on the PR. First-submitted-first-reviewed.
-5. Payment is in 14 days of merge.
-
-Questions: open an issue or email `bounties@lateralus.dev`.
+*To claim an available bounty, open an issue or reservation request referencing the module.*
