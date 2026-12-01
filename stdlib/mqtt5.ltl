@@ -61,15 +61,17 @@ pub fn enc_varint(v: int) -> list {
 pub fn dec_varint(buf: list, i: int) -> list {
     let result = 0
     let mult = 1
-    let go = true
-    while go {
+    let count = 0
+    while count < 4 {
+        if i >= len(buf) { return nil }
         let b = buf[i]
         i = i + 1
+        count = count + 1
         result = result + ((b & 0x7f) * mult)
+        if (b & 0x80) == 0 { return [result, i] }
         mult = mult * 128
-        if (b & 0x80) == 0 { go = false }
     }
-    return [result, i]
+    return nil
 }
 
 // -- Primitive encoders ---------------------------------------------
@@ -101,8 +103,31 @@ pub fn dec_utf8(buf: list, i: int) -> list {
     let s = ""
     let k = 0
     while k < n[0] {
-        s = s + chr(buf[i + k])
-        k = k + 1
+        if i + k >= len(buf) { return nil }
+        let b = buf[i + k]
+        let cp = b
+        let width = 1
+        if (b & 0xe0) == 0xc0 {
+            width = 2
+            cp = b & 0x1f
+        } else if (b & 0xf0) == 0xe0 {
+            width = 3
+            cp = b & 0x0f
+        } else if (b & 0xf8) == 0xf0 {
+            width = 4
+            cp = b & 0x07
+        }
+        if k + width > n[0] { return nil }
+        let j = 1
+        while j < width {
+            if i + k + j >= len(buf) { return nil }
+            let next = buf[i + k + j]
+            if (next & 0xc0) != 0x80 { return nil }
+            cp = (cp << 6) | (next & 0x3f)
+            j = j + 1
+        }
+        s = s + chr(cp)
+        k = k + width
     }
     return [s, i + n[0]]
 }
@@ -211,6 +236,7 @@ pub fn parse_packet(buf: list, i: int) -> map {
     if i >= len(buf) { return nil }
     let first = buf[i]
     let r = dec_varint(buf, i + 1)
+    if r == nil { return nil }
     let rem = r[0]
     let body_start = r[1]
     if len(buf) < body_start + rem { return nil }
