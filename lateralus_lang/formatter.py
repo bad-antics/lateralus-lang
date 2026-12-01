@@ -195,7 +195,7 @@ class LateralusFormatter:
         return result
 
     def _fix_blank_lines(self, lines: list[str]) -> list[str]:
-        """Ensure proper blank lines between functions and block declarations."""
+        """Ensure proper blank lines between functions and top‑level block declarations."""
         result = []
         prev_was_fn_end = False
 
@@ -204,7 +204,7 @@ class LateralusFormatter:
             "pub fn ", "pub struct ", "pub enum ", "pub trait ",
         )
 
-        for i, line in enumerate(lines):
+        for line in lines:
             stripped = line.strip()
 
             # Detect function/block end (closing brace at indent level 0)
@@ -215,9 +215,12 @@ class LateralusFormatter:
             is_block = (stripped.startswith(_block_starters)
                         or stripped.startswith("@"))
 
-            if is_block:
+            # Only apply blank‑line rules for top‑level blocks (no indentation)
+            is_top_level = line == line.lstrip()
+
+            if is_block and is_top_level:
                 # Insert blank lines before block declarations when previous
-                # content is non-empty (either prev_was_fn_end or just code)
+                # content is non‑empty (either prev_was_fn_end or just code)
                 prev_non_empty = any(r.strip() for r in result[-1:])
                 if prev_was_fn_end or (prev_non_empty and result):
                     # Strip existing trailing blanks then add proper count
