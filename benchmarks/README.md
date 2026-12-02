@@ -71,3 +71,18 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Hilbert grid indexing
+
+Run `python benchmarks/check_hilbert.py` from the repository root with
+Python and GCC on your path. The benchmark converts every Hilbert index
+on a 512 × 512 square to its row-major raster offset and back. It checks
+the traversal order on a 4 × 4 grid and the full-grid checksum (43210).
+An inverse mismatch makes the program emit -1.
+
+The runner builds the native executable once via `lateralus c` and GCC
+with `-O2`. It checks the output of every process, warms up each version
+once, then reports median wall times over seven paired runs with alternating
+order. Process startup is included. To check both mappings against an
+independent recursive traversal, run
+`python -m pytest -q tests/test_hilbert_benchmark.py`.
