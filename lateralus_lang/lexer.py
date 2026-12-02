@@ -488,17 +488,35 @@ class Lexer:
         start = self._pos
         if self._cur() == "0" and self._peek() in "xX":
             self._advance(); self._advance()
+            digit_start = self._pos
             while self._cur() in "0123456789abcdefABCDEF_":
                 self._advance()
             raw = self._src[start:self._pos].replace("_", "")
-            self._emit(TK.INT, int(raw, 16), line, col)
+            if self._pos == digit_start or raw == "0x":
+                raise LexError("Invalid hexadecimal literal", self._file, line, col)
+            try:
+                value = int(raw, 16)
+            except ValueError as exc:
+                raise LexError(
+                    f"Invalid hexadecimal literal {raw!r}", self._file, line, col
+                ) from exc
+            self._emit(TK.INT, value, line, col)
             return
         if self._cur() == "0" and self._peek() in "bB":
             self._advance(); self._advance()
+            digit_start = self._pos
             while self._cur() in "01_":
                 self._advance()
             raw = self._src[start:self._pos].replace("_", "")
-            self._emit(TK.INT, int(raw[2:], 2), line, col)
+            if self._pos == digit_start or raw == "0b":
+                raise LexError("Invalid binary literal", self._file, line, col)
+            try:
+                value = int(raw[2:], 2)
+            except ValueError as exc:
+                raise LexError(
+                    f"Invalid binary literal {raw!r}", self._file, line, col
+                ) from exc
+            self._emit(TK.INT, value, line, col)
             return
         is_float = False
         while self._cur().isdigit() or self._cur() == "_":
@@ -513,13 +531,22 @@ class Lexer:
             self._advance()
             if self._cur() in "+-":
                 self._advance()
+            digit_start = self._pos
             while self._cur().isdigit():
                 self._advance()
+            if self._pos == digit_start:
+                raise LexError(
+                    f"Invalid exponent in numeric literal at {self._file}:{line}:{col}",
+                    self._file, line, col,
+                )
         raw = self._src[start:self._pos].replace("_", "")
-        if is_float:
-            self._emit(TK.FLOAT, float(raw), line, col)
-        else:
-            self._emit(TK.INT, int(raw), line, col)
+        try:
+            value = float(raw) if is_float else int(raw)
+        except ValueError as exc:
+            raise LexError(
+                f"Invalid numeric literal {raw!r}", self._file, line, col
+            ) from exc
+        self._emit(TK.FLOAT if is_float else TK.INT, value, line, col)
 
     def _read_string(self, line: int, col: int) -> None:
         self._advance()   # opening "

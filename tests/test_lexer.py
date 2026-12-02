@@ -129,6 +129,28 @@ class TestComments:
 
 
 class TestErrors:
+    @pytest.mark.parametrize("source", ["1e", "1e+", "1e-", "0x", "0b"])
+    def test_invalid_numeric_literals_raise_located_lex_error(self, source):
+        with pytest.raises(LexError) as exc_info:
+            lex(f"let n = {source}\n", filename="numeric.ltl")
+        error = exc_info.value
+        assert error.file == "numeric.ltl"
+        assert error.line == 1
+        assert error.col == 9
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("12", 12),
+            ("0x12", 18),
+            ("0b1010", 10),
+            ("1.5e2", 150.0),
+            ("1e-2", 0.01),
+        ],
+    )
+    def test_valid_numeric_controls_still_lex(self, source, expected):
+        assert tokens(source)[0].value == expected
+
     def test_unexpected_char(self):
         # @ and ? are now valid tokens in v1.1; use backtick which is never valid
         with pytest.raises(LexError):
