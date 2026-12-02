@@ -296,6 +296,37 @@ class TestLQLParser:
         salaries = [r["salary"] for r in result]
         assert salaries == sorted(salaries, reverse=True)
 
+    def test_lql_like_escapes_regex_metacharacters(self):
+        rows = [
+            {"name": "report.csv"},
+            {"name": "reportXcsv"},
+            {"name": "a+b.txt"},
+            {"name": "aaab.txt"},
+        ]
+        assert lql(
+            "SELECT name FROM files WHERE name LIKE '%.csv'",
+            {"files": rows},
+        ) == [{"name": "report.csv"}]
+        assert lql(
+            "SELECT name FROM files WHERE name LIKE 'a+b.txt'",
+            {"files": rows},
+        ) == [{"name": "a+b.txt"}]
+
+    def test_lql_like_wildcards_still_work(self):
+        rows = [
+            {"name": "report.csv"},
+            {"name": "report.txt"},
+            {"name": "reportXcsv"},
+        ]
+        assert lql(
+            "SELECT name FROM files WHERE name LIKE 'report.%'",
+            {"files": rows},
+        ) == [{"name": "report.csv"}, {"name": "report.txt"}]
+        assert lql(
+            "SELECT name FROM files WHERE name LIKE 'report___'",
+            {"files": rows},
+        ) == []
+
     def test_lql_unknown_table(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM nonexistent", context)
