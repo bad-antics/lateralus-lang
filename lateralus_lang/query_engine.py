@@ -491,14 +491,28 @@ def _parse_condition(expr: str) -> Predicate:
         inner = _parse_condition(expr[4:])
         return lambda r, p=inner: not p(r)
 
-    # Try comparison
-    for op_str, op_fn in sorted(_COMPARE_OPS.items(), key=lambda x: -len(x[0])):
-        if op_str in expr:
-            lhs, rhs = expr.split(op_str, 1)
-            lhs = lhs.strip()
-            rhs = rhs.strip()
-            rhs_val = _parse_literal(rhs)
-            return lambda r, l=lhs, o=op_fn, rv=rhs_val: o(_get_field(r, l), rv)
+    # Find the first comparison outside quoted literal values. LIKE and IN
+    # values may contain operator text without being comparison expressions.
+    comparison_ops = sorted(_COMPARE_OPS.items(), key=lambda x: -len(x[0]))
+    quote = ""
+    escaped = False
+    for pos, char in enumerate(expr):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        for op_str, op_fn in comparison_ops:
+            if expr.startswith(op_str, pos):
+                lhs = expr[:pos].strip()
+                rhs_val = _parse_literal(expr[pos + len(op_str):].strip())
+                return lambda r, l=lhs, o=op_fn, rv=rhs_val: o(_get_field(r, l), rv)
 
     # IN operator
     m = re.match(r'(\w+)\s+IN\s+\((.+)\)', expr, re.IGNORECASE)
