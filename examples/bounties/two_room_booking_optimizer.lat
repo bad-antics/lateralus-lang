@@ -1,0 +1,124 @@
+---
+-- Two-Room Booking Revenue Optimizer
+-- Solves the knapsack/resource allocation problem for two rooms (Room A and Room B)
+-- across multiple time slots to maximize total booking revenue.
+---
+
+module two_room_booking_optimizer
+
+import std.io
+import std.collection (map, filter, reduce)
+
+struct BookingRequest {
+    id: int,
+    room_preference: str, -- "A", "B", or "ANY"
+    duration_hours: int,
+    offered_revenue: float,
+    priority: int
+}
+
+struct RoomState {
+    name: str,
+    available_hours: int,
+    total_revenue: float,
+    bookings_accepted: list[int]
+}
+
+struct OptimizationResult {
+    room_a: RoomState,
+    room_b: RoomState,
+    total_revenue: float,
+    unfulfilled_count: int
+}
+
+fn create_request(id: int, pref: str, duration: int, rev: float, prio: int) -> BookingRequest {
+    BookingRequest {
+        id: id,
+        room_preference: pref,
+        duration_hours: duration,
+        offered_revenue: rev,
+        priority: prio
+    }
+}
+
+fn optimize_bookings(requests: list[BookingRequest], capacity_a: int, capacity_b: int) -> OptimizationResult {
+    let mut room_a = RoomState { name: "Room A", available_hours: capacity_a, total_revenue: 0.0, bookings_accepted: [] };
+    let mut room_b = RoomState { name: "Room B", available_hours: capacity_b, total_revenue: 0.0, bookings_accepted: [] };
+    let mut unfulfilled = 0;
+
+    -- Sort requests by value density (revenue / duration) * priority using pipeline
+    let sorted_requests = requests |> sort_by_value_density();
+
+    for req in sorted_requests {
+        match req.room_preference {
+            "A" => {
+                if room_a.available_hours >= req.duration_hours {
+                    room_a.available_hours = room_a.available_hours - req.duration_hours;
+                    room_a.total_revenue = room_a.total_revenue + req.offered_revenue;
+                    room_a.bookings_accepted = room_a.bookings_accepted.push(req.id);
+                } else {
+                    unfulfilled = unfulfilled + 1;
+                }
+            },
+            "B" => {
+                if room_b.available_hours >= req.duration_hours {
+                    room_b.available_hours = room_b.available_hours - req.duration_hours;
+                    room_b.total_revenue = room_b.total_revenue + req.offered_revenue;
+                    room_b.bookings_accepted = room_b.bookings_accepted.push(req.id);
+                } else {
+                    unfulfilled = unfulfilled + 1;
+                }
+            },
+            _ => {
+                -- "ANY": allocate to whichever room has more capacity and fits the request
+                if room_a.available_hours >= req.duration_hours and room_a.available_hours >= room_b.available_hours {
+                    room_a.available_hours = room_a.available_hours - req.duration_hours;
+                    room_a.total_revenue = room_a.total_revenue + req.offered_revenue;
+                    room_a.bookings_accepted = room_a.bookings_accepted.push(req.id);
+                } else if room_b.available_hours >= req.duration_hours {
+                    room_b.available_hours = room_b.available_hours - req.duration_hours;
+                    room_b.total_revenue = room_b.total_revenue + req.offered_revenue;
+                    room_b.bookings_accepted = room_b.bookings_accepted.push(req.id);
+                } else {
+                    unfulfilled = unfulfilled + 1;
+                }
+            }
+        }
+    }
+
+    OptimizationResult {
+        room_a: room_a,
+        room_b: room_b,
+        total_revenue: room_a.total_revenue + room_b.total_revenue,
+        unfulfilled_count: unfulfilled
+    }
+}
+
+fn sort_by_value_density(reqs: list[BookingRequest]) -> list[BookingRequest] {
+    -- Simplified comparator sort for pipeline demonstration
+    reqs |> sort_with(|a, b| {
+        let score_a = (a.offered_revenue / float(a.duration_hours)) * float(a.priority);
+        let score_b = (b.offered_revenue / float(b.duration_hours)) * float(b.priority);
+        score_b > score_a
+    })
+}
+
+fn main() -> int {
+    let requests = [
+        create_request(1, "A", 2, 150.0, 2),
+        create_request(2, "ANY", 4, 400.0, 3),
+        create_request(3, "B", 3, 250.0, 1),
+        create_request(4, "A", 1, 100.0, 5),
+        create_request(5, "B", 5, 500.0, 4)
+    ];
+
+    let result = optimize_bookings(requests, 8, 8);
+
+    io.println("=== Two-Room Booking Revenue Optimizer ===");
+    io.print("Total Revenue: $");
+    io.println(result.total_revenue);
+    io.print("Unfulfilled Requests: ");
+    io.println(result.unfulfilled_count);
+
+    0
+}
