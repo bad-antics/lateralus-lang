@@ -135,6 +135,34 @@ class Compiler:
 
     def compile_source(self, source: str, filename: str = "<source>",
                        target: Target = Target.BYTECODE) -> CompileResult:
+        """
+        Compile a source string.
+
+        The original API accepted arguments as (source, filename, target).
+        Some callers (including tests) passed (source, target) expecting the
+        second positional argument to be the target. To maintain backward
+        compatibility we detect the argument types and reorder them
+        appropriately.
+
+        Parameters
+        ----------
+        source : str
+            The source code to compile.
+        filename : str | Target
+            Either the filename (when a string) or the compilation target
+            (when a Target enum) if the caller omitted the filename.
+        target : Target
+            The compilation target. Ignored when ``filename`` is a Target.
+
+        Returns
+        -------
+        CompileResult
+            The result of the compilation.
+        """
+        # Detect legacy call pattern where the second argument is a Target.
+        if isinstance(filename, Target) and isinstance(target, str):
+            # Caller used (source, target) signature.
+            target, filename = filename, target
         if filename.endswith(".ltasm"):
             return self._compile_asm(source, filename)
         return self._compile_ltl(source, filename, target)
