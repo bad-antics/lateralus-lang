@@ -13,7 +13,6 @@ A Jupyter-inspired notebook format tailored for LATERALUS:
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import sys
@@ -26,6 +25,7 @@ from datetime import timezone as _tz
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, Union
+from uuid import uuid4
 
 # ---------------------------------------------------------------------------
 # Cell types and output types
@@ -160,10 +160,7 @@ class NotebookCell:
 
     def __post_init__(self) -> None:
         if not self.cell_id:
-            h = hashlib.sha1(
-                f"{self.cell_type}{self.source}{time.time()}".encode()
-            ).hexdigest()[:8]
-            self.cell_id = h
+            self.cell_id = uuid4().hex
 
     def is_code(self) -> bool:
         return self.cell_type == CellType.CODE

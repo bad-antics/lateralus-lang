@@ -89,6 +89,20 @@ class TestNotebookCell:
         ids = [c.cell_id for c in cells]
         assert len(set(ids)) == 5
 
+    @pytest.mark.parametrize("cell_type, source", [
+        (CellType.CODE, ""),
+        (CellType.CODE, "let x = 1"),
+        (CellType.MARKDOWN, "# Title"),
+    ])
+    def test_unique_cell_ids_with_frozen_clock(self, monkeypatch, cell_type, source):
+        monkeypatch.setattr("lateralus_lang.notebook.time.time", lambda: 1234.5)
+        cells = [NotebookCell(cell_type, source) for _ in range(5)]
+        assert len({cell.cell_id for cell in cells}) == 5
+
+    def test_supplied_cell_id_survives_roundtrip(self):
+        cell = NotebookCell(CellType.CODE, "let x = 1", cell_id="legacy-id")
+        assert NotebookCell.from_dict(cell.to_dict()).cell_id == "legacy-id"
+
     def test_add_output(self):
         cell = NotebookCell(CellType.CODE, "println(1)")
         out = NotebookOutput.stream("1\n")
@@ -114,6 +128,13 @@ class TestNotebookCell:
 # ---------------------------------------------------------------------------
 
 class TestNotebook:
+    def test_remove_one_identical_cell_with_frozen_clock(self, monkeypatch):
+        monkeypatch.setattr("lateralus_lang.notebook.time.time", lambda: 1234.5)
+        notebook = Notebook()
+        cells = [notebook.add_code("let x = 1") for _ in range(5)]
+        assert notebook.remove_cell(cells[0].cell_id)
+        assert notebook.cells == cells[1:]
+
     def test_create_empty_notebook(self):
         nb = Notebook()
         assert len(nb.cells) == 0
