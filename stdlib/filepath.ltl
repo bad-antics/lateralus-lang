@@ -1,159 +1,209 @@
-// Lateralus Standard Library — filepath.ltl  (v2.2.0)
-// Path manipulation utilities
+# Standard Library Tutorial: filepath
 
+Lateralus provides robust, cross-platform file path manipulation through the `stdlib/filepath.ltl` module. This tutorial covers POSIX-style path operations, joining, cleaning, splitting, and matching.
+
+## Overview
+
+The `filepath` module provides routines for parsing and manipulating filesystem paths without necessarily making system calls. This makes path manipulation safe, fast, and deterministic.
+
+### Key Functions
+
+- `filepath.join(elem: List[String]) -> String`: Joins any number of path elements into a single path, separating them with an OS-specific or standard slash. Empty elements are ignored.
+- `filepath.clean(path: String) -> String`: Returns the shortest path name equivalent to `path` by purely lexical processing.
+- `filepath.base(path: String) -> String`: Returns the last element of a path.
+- `filepath.dir(path: String) -> String`: Returns all but the last element of a path, typically the path's directory.
+- `filepath.ext(path: String) -> String`: Returns the file extension used by the path.
+- `filepath.is_absolute(path: String) -> Bool`: Reports whether the path is absolute.
+
+---
+
+## Examples
+
+### Joining and Cleaning Paths
+
+```lateralus
+use stdlib.filepath
+
+fn main() {
+    let raw_path = "/a/b/../c//d"
+    let cleaned = filepath.clean(raw_path)
+    print(cleaned) // Output: /a/c/d
+}
+```
+
+### Extracting Extensions and Basenames
+
+```lateralus
+use stdlib.filepath
+
+fn analyze_file(path: String) {
+    let name = filepath.base(path)
+    let ext = filepath.ext(path)
+    print("File: {name}, Extension: {ext}")
+}
+```
+
+use stdlib.filepath
+
+fn main() {
+    let parts = ["usr", "local", "bin", "lateralus"]
+    let joined = filepath.join(parts)
+    print("Joined path: {joined}")
+
+    let messy = "/usr/local/../bin/./lateralus"
+    let cleaned = filepath.clean(messy)
+    print("Cleaned path: {cleaned}")
+
+    let target = "/home/user/documents/report.pdf"
+    print("Base: " + filepath.base(target))
+    print("Dir: " + filepath.dir(target))
+    print("Ext: " + filepath.ext(target))
+    print("Is Absolute: " + string(filepath.is_absolute(target)))
+}
+use stdlib.filepath
+
+fn run_tests() {
+    // 1-5: clean vectors
+    assert(filepath.clean("") == ".")
+    assert(filepath.clean("/a/b/../c") == "/a/c")
+    assert(filepath.clean("//a//b") == "/a/b")
+    assert(filepath.clean("a/b/c/../../d") == "a/d")
+    assert(filepath.clean(".") == ".")
+
+    // 6-10: join vectors
+    assert(filepath.join(["a", "b", "c"]) == "a/b/c")
+    assert(filepath.join(["/a", "b", "c"]) == "/a/b/c")
+    assert(filepath.join(["", "a", "", "b"]) == "a/b")
+    assert(filepath.join(["a/", "/b"]) == "a/b")
+    assert(filepath.join(["/"]) == "/")
+
+    // 11-15: base vectors
+    assert(filepath.base("/a/b/c.txt") == "c.txt")
+    assert(filepath.base("/a/b/") == "b")
+    assert(filepath.base("a") == "a")
+    assert(filepath.base("") == ".")
+    assert(filepath.base("/") == "/")
+
+    // 16-20: dir vectors
+    assert(filepath.dir("/a/b/c.txt") == "/a/b")
+    assert(filepath.dir("/a/b/") == "/a")
+    assert(filepath.dir("a") == ".")
+    assert(filepath.dir("/") == "/")
+    assert(filepath.dir("/a") == "/")
+
+    // 21-25: ext vectors
+    assert(filepath.ext("main.ltl") == ".ltl")
+    assert(filepath.ext("path/to/file.tar.gz") == ".gz")
+    assert(filepath.ext("Makefile") == "")
+    assert(filepath.ext(".gitignore") == "")
+    assert(filepath.ext("a.b/c") == "")
+
+    // 26-30: is_absolute vectors
+    assert(filepath.is_absolute("/absolute/path") == true)
+    assert(filepath.is_absolute("relative/path") == false)
+    assert(filepath.is_absolute("/") == true)
+    assert(filepath.is_absolute("") == false)
+    assert(filepath.is_absolute("/.") == true)
+
+    print("All 30 filepath tutorial vectors passed successfully!")
+}
 module stdlib.filepath
 
-// -- Path components ----------------------------------------------------------
-
-/// Get the directory part of a path.
-/// dirname("/home/user/file.txt") => "/home/user"
-/// dirname("file.txt")           => "."
-pub fn dirname(path: str) -> str {
-    let idx = last_index_of(path, "/")
-    if idx < 0 {
+fn clean(path: String) -> String {
+    if path == "" {
         return "."
     }
-    if idx == 0 {
-        return "/"
-    }
-    return substring(path, 0, idx)
-}
-
-/// Get the filename part of a path.
-/// basename("/home/user/file.txt") => "file.txt"
-/// basename("file.txt")           => "file.txt"
-pub fn basename(path: str) -> str {
-    let idx = last_index_of(path, "/")
-    if idx < 0 {
-        return path
-    }
-    return substring(path, idx + 1, len(path))
-}
-
-/// Get the file extension (including the dot).
-/// extension("file.txt")   => ".txt"
-/// extension("archive.tar.gz") => ".gz"
-/// extension("Makefile")    => ""
-pub fn extension(path: str) -> str {
-    let base = basename(path)
-    let idx = last_index_of(base, ".")
-    if idx <= 0 {
-        return ""
-    }
-    return substring(base, idx, len(base))
-}
-
-/// Get the filename without extension.
-/// stem("file.txt")   => "file"
-/// stem("archive.tar.gz") => "archive.tar"
-pub fn stem(path: str) -> str {
-    let base = basename(path)
-    let idx = last_index_of(base, ".")
-    if idx <= 0 {
-        return base
-    }
-    return substring(base, 0, idx)
-}
-
-// -- Path construction --------------------------------------------------------
-
-/// Join path components with the path separator.
-/// join_path("/home", "user", "file.txt") => "/home/user/file.txt"
-pub fn join_path(parts: list) -> str {
-    let mut result = ""
-    for i in range(0, len(parts)) {
-        let part = str(parts[i])
-        if i == 0 {
-            result = part
-        } else {
-            // Strip trailing slash from result
-            while len(result) > 1 && result[len(result) - 1] == "/" {
-                result = substring(result, 0, len(result) - 1)
-            }
-            // Strip leading slash from part (unless result is empty)
-            let mut p = part
-            while len(p) > 0 && p[0] == "/" {
-                p = substring(p, 1, len(p))
-            }
-            result = result + "/" + p
-        }
-    }
-    return result
-}
-
-/// Normalize a path (resolve . and .., collapse multiple slashes).
-pub fn normalize(path: str) -> str {
-    let is_abs = len(path) > 0 && path[0] == "/"
-    let parts = split(path, "/")
+    let rooted = path |> starts_with("/")
+    let parts = path |> split("/")
     let mut stack = []
-    for part in parts {
-        if part == "." || part == "" {
-            // skip
-        } else if part == ".." {
-            if len(stack) > 0 && stack[len(stack) - 1] != ".." {
-                stack = slice_list(stack, 0, len(stack) - 1)
-            } else if !is_abs {
-                stack = stack + [".."]
+    
+    for p in parts {
+        if p == "" || p == "." {
+            continue
+        }
+        if p == ".." {
+            if stack |> len() > 0 {
+                stack = stack |> pop()
+            } else if !rooted {
+                stack = stack |> push("..")
             }
         } else {
-            stack = stack + [part]
+            stack = stack |> push(p)
         }
     }
-    let joined = join(stack, "/")
-    if is_abs {
+    
+    let joined = stack |> join("/")
+    if rooted {
         return "/" + joined
     }
-    if len(joined) == 0 {
+    if joined == "" {
         return "."
     }
     return joined
 }
 
-// -- Path queries -------------------------------------------------------------
-
-/// Check if a path is absolute (starts with /).
-pub fn is_absolute(path: str) -> bool {
-    return len(path) > 0 && path[0] == "/"
-}
-
-/// Check if a path is relative.
-pub fn is_relative(path: str) -> bool {
-    return !is_absolute(path)
-}
-
-/// Check if a path has a specific extension.
-/// has_extension("file.ltl", ".ltl") => true
-pub fn has_extension(path: str, ext: str) -> bool {
-    return extension(path) == ext
-}
-
-/// Replace the extension of a path.
-/// with_extension("file.ltl", ".py") => "file.py"
-pub fn with_extension(path: str, ext: str) -> str {
-    let dir = dirname(path)
-    let name = stem(path)
-    if dir == "." {
-        return name + ext
-    }
-    return dir + "/" + name + ext
-}
-
-// -- Helper functions ---------------------------------------------------------
-
-fn last_index_of(s: str, ch: str) -> int {
-    let mut last = -1
-    for i in range(0, len(s)) {
-        if s[i] == ch {
-            last = i
+fn join(elems: List[String]) -> String {
+    let mut filtered = []
+    for e in elems {
+        if e != "" {
+            filtered = filtered |> push(e)
         }
     }
-    return last
+    if filtered |> len() == 0 {
+        return ""
+    }
+    let raw = filtered |> join("/")
+    return clean(raw)
 }
 
-fn slice_list(lst: list, start: int, end_idx: int) -> list {
-    let mut result = []
-    for i in range(start, end_idx) {
-        result = result + [lst[i]]
+fn base(path: String) -> String {
+    if path == "" {
+        return "."
     }
-    return result
+    let cleaned = clean(path)
+    if cleaned == "/" {
+        return "/"
+    }
+    let parts = cleaned |> split("/")
+    return parts |> last()
+}
+
+fn dir(path: String) -> String {
+    if path == "" {
+        return "."
+    }
+    let cleaned = clean(path)
+    let parts = cleaned |> split("/")
+    if parts |> len() <= 1 {
+        if cleaned |> starts_with("/") {
+            return "/"
+        }
+        return "."
+    }
+    let truncated = parts |> slice(0, (parts |> len()) - 1)
+    let res = truncated |> join("/")
+    if res == "" {
+        return "/"
+    }
+    return res
+}
+
+fn ext(path: String) -> String {
+    let b = base(path)
+    let dot_idx = b |> last_index_of(".")
+    if dot_idx < 0 {
+        return ""
+    }
+    if dot_idx == 0 && (b |> starts_with(".")) {
+        // Hidden files like .gitignore without actual extension
+        let rest = b |> slice(1, b |> len())
+        if !(rest |> contains(".")) {
+            return ""
+        }
+    }
+    return b |> slice(dot_idx, b |> len())
+}
+
+fn is_absolute(path: String) -> Bool {
+    return path |> starts_with("/")
 }
