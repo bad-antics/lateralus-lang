@@ -1,0 +1,289 @@
+--- Q-gram inverted index module for fuzzy string matching.
+--- Pairs with levenshtein as a cheap prefilter in Lateralus v3.
+
+module stdlib.qgram {
+    use stdlib.string
+    use stdlib.vec
+    use stdlib.map
+
+    --- Pad a string with start/end markers for q-gram extraction.
+    --- Example: pad("abc", 2) -> "$$abcc$$" (or standard padding markers)
+    fn pad(s: string, q: int) -> string {
+        let mut prefix = ""
+        let mut suffix = ""
+        let mut i = 0
+        while i < q - 1 {
+            prefix = prefix + "$"
+            suffix = suffix + "#"
+            i = i + 1
+        }
+        return prefix + s + suffix
+    }
+
+    --- Extract all overlapping q-grams from a string for a given q.
+    fn extract(s: string, q: int) -> vec<string> {
+        let padded = pad(s, q)
+        let mut grams = vec::new()
+        let len = string::length(padded)
+        if len < q {
+            return grams
+        }
+        let mut i = 0
+        while i <= len - q {
+            let gram = string::slice(padded, i, i + q)
+            vec::push(grams, gram)
+            i = i + 1
+        }
+        return grams
+    }
+
+    --- Compute Jaccard similarity between two sets of q-grams.
+    fn jaccard(a: vec<string>, b: vec<string>) -> float {
+        let mut intersection = 0
+        let mut union = vec::length(a) + vec::length(b)
+
+        let mut i = 0
+        while i < vec::length(a) {
+            let item = vec::get(a, i)
+            let mut found = false
+            let mut j = 0
+            while j < vec::length(b) {
+                if vec::get(b, j) == item {
+                    found = true
+                    break
+                }
+                j = j + 1
+            }
+            if found {
+                intersection = intersection + 1
+            }
+            i = i + 1
+        }
+
+        union = union - intersection
+        if union == 0 {
+            return 1.0
+        }
+        return (intersection as float) / (union as float)
+    }
+
+    --- QGramIndex structure holding documents and the inverted posting lists.
+    record QGramIndex {
+        q: int,
+        docs: vec<string>,
+        posting: map<string, vec<int>>
+    }
+
+    --- Build an inverted q-gram index from a collection of documents.
+    fn build_index(docs: vec<string>, q: int) -> QGramIndex {
+        let mut posting = map::new()
+        let mut doc_id = 0
+        while doc_id < vec::length(docs) {
+            let doc = vec::get(docs, doc_id)
+            let grams = extract(doc, q)
+            let mut g_idx = 0
+            while g_idx < vec::length(grams) {
+                let g = vec::get(grams, g_idx)
+                if !map::has_key(posting, g) {
+                    map::set(posting, g, vec::new())
+                }
+                let mut list = map::get(posting, g)
+                vec::push(list, doc_id)
+                map::set(posting, g, list)
+                g_idx = g_idx + 1
+            }
+            doc_id = doc_id + 1
+        }
+        return QGramIndex { q: q, docs: docs, posting: posting }
+    }
+
+    --- Query the q-gram index returning candidate document indices sorted/filtered by shared counts.
+    fn query(idx: QGramIndex, query_str: string, threshold: float) -> vec<int> {
+        let q_grams = extract(query_str, idx.q)
+        let mut candidate_counts = map::new()
+
+        let mut i = 0
+        while i < vec::length(q_grams) {
+            let g = vec::get(q_grams, i)
+            if map::has_key(idx.posting, g) {
+                let doc_list = map::get(idx.posting, g)
+                let mut d = 0
+                while d < vec::length(doc_list) {
+                    let doc_id = vec::get(doc_list, d)
+                    let mut count = 0
+                    if map::has_key(candidate_counts, doc_id) {
+                        count = map::get(candidate_counts, doc_id)
+                    }
+                    map::set(candidate_counts, doc_id, count + 1)
+                    d = d + 1
+                }
+            }
+            i = i + 1
+        }
+
+        let mut results = vec::new()
+        -- Filter by Jaccard or overlap threshold
+        let mut c_keys = map::keys(candidate_counts)
+        let mut k = 0
+        while k < vec::length(c_keys) {
+            let doc_id = vec::get(c_keys, k)
+            let doc_str = vec::get(idx.docs, doc_id)
+            let doc_grams = extract(doc_str, idx.q)
+            let sim = jaccard(q_grams, doc_grams)
+            if sim >= threshold {
+                vec::push(results, doc_id)
+            }
+            k = k + 1
+        }
+        return results
+    }
+}
+# Fast Fuzzy String Matching with `stdlib.qgram`
+
+Welcome to the `stdlib.qgram` tutorial! In high-performance systems, exact string lookups are trivial, but fuzzy matching (such as spelling correction, duplicate detection, or record linkage) over millions of records can become a severe bottleneck. 
+
+Lateralus v3 provides `stdlib.qgram` to build $q$-gram inverted indices that act as a lightning-fast prefilter before running expensive distance metrics like Levenshtein distance.
+
+---
+
+## 1. Concepts: What is a Q-Gram?
+
+A $q$-gram (or $n$-gram) is a substring of length $q$ extracted from a sequence. To handle edge matches robustly, strings are padded with boundary symbols (e.g., `$` for prefix padding and `#` for suffix padding).
+
+For example, given the string `"cat"` and $q = 2$:
+1. **Pad**: `$cat#` (with $q-1 = 1$ padding on each side).
+2. **Extract Overlapping Substrings**: `"$c"`, `"ca"`, `"at"`, `"t#"`.
+
+---
+
+## 2. Basic Usage in Lateralus
+
+Here is how you can import and use `stdlib.qgram` in your application:
+
+```lateralus
+use stdlib.qgram
+use stdlib.vec
+
+fn main() {
+    let text = "lateralus"
+    let grams = qgram.extract(text, 2)
+    
+    // grams contains: ["$l", "la", "at", "te", "er", "ra", "al", "lu", "us", "s#"]
+    let docs = vec::new()
+    vec::push(docs, "lateralus")
+    vec::push(docs, "laterally")
+    vec::push(docs, "literal")
+
+    let index = qgram.build_index(docs, 2)
+    let candidates = qgram.query(index, "latrly", 0.3)
+    
+    // candidates returns indices of matching documents meeting the Jaccard threshold
+}
+```
+
+---
+
+## 3. Pipeline Integration
+
+Lateralus pipeline operators (`|>`) allow clean composition of index construction and candidate retrieval:
+
+```lateralus
+let dataset = vec::from(["apple", "apply", "ample", "banana"])
+let results = dataset
+    |> qgram.build_index(2)
+    |> qgram.query("appl", 0.4)
+```
+
+---
+
+## 4. Performance Tips
+
+- **Choose the right $q$**: $q = 2$ (bigrams) or $q = 3$ (trigrams) are standard for natural language strings.
+- **Prefiltering**: Use `qgram.query` to reduce your search space from $O(N)$ down to a handful of candidate IDs, then apply `levenshtein` distance only on those candidates.
+use stdlib.qgram
+use stdlib.vec
+use stdlib.io
+
+fn main() {
+    io::println("=== Lateralus q-gram Tutorial Example ===")
+
+    let query_term = "programm"
+    let grams = qgram.extract(query_term, 2)
+    io::println("Extracted 2-grams for 'programm':")
+    
+    let mut i = 0
+    while i < vec::length(grams) {
+        io::println(vec::get(grams, i))
+        i = i + 1
+    }
+
+    let corpus = vec::new()
+    vec::push(corpus, "programming")
+    vec::push(corpus, "programmer")
+    vec::push(corpus, "program")
+    vec::push(corpus, "grammar")
+    vec::push(corpus, "banana")
+
+    io::println("Building q-gram inverted index...")
+    let idx = qgram.build_index(corpus, 2)
+
+    io::println("Querying index for 'programm' with threshold 0.3...")
+    let matches = qgram.query(idx, "programm", 0.3)
+
+    let mut m = 0
+    while m < vec::length(matches) {
+        let doc_id = vec::get(matches, m)
+        let doc_text = vec::get(corpus, doc_id)
+        io::println("Match found -> Document ID: " + doc_id + " (" + doc_text + ")")
+        m = m + 1
+    }
+}
+use stdlib.qgram
+use stdlib.vec
+use stdlib.assert
+
+fn test_padding() {
+    let p = qgram.pad("abc", 2)
+    assert::eq(p, "$abc#")
+
+    let p3 = qgram.pad("x", 3)
+    assert::eq(p3, "$$x##")
+}
+
+fn test_extraction() {
+    let grams = qgram.extract("cat", 2)
+    assert::eq(vec::length(grams), 4)
+    assert::eq(vec::get(grams, 0), "$c")
+    assert::eq(vec::get(grams, 1), "ca")
+    assert::eq(vec::get(grams, 2), "at")
+    assert::eq(vec::get(grams, 3), "t#")
+}
+
+fn test_jaccard() {
+    let a = vec::from(["$c", "ca", "at", "t#"])
+    let b = vec::from(["$c", "ca", "as", "s#"])
+    let score = qgram.jaccard(a, b)
+    -- Intersection: "$c", "ca" (2). Union: 4 + 4 - 2 = 6. Jaccard = 2/6 = 0.3333...
+    assert::assert(score > 0.3)
+    assert::assert(score < 0.4)
+}
+
+fn test_index_and_query() {
+    let docs = vec::new()
+    vec::push(docs, "lateralus")
+    vec::push(docs, "laterally")
+    vec::push(docs, "completely_unrelated")
+
+    let idx = qgram.build_index(docs, 2)
+    let results = qgram.query(idx, "latrly", 0.2)
+
+    assert::assert(vec::length(results) >= 2)
+}
+
+fn main() {
+    test_padding()
+    test_extraction()
+    test_jaccard()
+    test_index_and_query()
+    assert::success("All stdlib.qgram tutorial tests passed successfully!")
+}
