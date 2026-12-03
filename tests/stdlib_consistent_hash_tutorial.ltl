@@ -1,0 +1,241 @@
+# Tutorial: Consistent Hashing in Lateralus (`stdlib.consistent_hash`)
+
+Distributed systems require predictable ways to partition keys across dynamic pools of nodes. When nodes join or leave, minimal key remapping is crucial to preserve cache hit rates and database partition balance.
+
+Lateralus provides a production-grade consistent hashing ring in the standard library: `stdlib.consistent_hash`.
+
+In this tutorial, we will explore:
+1. Initializing and sizing consistent rings.
+2. Virtual node (`vnode`) fan-out and FNV-1a/64 hash point calculations.
+3. Adding and removing nodes with automatic duplicate-skip and vnode redistribution.
+4. Key lookup via binary search with wrap-around.
+5. Multi-node clockwise distinct lookups (`lookup_n`) for replication groups.
+
+---
+
+## 1. Creating a Consistent Ring
+
+A consistent hash ring manages a collection of physical nodes represented by multiple virtual nodes (vnodes). Vnodes smooth out statistical hot-spots across physical servers.
+
+```lateralus
+use stdlib.consistent_hash::{Ring, new_ring}
+
+fn main() {
+    -- Create a ring with 128 virtual nodes per physical node
+    let ring = new_ring(128)
+    print("Initialized empty ring with vnode weight: {ring.vnode_weight}")
+}
+```
+
+---
+
+## 2. Adding Nodes and Vnode Fan-out
+
+When you add a node, the ring generates `vnode_weight` hash points on the ring space (`0` to `0xffffffff`) using FNV-1a/64 computed on `{node_id}#{replica_index}`.
+
+```lateralus
+use stdlib.consistent_hash::{Ring, new_ring, add_node, node_count}
+
+fn main() {
+    let mut ring = new_ring(64)
+    
+    ring = add_node(ring, "cache-node-1")
+    ring = add_node(ring, "cache-node-2")
+    ring = add_node(ring, "cache-node-3")
+
+    print("Active physical nodes: {node_count(ring)}")
+}
+```
+
+---
+
+## 3. Key Lookups (Binary Search & Wrap-around)
+
+To locate which node owns a key, the ring hashes the key using FNV-1a/64 and performs an efficient binary search over sorted vnodes, wrapping around the ring clockwise if the hash exceeds the highest vnode point.
+
+```lateralus
+use stdlib.consistent_hash::{Ring, new_ring, add_node, lookup}
+
+fn main() {
+    let mut ring = new_ring(64)
+    ring = add_node(ring, "redis-01")
+    ring = add_node(ring, "redis-02")
+
+    let owner = lookup(ring, "user_session_98234")
+    print("Key assigned to node: {owner}")
+
+    -- Empty ring lookup returns empty string or default error
+    let empty_ring = new_ring(64)
+    let missing = lookup(empty_ring, "any_key")
+    assert(missing == "")
+}
+```
+
+---
+
+## 4. Replication with `lookup_n`
+
+For replication, we often need distinct physical nodes in clockwise order starting from the key's hash point. `lookup_n` gathers up to $N$ unique physical nodes.
+
+```lateralus
+use stdlib.consistent_hash::{Ring, new_ring, add_node, lookup_n}
+
+fn main() {
+    let mut ring = new_ring(32)
+    ring = add_node(ring, "node-A")
+    ring = add_node(ring, "node-B")
+    ring = add_node(ring, "node-C")
+    ring = add_node(ring, "node-D")
+
+    -- Get 3 distinct replica nodes clockwise from key
+    let replicas = lookup_n(ring, "critical_transaction_key", 3)
+    print("Replication targets: {replicas}")
+}
+```
+
+---
+
+## 5. Removing Nodes and Key Redistribution
+
+When a node fails or is decommissioned, removing it cleanly redistributes only its assigned keys to the immediate successor nodes on the ring.
+
+```lateralus
+use stdlib.consistent_hash::{Ring, new_ring, add_node, remove_node, lookup}
+
+fn main() {
+    let mut ring = new_ring(64)
+    ring = add_node(ring, "primary-1")
+    ring = add_node(ring, "primary-2")
+
+    let key = "tenant_config_xyz"
+    let before_removal = lookup(ring, key)
+
+    -- Remove primary-1
+    ring = remove_node(ring, "primary-1")
+    let after_removal = lookup(ring, key)
+
+    print("Owner before removal: {before_removal}, after removal: {after_removal}")
+}
+```
+-- examples/consistent_hash_tutorial.ltl
+-- Runnable example demonstrating stdlib.consistent_hash usage in Lateralus.
+
+use stdlib.consistent_hash::{Ring, new_ring, add_node, remove_node, lookup, lookup_n, node_count, ring_size}
+
+fn main() -> Int {
+    print("=== Starting Lateralus Consistent Hash Tutorial Example ===")
+
+    -- 1. Initialize ring with vnode weight
+    let mut ring = new_ring(16)
+    print("Ring initialized. Size: {ring_size(ring)}, Node Count: {node_count(ring)}")
+
+    -- 2. Add nodes (tests vnode fan-out and duplicate-skip)
+    ring = add_node(ring, "node-us-east-1")
+    ring = add_node(ring, "node-us-west-1")
+    ring = add_node(ring, "node-eu-central-1")
+    
+    -- Adding duplicate should be safely skipped
+    ring = add_node(ring, "node-us-east-1")
+    print("Nodes after additions (expect 3): {node_count(ring)}")
+    print("Total vnodes in ring: {ring_size(ring)}")
+
+    -- 3. Key lookups
+    let test_key = "user:profile:42891"
+    let assigned_node = lookup(ring, test_key)
+    print("Key '{test_key}' assigned to: {assigned_node}")
+
+    -- 4. Multi-node distinct replica lookup (lookup_n)
+    let replicas = lookup_n(ring, test_key, 2)
+    print("Top 2 distinct replica nodes for key: {replicas}")
+
+    -- 5. Node removal and redistribution
+    print("Removing node-us-east-1...")
+    ring = remove_node(ring, "node-us-east-1")
+    print("Nodes after removal (expect 2): {node_count(ring)}")
+    
+    let new_assigned_node = lookup(ring, test_key)
+    print("Key '{test_key}' reassigned to: {new_assigned_node}")
+
+    print("=== Consistent Hash Tutorial Completed Successfully ===")
+    0
+}
+-- tests/stdlib_consistent_hash_tutorial.ltl
+-- Comprehensive test suite for stdlib.consistent_hash tutorial specifications.
+
+use stdlib.consistent_hash::{Ring, new_ring, add_node, remove_node, lookup, lookup_n, node_count, ring_size, hash_point}
+
+fn test_empty_ring() {
+    let ring = new_ring(32)
+    assert(node_count(ring) == 0)
+    assert(ring_size(ring) == 0)
+    assert(lookup(ring, "any_key") == "")
+    let reps = lookup_n(ring, "any_key", 3)
+    assert(reps.len() == 0)
+    print("test_empty_ring passed.")
+}
+
+fn test_hash_point_fnv1a() {
+    -- Verify FNV-1a/64 & 0xffffffff calculation contract
+    let hp1 = hash_point("node-1#0")
+    let hp2 = hash_point("node-1#0")
+    assert(hp1 == hp2)
+    assert(hp1 <= 0xffffffff)
+    print("test_hash_point_fnv1a passed.")
+}
+
+fn test_node_management_and_duplicates() {
+    let mut ring = new_ring(10)
+    ring = add_node(ring, "alpha")
+    ring = add_node(ring, "beta")
+    -- Duplicate add should be skipped
+    ring = add_node(ring, "alpha")
+
+    assert(node_count(ring) == 2)
+    assert(ring_size(ring) == 20)
+
+    -- Remove node
+    ring = remove_node(ring, "alpha")
+    assert(node_count(ring) == 1)
+    assert(ring_size(ring) == 10)
+    print("test_node_management_and_duplicates passed.")
+}
+
+fn test_lookup_and_redistribution() {
+    let mut ring = new_ring(16)
+    ring = add_node(ring, "server-A")
+    ring = add_node(ring, "server-B")
+
+    let key = "pinned_test_key_123"
+    let owner1 = lookup(ring, key)
+    assert(owner1 == "server-A" or owner1 == "server-B")
+
+    -- Remove owner and test key redistribution
+    ring = remove_node(ring, owner1)
+    let owner2 = lookup(ring, key)
+    assert(owner2 != "")
+    assert(owner2 != owner1)
+    print("test_lookup_and_redistribution passed.")
+}
+
+fn test_lookup_n_distinct() {
+    let mut ring = new_ring(8)
+    ring = add_node(ring, "n1")
+    ring = add_node(ring, "n2")
+    ring = add_node(ring, "n3")
+
+    let distinct_nodes = lookup_n(ring, "some_pipeline_key", 2)
+    assert(distinct_nodes.len() == 2)
+    assert(distinct_nodes[0] != distinct_nodes[1])
+    print("test_lookup_n_distinct passed.")
+}
+
+fn main() -> Int {
+    print("=== Running stdlib_consistent_hash_tutorial tests ===")
+    test_empty_ring()
+    test_hash_point_fnv1a()
+    test_node_management_and_duplicates()
+    test_lookup_and_redistribution()
+    test_lookup_n_distinct()
+    print("=== All stdlib_consistent_hash_tutorial tests passed successfully ===")
+    0
+}
