@@ -1,0 +1,60 @@
+// ===================================================================
+// examples/saml_tutorial.ltl
+//
+// Tutorial: SAML 2.0 browser-SSO envelope helpers from
+// `stdlib/saml.ltl`. Demonstrates:
+// 1. AuthnRequest construction + XML rendering.
+// 2. LogoutRequest rendering (with/without SessionIndex).
+// 3. HTTP-Redirect binding (deflate hook + base64url query param).
+// 4. HTTP-POST binding (auto-submit form pair).
+// 5. Shallow response parsing + success check.
+// NOTE: this module does NOT do XML-DSig — production responses must
+// be verified by a proper XMLDSig library.
+// ===================================================================
+
+import saml
+
+pub fn main() {
+    print("=== Lateralus SAML Tutorial ===")
+
+    // 1. Build + render an AuthnRequest.
+    let req = saml_new_authn_request(
+        "https://sp.example.com/metadata",
+        "https://sp.example.com/acs",
+        "https://idp.example.com/sso",
+        "_req-001", "2026-12-04T00:00:00Z")
+    let authn = saml_render_authn_request(req)
+    print("authn len = " + to_str(len(authn)))
+    print("has issuer = " + to_str(contains(authn, "<saml:Issuer>")))
+
+    // 2. LogoutRequest, no session index.
+    print(saml_render_logout_request("https://sp.example.com/metadata",
+                                     "https://idp.example.com/slo",
+                                     "_lo-001", "2026-12-04T01:00:00Z",
+                                     "alice@example.com", ""))
+
+    // 3. Redirect binding — nil deflate means identity encoding.
+    print("redirect = " + saml_redirect_binding_url(authn, nil,
+                                                 "relay-1",
+                                                 "https://idp.example.com/sso"))
+
+    // 4. POST binding returns [encoded, form_html].
+    let post = saml_post_binding("<x/>", "https://sp.example.com/acs", "rs1")
+    print("post encoded = " + post[0])
+    print("form head    = " + slice(post[1], 0, 60))
+
+    // 5. Parse a response envelope.
+    let resp_xml = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\""
+        + " ID=\"r-1\" InResponseTo=\"_req-001\""
+        + " Destination=\"https://sp.example.com/acs\""
+        + " IssueInstant=\"2026-12-04T00:05:00Z\">"
+        + "<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status>"
+        + "<saml:Assertion xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\">"
+        + "<saml:NameID>alice@example.com</saml:NameID>"
+        + "</saml:Assertion></samlp:Response>"
+    let p = saml_parse_response(resp_xml)
+    print("id         = " + p["id"])
+    print("in_reply   = " + p["in_response_to"])
+    print("name_id    = " + p["name_id"])
+    print("is_success = " + to_str(saml_is_success(p)))
+}
