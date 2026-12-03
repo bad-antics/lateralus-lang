@@ -1,0 +1,195 @@
+# Standard Library Tutorial: Queue (`stdlib.queue`)
+
+Welcome to the `stdlib.queue` tutorial for Lateralus. The `Queue` module provides a robust, purely functional and mutable double-ended queue (deque) abstraction built on top of pinned vectors, ensuring $O(1)$ amortized operations, strict FIFO ordering semantics, and safety guarantees such as nil-safe empty pops and drained/remaining tuple splits.
+
+---
+
+## 1. Overview & Core Features
+
+- **Pinned Vectors for FIFO Ordering:** Backed by underlying memory-pinned vectors to guarantee constant-time enqueue and dequeue operations at both ends.
+- **Nil-Safe Empty Pops:** Popping from an empty queue safely returns `nil` or an Option variant rather than crashing the runtime.
+- **Drain Clamping:** Draining a queue takes a count parameter that safely clamps to the actual size of the queue.
+- **Predicates & Transformers:** Built-in functional combinators like `filter_queue`, `map_queue`, and `reversed`.
+
+---
+
+## 2. API Reference Quick Table
+
+| Function / Method | Description | Return Type |
+|-------------------|-------------|-------------|
+| `Queue::new()` | Creates an empty queue | `Queue[T]` |
+| `Queue::from_list(list)` | Initializes a queue from an existing list | `Queue[T]` |
+| `q.push_back(item)` | Appends an item to the back of the queue | `Unit` |
+| `q.push_front(item)` | Prepends an item to the front of the queue | `Unit` |
+| `q.pop_front()` | Removes and returns the front item (nil-safe) | `Option[T]` |
+| `q.pop_back()` | Removes and returns the back item (nil-safe) | `Option[T]` |
+| `q.front()` | Views the front item without removing | `Option[T]` |
+| `q.back()` | Views the back item without removing | `Option[T]` |
+| `q.size()` | Returns the number of elements | `Int` |
+| `q.is_empty()` | Returns `true` if empty, else `false` | `Bool` |
+| `q.reversed()` | Returns a new queue with reversed order | `Queue[T]` |
+| `q.filter_queue(pred)` | Filters elements matching the predicate | `Queue[T]` |
+| `q.map_queue(mapper)` | Maps elements using the transformer function | `Queue[U]` |
+| `q.drain(n)` | Splits the queue into `[drained, remaining]` | `[Queue[T], Queue[T]]` |
+| `q.concat(other)` | Concatenates two queues | `Queue[T]` |
+| `q.to_string()` | Serializes the queue for debugging | `String` |
+
+---
+
+## 3. Step-by-Step Usage Guide
+
+### Creating and Inspecting Queues
+
+```lateralus
+use stdlib.queue::{Queue}
+
+fn main() {
+    let q = Queue::new()
+    print("Is empty? {q.is_empty()}") // true
+
+    -- Populate using push_back for FIFO enqueue
+    q.push_back("task_one")
+    q.push_back("task_two")
+    q.push_front("urgent_task")
+
+    print("Queue size: {q.size()}") // 3
+}
+```
+
+### Safe Extraction and Draining
+
+```lateralus
+-- Nil-safe empty pops
+let item = q.pop_front()
+match item {
+    Some(val) => print("Processed: {val}"),
+    None      => print("Queue was empty")
+}
+
+-- Drain operation returns [drained, remaining] pair
+let [batch, left] = q.drain(5) -- safely clamps if count > size
+print("Batch size: {batch.size()}, Remaining: {left.size()}")
+```
+
+---
+
+## 4. Pipeline Integration
+
+Lateralus pipeline operators (`|>`) integrate seamlessly with queue transforms:
+
+```lateralus
+let processed_queue = Queue::from_list([1, 2, 3, 4, 5])
+    |> filter_queue(fn(x) { x % 2 != 0 })
+    |> map_queue(fn(x) { x * 10 })
+
+print(processed_queue.to_string()) -- Queue([10, 30, 50])
+```
+--- examples/queue_tutorial.ltl
+--- Executable tutorial demonstrating stdlib.queue features.
+
+use stdlib.queue::{Queue}
+
+fn main() {
+    print("=== Lateralus Queue Tutorial Example ===")
+
+    -- 1. Creation and Initialization
+    let q = Queue::from_list(["alpha", "beta", "gamma"])
+    print("Initial queue: " + q.to_string())
+    print("Size: " + q.size().to_string())
+
+    -- 2. Push and Pop operations (FIFO)
+    q.push_back("delta")
+    q.push_front("omega")
+    print("After pushes: " + q.to_string())
+
+    let front_item = q.pop_front()
+    print("Popped front: " + front_item.unwrap_or("nil"))
+
+    let back_item = q.pop_back()
+    print("Popped back: " + back_item.unwrap_or("nil"))
+
+    -- 3. Nil-safe empty pops
+    let empty_q = Queue::new()
+    let safe_pop = empty_q.pop_front()
+    print("Safe pop from empty queue is nil: " + (safe_pop == nil).to_string())
+
+    -- 4. Drain clamping
+    q.push_back("item_a")
+    q.push_back("item_b")
+    q.push_back("item_c")
+    print("Queue before drain: " + q.to_string())
+
+    let [drained, remaining] = q.drain(10) -- clamps to actual size
+    print("Drained batch size: " + drained.size().to_string())
+    print("Remaining size: " + remaining.size().to_string())
+
+    -- 5. Functional combinators & pipelines
+    let num_queue = Queue::from_list([1, 2, 3, 4, 5, 6])
+    let transformed = num_queue
+        |> filter_queue(fn(x) { x % 2 == 0 })
+        |> map_queue(fn(x) { x * 100 })
+
+    print("Transformed queue: " + transformed.to_string())
+    print("Reversed transformed: " + transformed.reversed().to_string())
+}
+--- tests/stdlib_queue_tutorial.ltl
+--- Test suite for stdlib.queue specifications.
+
+use stdlib.queue::{Queue}
+use stdlib.assert::{assert_eq, assert_true, assert_false}
+
+fn test_queue_lifecycle() {
+    let q = Queue::new()
+    assert_true(q.is_empty())
+    assert_eq(q.size(), 0)
+
+    q.push_back(10)
+    q.push_back(20)
+    q.push_front(5)
+
+    assert_false(q.is_empty())
+    assert_eq(q.size(), 3)
+
+    assert_eq(q.front(), Some(5))
+    assert_eq(q.back(), Some(20))
+
+    assert_eq(q.pop_front(), Some(5))
+    assert_eq(q.pop_back(), Some(20))
+    assert_eq(q.size(), 1)
+}
+
+fn test_nil_safe_empty_pops() {
+    let q = Queue::new()
+    assert_eq(q.pop_front(), nil)
+    assert_eq(q.pop_back(), nil)
+    assert_eq(q.front(), nil)
+    assert_eq(q.back(), nil)
+}
+
+fn test_drain_clamping() {
+    let q = Queue::from_list([1, 2, 3])
+    let [drained, remaining] = q.drain(10) -- Clamp test
+    assert_eq(drained.size(), 3)
+    assert_true(remaining.is_empty())
+}
+
+fn test_functional_combinators() {
+    let q = Queue::from_list([1, 2, 3, 4])
+    let filtered = q.filter_queue(fn(x) { x > 2 })
+    assert_eq(filtered.size(), 2)
+
+    let mapped = q.map_queue(fn(x) { x * 2 })
+    assert_eq(mapped.front(), Some(2))
+    assert_eq(mapped.back(), Some(8))
+
+    let rev = q.reversed()
+    assert_eq(rev.front(), Some(4))
+}
+
+fn main() {
+    test_queue_lifecycle()
+    test_nil_safe_empty_pops()
+    test_drain_clamping()
+    test_functional_combinators()
+    print("All stdlib.queue tests passed successfully!")
+}
