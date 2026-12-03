@@ -1,0 +1,66 @@
+// ===================================================================
+// examples/kafka_wire_tutorial.ltl
+//
+// Tutorial: Apache Kafka binary wire protocol using
+// Lateralus `stdlib/kafka_wire.ltl`.
+//
+// Demonstrates:
+// 1. Fixed-width big-endian integer codecs (INT8/16/32/64).
+// 2. UVARINT (LEB128) and ZigZag VARINT encoding.
+// 3. Classic vs compact string encodings.
+// 4. Request header v1/v2 construction for API_METADATA (key 3).
+// 5. 4-byte length-prefixed request framing and response parsing.
+// ===================================================================
+
+import kafka_wire
+
+pub fn main() {
+    print("=== Lateralus Kafka Wire Protocol Tutorial ===")
+
+    // 1. Fixed-width integers are big-endian.
+    let i16 = kafka_wire_enc_i16(0x1234)
+    print("enc_i16(0x1234)      -> [" + str(i16[0]) + ", " + str(i16[1]) + "]  (expect 18, 52)")
+    let i32 = kafka_wire_enc_i32(0x01020304)
+    print("enc_i32(0x01020304)  -> [" + str(i32[0]) + ", " + str(i32[1]) +
+          ", " + str(i32[2]) + ", " + str(i32[3]) + "]  (expect 1,2,3,4)")
+
+    // Round-trip a 64-bit value.
+    let back = kafka_wire_dec_i64(kafka_wire_enc_i64(0x0102030405060708), 0)
+    print("i64 round-trip      -> " + str(back[0]))
+
+    // 2. Varints: LEB128 for unsigned, ZigZag for signed.
+    let uv = kafka_wire_enc_uvarint(300)
+    print("enc_uvarint(300)    -> [" + str(uv[0]) + ", " + str(uv[1]) + "]  (expect 172, 2)")
+    let zz = kafka_wire_zz_encode(-1)
+    print("zz_encode(-1)       -> " + str(zz) + "  (expect 1)")
+    let vv = kafka_wire_enc_varint(-64)
+    print("enc_varint(-64)     -> [" + str(vv[0]) + "]  (expect 127)")
+
+    // 3. Strings: classic NULLABLE_STRING vs COMPACT_STRING.
+    let cs = kafka_wire_enc_string("kafka")
+    print("enc_string(\"kafka\") -> len " + str(len(cs)) + " (int16 len + 5 bytes)")
+    let compact = kafka_wire_enc_compact_string("ab")
+    print("enc_compact_string(\"ab\") -> [" + str(compact[0]) + ", " +
+          str(compact[1]) + ", " + str(compact[2]) + "]  (expect 3,'a','b')")
+    let nul = kafka_wire_enc_nullable_string(nil)
+    print("enc_nullable_string(nil) -> [" + str(nul[0]) + ", " + str(nul[1]) + "]  (expect 255,255)")
+
+    // 4. Request header v2 for API_METADATA (key 3, version 12 — flexible).
+    let corr = 1000
+    let client = "lateralus-consumer"
+    let hdr = kafka_wire_request_header_v2(kafka_wire_api_metadata(), 12, corr, client)
+    print("header_v2 length     -> " + str(len(hdr)) + " bytes (expect 13)")
+    print("header_v2 last byte  -> " + str(hdr[len(hdr) - 1]) + "  (0x00 tagged-fields terminator)")
+
+    // 5. Frame a minimal request body and parse a simulated response.
+    let body = kafka_wire_enc_compact_string("lateralus-demo")
+    let frame = kafka_wire_frame_request(hdr + body)
+    print("request frame bytes -> " + str(len(frame)) + " (4-byte len prefix + payload)")
+
+    // Broker reply: 4-byte length, correlation_id 1000, 2-byte body.
+    let reply = kafka_wire_enc_i32(6) + kafka_wire_enc_i32(corr) + [0x00, 0x01]
+    let parsed = kafka_wire_parse_response_frame(reply, 0)
+    print("response correlation -> " + str(parsed[0]) + "  (expect 1000)")
+    print("response body        -> [" + str(parsed[1][0]) + ", " + str(parsed[1][1]) + "]")
+    print("response consumed    -> " + str(parsed[2]) + " of " + str(len(reply)) + " bytes")
+}
