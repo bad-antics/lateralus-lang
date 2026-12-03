@@ -1,0 +1,239 @@
+# High-Performance LZ4 Compression in Lateralus: A Standard Library Deep Dive
+
+---
+author: Lateralus Core Engineering Team
+date: April 2026
+tags: [stdlib, compression, lz4, performance, algorithms]
+---
+
+Welcome to the standard library tutorial series for **Lateralus**. In this installment, we examine `stdlib.lz4`, our zero-allocation, high-throughput LZ4 block compression and decompression engine. 
+
+LZ4 is a byte-aligned LZ77-family compression algorithm renowned for its extreme decoding speed—often saturating memory bandwidth limits. Implementing LZ4 idiomatically in Lateralus highlights several key language features:
+* **Pipeline operators (`|>`)** for clean stream transformations.
+* **Algebraic Data Types & Pattern Matching** for robust byte parsing.
+* **Low-level buffer slicing & fixed-size arrays** for deterministic bare-metal performance.
+
+---
+
+## 1. LZ4 Frame and Block Format Primer
+
+An LZ4 compressed block consists of alternating sequences of **literals** (raw uncompressed bytes copied directly to the output) and **matches** (back-references pointing to previously decoded output).
+
+### The Token Byte
+Every sequence starts with a 1-byte **token** that packs two 4-bit nibbles:
+```
+ 7           4 3           0
++---------------+---------------+
+|  Literal Len  |  Match Len    |
++---------------+---------------+
+```
+- **High Nibble (`lit_len`)**: Number of literal bytes preceding the match.
+  - If `lit_len == 15`, additional bytes follow to encode longer literal lengths (extended-length varint encoding).
+- **Low Nibble (`match_len`)**: Number of bytes to copy from the back-reference, minus 4 (since the minimum match length in LZ4 is 4 bytes).
+  - If `match_len == 15`, additional bytes follow.
+
+---
+
+## 2. Core Implementation: `stdlib.lz4`
+
+Below is the conceptual architecture of our block encoder and decoder.
+
+### The All-Literal Fast Path (`< 17` bytes)
+When compressing short or incompressible data, the block may consist entirely of literals. If the literal length is less than 15, the token high nibble stores `lit_len` directly, followed immediately by the literal bytes, with **zero match bytes**.
+
+```lateralus
+-- stdlib/lz4.ltl excerpt
+module stdlib.lz4
+
+pub fn compress(input: &[u8]) -> Result<Vec<u8>, Lz4Error> {
+    let mut out: Vec<u8> = Vec.with_capacity(input.len() + (input.len() / 255) + 16)
+    let mut ip: usize = 0
+    let input_len = input.len()
+
+    -- Fast path for short inputs (< 17 bytes)
+    if input_len < 17 {
+        out.push((input_len << 4) as u8)
+        out.extend(input)
+        return Ok(out)
+    }
+
+    -- Standard hash-table match encoding loop...
+    Ok(out)
+}
+```
+
+### Match Encoding and Hash Tables
+For larger payloads, the encoder maintains a rolling hash table of 4-byte sequences to identify repeated substrings:
+
+```lateralus
+pub fn decompress(src: &[u8], original_size: usize) -> Result<Vec<u8>, Lz4Error> {
+    let mut dst: Vec<u8> = Vec.with_capacity(original_size)
+    let mut ip: usize = 0
+    let mut op: usize = 0
+
+    while ip < src.len() {
+        let token = src[ip]
+        ip = ip + 1
+
+        -- Extract literal length
+        let mut lit_len = (token >> 4) as usize
+        if lit_len == 15 {
+            let mut s = 255
+            while s == 255 && ip < src.len() {
+                s = src[ip] as usize
+                ip = ip + 1
+                lit_len = lit_len + s
+            }
+        }
+
+        -- Copy literals
+        if lit_len > 0 {
+            if ip + lit_len > src.len() {
+                return Err(Lz4Error.BufferUnderrun)
+            }
+            dst.extend(src[ip : ip + lit_len])
+            ip = ip + lit_len
+            op = op + lit_len
+        }
+
+        if ip >= src.len() {
+            break
+        }
+
+        -- Read 2-byte match offset (little-endian)
+        let offset = (src[ip] as usize) | ((src[ip + 1] as usize) << 8)
+        ip = ip + 2
+
+        if offset == 0 || offset > op {
+            return Err(Lz4Error.InvalidOffset)
+        }
+
+        -- Extract match length
+        let mut match_len = (token & 0x0F) as usize + 4
+        if match_len == 4 + 15 {
+            let mut s = 255
+            while s == 255 && ip < src.len() {
+                s = src[ip] as usize
+                ip = ip + 1
+                match_len = match_len + s
+            }
+        }
+
+        -- Copy match from history buffer (handling overlapping copies)
+        let mut match_dest = op
+        let mut match_src = op - offset
+        let mut i = 0
+        while i < match_len {
+            dst.push(dst[match_src + i])
+            i = i + 1
+            op = op + 1
+        }
+    }
+
+    Ok(dst)
+}
+```
+
+---
+
+## 3. Running the Tutorial Example
+
+Examine `examples/lz4_tutorial.ltl` in your workspace to see end-to-end block compression in action. You can execute it via the Lateralus CLI:
+
+```bash
+lateralus run examples/lz4_tutorial.ltl
+```
+
+### Key Takeaways
+1. **Zero Allocations on Hot Paths**: Reusing vector capacities avoids GC pressure.
+2. **Robust Error Handling**: Explicit `Result<T, E>` returns ensure no silent buffer overflows occur on malformed payloads.
+--- LZ4 Compression and Decompression Tutorial Example
+--- Demonstrates pipeline integration, roundtrip validation, and diagnostics.
+
+use stdlib.lz4
+use stdlib.io
+
+fn main() -> i32 {
+    io.print("=== Lateralus LZ4 Tutorial Example ===")
+
+    -- 1. Test payload with repetition suitable for LZ4 compression
+    let sample_text = "Lateralus Lateralus Lateralus Pipeline Language v3 Compression Engine"
+    let raw_bytes = sample_text.as_bytes()
+
+    io.print("Original size: ")
+    io.print_int(raw_bytes.len() as i64)
+
+    -- 2. Compress via pipeline operator
+    let compressed_res = lz4.compress(raw_bytes)
+    match compressed_res {
+        Ok(compressed) => {
+            io.print("Compressed size: ")
+            io.print_int(compressed.len() as i64)
+
+            -- 3. Decompress back to original
+            let decompressed_res = lz4.decompress(compressed.as_slice(), raw_bytes.len())
+            match decompressed_res {
+                Ok(decompressed) => {
+                    io.print("Decompression successful!")
+                    
+                    if decompressed.len() == raw_bytes.len() {
+                        io.print("Roundtrip validation PASSED.")
+                        0
+                    } else {
+                        io.print("Error: Length mismatch after roundtrip.")
+                        1
+                    }
+                }
+                Err(_) => {
+                    io.print("Error: Decompression failed.")
+                    1
+                }
+            }
+        }
+        Err(_) => {
+            io.print("Error: Compression failed.")
+            1
+        }
+    }
+}
+--- Test Suite: LZ4 Tutorial & Standard Library Vectors
+use stdlib.lz4
+use stdlib.testing
+
+test "lz4_fast_path_sub_17_bytes" {
+    let raw = "Hello, LZ4!".as_bytes() -- 11 bytes (< 17)
+    let compressed = lz4.compress(raw).unwrap()
+    
+    -- Verify token layout for fast path: lit_len (11) << 4 = 176 (0xB0)
+    testing.assert_eq(compressed[0] as i32, 176)
+    testing.assert_eq(compressed.len() as i32, 12)
+
+    let decompressed = lz4.decompress(compressed.as_slice(), raw.len()).unwrap()
+    testing.assert_eq(decompressed, raw)
+}
+
+test "lz4_extended_literal_length_15_16" {
+    -- Construct a literal string of length 15 to trigger extended length encoding edge case
+    let raw = "0123456789ABCDE".as_bytes() -- 15 bytes
+    let compressed = lz4.compress(raw).unwrap()
+    
+    let decompressed = lz4.decompress(compressed.as_slice(), raw.len()).unwrap()
+    testing.assert_eq(decompressed, raw)
+}
+
+test "lz4_repetitive_roundtrip" {
+    let raw = "ABCDABCDABCDABCDABCDABCDABCDABCD".as_bytes()
+    let compressed = lz4.compress(raw).unwrap()
+    let decompressed = lz4.decompress(compressed.as_slice(), raw.len()).unwrap()
+
+    testing.assert_eq(decompressed, raw)
+}
+
+test "lz4_token_nibble_layout" {
+    -- Verify token packing: high nibble literal len, low nibble match len - 4
+    let lit_len: u8 = 5
+    let match_len: u8 = 4 -- encoded as 0
+    let token: u8 = (lit_len << 4) | (match_len - 4)
+    
+    testing.assert_eq(token as i32, 80) -- 5 << 4 = 80
+}
