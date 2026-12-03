@@ -1,0 +1,164 @@
+// tests/stdlib_bloom_tutorial.ltl
+// Pinned vectors for stdlib/bloom.ltl.
+// Repr: {"m": int, "k": int, "count": int, "bits": [u32 words]}.
+// Positions come from FNV-1a double hashing — tests pin STRUCTURE
+// (word count, bit ops, membership behaviour, m=1 collision edge)
+// rather than exact hash outputs.
+
+import bloom
+
+fn _eq_list(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// -- construction ---------------------------------------------------------
+
+pub fn test_new_filter_shape() -> bool {
+    let f = bloom_new_filter(64, 3)
+    return f["m"] == 64 && f["k"] == 3 && f["count"] == 0 &&
+           _eq_list(f["bits"], [0, 0])     // ceil(64/32) = 2 words
+}
+
+pub fn test_new_filter_word_rounding() -> bool {
+    // 33 bits -> 2 words; 32 bits -> 1 word
+    return _eq_list(bloom_new_filter(33, 1)["bits"], [0, 0]) &&
+           _eq_list(bloom_new_filter(32, 1)["bits"], [0])
+}
+
+// -- optimal_params ---------------------------------------------------------
+
+pub fn test_optimal_params_fp10() -> bool {
+    // fp_per_1000=10 -> ratio 100 -> bpe 6 + 2 = 8 -> [n*8, 8]
+    return _eq_list(bloom_optimal_params(100, 10), [800, 8])
+}
+
+pub fn test_optimal_params_fp1() -> bool {
+    // fp_per_1000=1 -> ratio 1000 -> bpe 9 + 2 = 11 -> [n*11, 11]
+    return _eq_list(bloom_optimal_params(100, 1), [1100, 11])
+}
+
+pub fn test_optimal_params_floor_inputs() -> bool {
+    // n clamped to >=1, fp clamped to >=1
+    return _eq_list(bloom_optimal_params(0, 10), [8, 8]) &&
+           _eq_list(bloom_optimal_params(100, 0), [1100, 11])
+}
+
+// -- bit helpers -------------------------------------------------------------
+
+pub fn test_bit_set_test() -> bool {
+    let bits = bloom_bit_set([0], 0)         // bit 0 of word 0
+    return bloom_bit_test(bits, 0) == true &&
+           bloom_bit_test(bits, 1) == false
+}
+
+pub fn test_bit_set_high_bit() -> bool {
+    let bits = bloom_bit_set([0, 0], 40)     // word 1, bit 8
+    return bits[1] == 256 && bloom_bit_test(bits, 40) == true
+}
+
+pub fn test_bit_set_word_boundary() -> bool {
+    let bits = bloom_bit_set([0], 31)        // top bit of word 0
+    return bits[0] == 2147483648 && bloom_bit_test(bits, 31) == true
+}
+
+pub fn test_bit_set_does_not_clear() -> bool {
+    let bits = bloom_bit_set([5], 0)         // 5 = bits 0,2 already set
+    return bits[0] == 5
+}
+
+pub fn test_popcount() -> bool {
+    // 11 = 0b1011 -> 3 bits; 1 -> 1 bit; total 4
+    return bloom_popcount([11, 1]) == 4 &&
+           bloom_popcount([7, 0]) == 3 &&      // 0b111 -> 3 bits
+           bloom_popcount([0, 0]) == 0
+}
+
+// -- add / contains -------------------------------------------------------------
+
+pub fn test_add_then_contains_no_false_negatives() -> bool {
+    let f = bloom_new_filter(256, 4)
+    bloom_add(f, "alpha")
+    bloom_add(f, "beta")
+    return bloom_contains_key(f, "alpha") == true &&
+           bloom_contains_key(f, "beta") == true &&
+           f["count"] == 2
+}
+
+pub fn test_contains_empty_filter_false() -> bool {
+    let f = bloom_new_filter(256, 4)
+    return bloom_contains_key(f, "anything") == false
+}
+
+pub fn test_m1_total_collision_edge() -> bool {
+    // m=1: every position is 0 mod 1 -> after one add, ALL keys
+    // collide into bit 0 -> guaranteed false positive for any key.
+    let f = bloom_new_filter(1, 3)
+    bloom_add(f, "a")
+    return bloom_contains_key(f, "definitely-not-added") == true
+}
+
+pub fn test_add_increments_count_per_call() -> bool {
+    let f = bloom_new_filter(256, 2)
+    bloom_add(f, "x")
+    bloom_add(f, "x")          // same key twice still counts twice
+    return f["count"] == 2
+}
+
+// -- fill / union / intersect ------------------------------------------------------
+
+pub fn test_fill_ppt_bounds() -> bool {
+    let f = bloom_new_filter(64, 2)
+    let before = bloom_fill_ppt(f)
+    bloom_add(f, "k")
+    let after = bloom_fill_ppt(f)
+    return before == 0 && after > 0 && after <= 1000
+}
+
+pub fn test_union_requires_same_params() -> bool {
+    let a = bloom_new_filter(64, 2)
+    let b = bloom_new_filter(128, 2)
+    return bloom_union(a, b) == nil
+}
+
+pub fn test_union_contains_both() -> bool {
+    let a = bloom_new_filter(256, 3)
+    let b = bloom_new_filter(256, 3)
+    bloom_add(a, "left")
+    bloom_add(b, "right")
+    let u = bloom_union(a, b)
+    return bloom_contains_key(u, "left") == true &&
+           bloom_contains_key(u, "right") == true &&
+           u["count"] == a["count"] + b["count"]
+}
+
+pub fn test_intersect_params_mismatch_nil() -> bool {
+    let a = bloom_new_filter(64, 2)
+    let b = bloom_new_filter(64, 3)
+    return bloom_intersect(a, b) == nil
+}
+
+pub fn test_intersect_shared_keys() -> bool {
+    let a = bloom_new_filter(256, 3)
+    let b = bloom_new_filter(256, 3)
+    bloom_add(a, "shared")
+    bloom_add(b, "shared")
+    bloom_add(a, "only-a")
+    let i = bloom_intersect(a, b)
+    return bloom_contains_key(i, "shared") == true
+}
+
+pub fn test_intersect_count_stays_zero() -> bool {
+    // quirk: intersect builds via new_filter and never sets count
+    let a = bloom_new_filter(64, 2)
+    let b = bloom_new_filter(64, 2)
+    bloom_add(a, "k")
+    bloom_add(b, "k")
+    let i = bloom_intersect(a, b)
+    return i["count"] == 0
+}
