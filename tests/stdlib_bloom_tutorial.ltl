@@ -1,0 +1,245 @@
+# Building a Production-Ready Bloom Filter in Lateralus (`stdlib.bloom`)
+
+Welcome to the comprehensive guide on `stdlib.bloom`, the standard library module for probabilistic set-membership queries in Lateralus. 
+
+Whether you are building high-throughput caching layers, network packet routers, or distributed deduplication pipelines, understanding how to construct, tune, and operate a Bloom filter efficiently is a critical skill.
+
+---
+
+## 1. Mathematical Foundations & Optimal Parameters
+
+A Bloom filter consists of an array of $m$ bits, initially all set to $0$, and $k$ independent hash functions. When you insert an element, its value is hashed by each of the $k$ functions to produce $k$ indices in the range $[0, m-1]$, setting the bits at those positions to $1$.
+
+To test whether an element is in the set, you hash it with the same $k$ functions and check the corresponding bits. If any bit is $0$, the element is **definitely not** in the set. If all bits are $1$, the element is **probably** in the set (subject to a false positive rate $\epsilon$).
+
+Given:
+- $n$: expected number of items to insert
+- $\epsilon$: target false positive probability (e.g., `0.01` for 1%)
+
+The optimal bit array size $m$ and optimal hash count $k$ are calculated as:
+
+$$m = -\frac{n \ln \epsilon}{(\ln 2)^2}$$
+
+$$k = \frac{m}{n} \ln 2$$
+
+In `stdlib.bloom`, the `optimal_params(n, p)` function computes these exact values automatically.
+
+---
+
+## 2. Walkthrough: The `stdlib.bloom` API Surface
+
+Let's examine the core functions exposed by `stdlib.bloom`:
+
+- `new_filter(m, k)`: Allocates a new Bloom filter with $m$ bits and $k$ hash functions.
+- `optimal_params(n, p)`: Returns a tuple `(m, k)` optimized for $n$ items and probability $p$.
+- `hash_positions(key, m, k)`: Computes the $k$ bit indices using double-hashing to simulate independent hash functions without performance overhead.
+- `bit_set(bits, idx)`, `bit_test(bits, idx)`, `popcount(bits)`: Low-level word-packed bit manipulation helpers.
+- `add(filter, key)`: Inserts a key into the filter.
+- `contains_key(filter, key)`: Queries membership.
+- `fill_ppt(filter)`: Returns the current fill ratio (percentage of bits set to 1).
+- `union(a, b)`: Combines two filters (requires identical $m$ and $k$, returning `nil` on mismatch).
+- `intersect(a, b)`: Computes the intersection of two filters (requires identical $m$ and $k$, returning `nil` on mismatch). Note the *intersect count quirk* regarding estimated cardinality.
+
+---
+
+## 3. Full Example: `examples/bloom_tutorial.ltl`
+
+Here is a complete, runnable example showcasing the API usage in Lateralus:
+
+```lateralus
+use stdlib.bloom
+
+fn main() -> Int {
+    print("=== Lateralus Bloom Filter Tutorial ===")
+
+    -- 1. Determine optimal parameters for 1000 items at 1% false positive rate
+    let params = bloom.optimal_params(1000, 0.01)
+    let m = params.m
+    let k = params.k
+    print("Optimal m: {m}, k: {k}")
+
+    -- 2. Initialize filter
+    let f1 = bloom.new_filter(m, k)
+
+    -- 3. Add items
+    let _ = bloom.add(f1, "user:1001")
+    let _ = bloom.add(f1, "user:1002")
+    let _ = bloom.add(f1, "user:1003")
+
+    -- 4. Test membership
+    if bloom.contains_key(f1, "user:1001") {
+        print("user:1001 found (expected true)")
+    }
+
+    if bloom.contains_key(f1, "user:9999") {
+        print("user:9999 found (unexpected false positive)")
+    } else {
+        print("user:9999 not found (expected false)")
+    }
+
+    -- 5. Check fill ratio (ppt - parts per thousand or fill percentage)
+    let fill = bloom.fill_ppt(f1)
+    print("Filter fill ratio: {fill}")
+
+    -- 6. Union and Intersect demonstration
+    let f2 = bloom.new_filter(m, k)
+    let _ = bloom.add(f2, "user:1003")
+    let _ = bloom.add(f2, "user:2001")
+
+    let combined = bloom.union(f1, f2)
+    if combined != nil {
+        print("Union successful. Contains user:2001? {bloom.contains_key(combined, \"user:2001\")}")
+    }
+
+    0
+}
+```
+
+---
+
+## 4. Edge Cases & Gotchas
+
+### The $m=1$ Total-Collision Edge Case
+When $m=1$, every single hash position maps to index `0`. Consequently, as soon as the first element is added, the single bit is set to `1`, and *every subsequent membership query returns true*, resulting in a 100% false positive rate. `stdlib.bloom` handles $m=1$ gracefully by saturating immediately, but developers should guard against tiny filter sizes in production.
+
+### Parameter Matching in Union and Intersect
+When performing `union(a, b)` or `intersect(a, b)`, both filters must have been constructed with identical parameters $m$ and $k$. If mismatched filters are passed, the functions return `nil` rather than producing corrupt bit arrays. Always validate inputs or wrap union/intersect calls in conditional checks.
+
+### The Intersect Count Quirk
+Because Bloom filters store probabilistic set memberships rather than exact elements, intersecting two filters (`intersect(a, b)`) results in a bitwise AND operation. The resulting bit count does not map linearly to the intersection cardinality of the original data sets due to collision overlap. Use intersection primarily for filtering candidate overlap rather than exact cardinality counting.
+use stdlib.bloom
+
+fn main() -> Int {
+    print("=== Lateralus Bloom Filter Tutorial ===")
+
+    -- 1. Compute optimal parameters for 500 items at 2% error rate
+    let params = bloom.optimal_params(500, 0.02)
+    let m = params.m
+    let k = params.k
+    print("Parameters -> m: {m}, k: {k}")
+
+    -- 2. Initialize filter
+    let filter = bloom.new_filter(m, k)
+
+    -- 3. Populate filter
+    let _ = bloom.add(filter, "item_alpha")
+    let _ = bloom.add(filter, "item_beta")
+    let _ = bloom.add(filter, "item_gamma")
+
+    -- 4. Test lookups
+    if bloom.contains_key(filter, "item_alpha") {
+        print("Found item_alpha as expected.")
+    }
+
+    if bloom.contains_key(filter, "item_delta") {
+        print("False positive on item_delta?")
+    } else {
+        print("Correctly omitted item_delta.")
+    }
+
+    -- 5. Fill ratio check
+    let fill = bloom.fill_ppt(filter)
+    print("Filter fill level: {fill}")
+
+    -- 6. Union / Intersect demonstration
+    let filter2 = bloom.new_filter(m, k)
+    let _ = bloom.add(filter2, "item_gamma")
+    let _ = bloom.add(filter2, "item_omega")
+
+    let u = bloom.union(filter, filter2)
+    if u != nil {
+        print("Union contains item_omega: {bloom.contains_key(u, \"item_omega\")}")
+    }
+
+    let inter = bloom.intersect(filter, filter2)
+    if inter != nil {
+        print("Intersection contains item_gamma: {bloom.contains_key(inter, \"item_gamma\")}")
+        print("Intersection contains item_alpha: {bloom.contains_key(inter, \"item_alpha\")}")
+    }
+
+    0
+}
+use stdlib.bloom
+use stdlib.assert
+
+fn test_optimal_params() -> Int {
+    let params = bloom.optimal_params(1000, 0.01)
+    assert.assert(params.m > 0, "m must be positive")
+    assert.assert(params.k > 0, "k must be positive")
+    0
+}
+
+fn test_hash_positions() -> Int {
+    let positions = bloom.hash_positions("test_key", 1024, 5)
+    assert.assert(positions != nil, "hash_positions should return array")
+    0
+}
+
+fn test_bit_operations() -> Int {
+    let bits = [0, 0, 0, 0]
+    let updated = bloom.bit_set(bits, 12)
+    assert.assert(bloom.bit_test(updated, 12), "bit 12 should be set")
+    assert.assert(!bloom.bit_test(updated, 13), "bit 13 should not be set")
+    
+    let count = bloom.popcount(updated)
+    assert.assert(count == 1, "popcount should be 1")
+    0
+}
+
+fn test_filter_lifecycle() -> Int {
+    let f = bloom.new_filter(256, 4)
+    assert.assert(!bloom.contains_key(f, "hello"), "should not contain hello initially")
+    
+    let _ = bloom.add(f, "hello")
+    assert.assert(bloom.contains_key(f, "hello"), "should contain hello after add")
+    
+    let fill = bloom.fill_ppt(f)
+    assert.assert(fill >= 0.0, "fill should be non-negative")
+    0
+}
+
+fn test_union_intersect() -> Int {
+    let f1 = bloom.new_filter(512, 3)
+    let f2 = bloom.new_filter(512, 3)
+    
+    let _ = bloom.add(f1, "foo")
+    let _ = bloom.add(f2, "foo")
+    let _ = bloom.add(f2, "bar")
+    
+    let u = bloom.union(f1, f2)
+    assert.assert(u != nil, "union should succeed with matching params")
+    assert.assert(bloom.contains_key(u, "foo"), "union should contain foo")
+    assert.assert(bloom.contains_key(u, "bar"), "union should contain bar")
+    
+    let inter = bloom.intersect(f1, f2)
+    assert.assert(inter != nil, "intersect should succeed with matching params")
+    assert.assert(bloom.contains_key(inter, "foo"), "intersect should contain foo")
+    
+    -- Mismatched params should return nil
+    let f3 = bloom.new_filter(256, 3)
+    let bad_union = bloom.union(f1, f3)
+    assert.assert(bad_union == nil, "mismatched union should return nil")
+    
+    0
+}
+
+fn test_edge_cases() -> Int {
+    -- m=1 total collision edge case
+    let tiny = bloom.new_filter(1, 1)
+    let _ = bloom.add(tiny, "a")
+    assert.assert(bloom.contains_key(tiny, "a"), "tiny filter contains a")
+    assert.assert(bloom.contains_key(tiny, "b"), "tiny filter total collision returns true for b")
+    0
+}
+
+fn main() -> Int {
+    print("Running stdlib.bloom tutorial tests...")
+    test_optimal_params()
+    test_hash_positions()
+    test_bit_operations()
+    test_filter_lifecycle()
+    test_union_intersect()
+    test_edge_cases()
+    print("All stdlib.bloom tutorial tests passed successfully!")
+    0
+}
