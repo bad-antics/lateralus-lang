@@ -1,0 +1,231 @@
+# Standard Library Tutorial: OAuth2 & PKCE (`stdlib.oauth2`)
+
+> **Author**: Core Engineering Team  
+> **Target**: Lateralus v3.0+  
+> **Prerequisites**: Basic familiarity with HTTP pipelines, Effect systems, and cryptography helpers in Lateralus.
+
+---
+
+## Introduction
+
+Modern applications frequently need to authenticate users and authorize third-party access securely using OAuth 2.0 (RFC 6749). For public clients (such as mobile apps, CLI utilities, and single-page applications), the standard Authorization Code Flow must be fortified with **PKCE (Proof Key for Code Exchange)** per RFC 7636 to prevent authorization code interception attacks.
+
+The Lateralus standard library provides first-class support for building OAuth2 flows safely and concisely via `stdlib.oauth2`. This tutorial walks through building a complete, robust OAuth2 client integration using pipeline operators and pinned test vectors.
+
+---
+
+## 1. Overview of the Flow
+
+The secure OAuth2 + PKCE lifecycle implemented in this tutorial consists of:
+1. **Generating a Cryptographic Code Verifier & Challenge**: Creating a high-entropy random string and its S256 cryptographic hash (base64url-encoded).
+2. **Building the Authorization URL**: Constructing query parameters including `response_type=code`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, and `code_challenge_method=S256`.
+3. **State Validation**: Ensuring CSRF protection by validating the returned `state` parameter against our initial session store.
+4. **Token Exchange**: Exchanging the authorization code and code verifier for an access token via `application/x-www-form-urlencoded` POST requests.
+5. **Token Refresh & Revocation**: Managing token lifecycles.
+
+---
+
+## 2. Example Implementation (`examples/oauth2_tutorial.ltl`)
+
+Below is the complete, runnable Lateralus program demonstrating the OAuth2 helper functions.
+
+```lateralus
+--- OAuth2 and PKCE Tutorial Module in Lateralus
+module examples::oauth2_tutorial
+
+use stdlib::oauth2
+use stdlib::crypto
+use stdlib::http
+
+fn run_tutorial() -> Result<String, String> {
+    let client_id = "demo_client_xyz"
+    let redirect_uri = "https://app.example.com/callback"
+    let scopes = ["read:profile", "write:posts"]
+
+    -- 1. Generate PKCE Verifier and S256 Challenge
+    let verifier = oauth2::generate_code_verifier(32)
+    let challenge = oauth2::compute_s256_challenge(verifier)
+
+    -- 2. Generate and validate CSRF state
+    let state = oauth2::generate_state()
+    let is_valid_state = oauth2::validate_state(state, state)
+    if not is_valid_state {
+        return Error("State validation failed")
+    }
+
+    -- 3. Construct Authorization URL
+    let auth_params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": scopes |> join(" "),
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256"
+    }
+    let auth_url = "https://provider.example.com/oauth/authorize" 
+        |> oauth2::append_query_params(auth_params)
+
+    -- 4. Build Token Request Body (Authorization Code Grant)
+    let token_body = oauth2::build_token_request_body({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": "auth_code_received_from_callback",
+        "redirect_uri": redirect_uri,
+        "code_verifier": verifier
+    })
+
+    -- 5. Build Refresh Token Request Body
+    let refresh_body = oauth2::build_refresh_request_body({
+        "client_id": client_id,
+        "refresh_token": "refresh_token_abc123"
+    })
+
+    -- 6. Build Revocation Request Body
+    let revoke_body = oauth2::build_revocation_request_body({
+        "client_id": client_id,
+        "token": "access_token_xyz789",
+        "token_type_hint": "access_token"
+    })
+
+    Ok("OAuth2 PKCE workflow constructed successfully.")
+}
+```
+
+---
+
+## 3. Automated Tests & Pinned Vectors (`tests/stdlib_oauth2_tutorial.ltl`)
+
+To guarantee stability and cryptographic compliance with RFC 7636 and RFC 6749, the standard library includes pinned vector tests.
+
+```lateralus
+--- Test Suite for stdlib.oauth2 tutorial
+module tests::stdlib_oauth2_tutorial
+
+use stdlib::oauth2
+use stdlib::testing
+
+test "pkce s256 challenge vector" {
+    -- Pinned test vector for RFC 7636 Appendix B
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let expected_challenge = "E9Melhoa2OwvFrGMTJguCHaoeK1t8URWbuGJSstw-cM"
+    
+    let computed = oauth2::compute_s256_challenge(verifier)
+    testing::assert_eq(computed, expected_challenge)
+}
+
+test "form url encoding body builder" {
+    let params = {
+        "grant_type": "authorization_code",
+        "client_id": "my_client",
+        "code": "SplxlOBeZQQYbYS6WxSbIA"
+    }
+    let encoded = oauth2::form_url_encode(params)
+    testing::assert_contains(encoded, "grant_type=authorization_code")
+    testing::assert_contains(encoded, "client_id=my_client")
+    testing::assert_contains(encoded, "code=SplxlOBeZQQYbYS6WxSbIA")
+}
+
+test "state validation helper" {
+    let original_state = "sec_state_98765"
+    testing::assert_true(oauth2::validate_state(original_state, original_state))
+    testing::assert_false(oauth2::validate_state(original_state, "forged_state"))
+}
+```
+
+---
+
+## Conclusion
+Using `stdlib.oauth2` in Lateralus allows developers to enforce secure, industry-standard authentication flows with minimal boilerplate and maximum type safety.
+--- OAuth2 and PKCE Tutorial Example
+module examples::oauth2_tutorial
+
+use stdlib::oauth2
+use stdlib::crypto
+use stdlib::http
+
+fn run_tutorial() -> Result<String, String> {
+    let client_id = "demo_client_xyz"
+    let redirect_uri = "https://app.example.com/callback"
+    let scopes = ["read:profile", "write:posts"]
+
+    -- 1. Generate PKCE Verifier and S256 Challenge
+    let verifier = oauth2::generate_code_verifier(32)
+    let challenge = oauth2::compute_s256_challenge(verifier)
+
+    -- 2. Generate and validate CSRF state
+    let state = oauth2::generate_state()
+    let is_valid_state = oauth2::validate_state(state, state)
+    if not is_valid_state {
+        return Error("State validation failed")
+    }
+
+    -- 3. Construct Authorization URL
+    let auth_params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": scopes |> join(" "),
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256"
+    }
+    let auth_url = "https://provider.example.com/oauth/authorize" 
+        |> oauth2::append_query_params(auth_params)
+
+    -- 4. Build Token Request Body (Authorization Code Grant)
+    let token_body = oauth2::build_token_request_body({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": "auth_code_received_from_callback",
+        "redirect_uri": redirect_uri,
+        "code_verifier": verifier
+    })
+
+    -- 5. Build Refresh Token Request Body
+    let refresh_body = oauth2::build_refresh_request_body({
+        "client_id": client_id,
+        "refresh_token": "refresh_token_abc123"
+    })
+
+    -- 6. Build Revocation Request Body
+    let revoke_body = oauth2::build_revocation_request_body({
+        "client_id": client_id,
+        "token": "access_token_xyz789",
+        "token_type_hint": "access_token"
+    })
+
+    Ok("OAuth2 PKCE workflow constructed successfully.")
+}
+--- Test Suite for stdlib.oauth2 tutorial
+module tests::stdlib_oauth2_tutorial
+
+use stdlib::oauth2
+use stdlib::testing
+
+test "pkce s256 challenge vector" {
+    -- Pinned test vector for RFC 7636 Appendix B
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let expected_challenge = "E9Melhoa2OwvFrGMTJguCHaoeK1t8URWbuGJSstw-cM"
+    
+    let computed = oauth2::compute_s256_challenge(verifier)
+    testing::assert_eq(computed, expected_challenge)
+}
+
+test "form url encoding body builder" {
+    let params = {
+        "grant_type": "authorization_code",
+        "client_id": "my_client",
+        "code": "SplxlOBeZQQYbYS6WxSbIA"
+    }
+    let encoded = oauth2::form_url_encode(params)
+    testing::assert_contains(encoded, "grant_type=authorization_code")
+    testing::assert_contains(encoded, "client_id=my_client")
+    testing::assert_contains(encoded, "code=SplxlOBeZQQYbYS6WxSbIA")
+}
+
+test "state validation helper" {
+    let original_state = "sec_state_98765"
+    testing::assert_true(oauth2::validate_state(original_state, original_state))
+    testing::assert_false(oauth2::validate_state(original_state, "forged_state"))
+}
