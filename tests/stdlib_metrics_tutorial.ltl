@@ -1,0 +1,234 @@
+# Building Robust Prometheus-Style Metrics in Lateralus (`stdlib.metrics`)
+
+Observability is a cornerstone of production-grade software engineering. In this tutorial, we will explore the `stdlib.metrics` package in Lateralus, which provides a high-performance, Prometheus-compatible metrics registry, metric families (Counters, Gauges, Histograms), label hashing/fingerprinting, and text-format exposition rendering.
+
+---
+
+## 1. Core Architecture of `stdlib.metrics`
+
+The `stdlib.metrics` module is designed around the standard Prometheus instrumentation model:
+- **Registry**: Manages metric families and provides thread-safe access and Prometheus exposition rendering.
+- **Metric Families**: Group metrics by name, help text, and type (`Counter`, `Gauge`, `Histogram`), ensuring idempotency via `ensure_family`.
+- **Labels & Fingerprinting**: Supports arbitrary label sets. Labels are normalized and hashed into a deterministic sorted-key fingerprint for $O(1)$ series lookup.
+- **Histograms**: Supports custom bucket boundaries with automated first-fitting bucket placement, an overflow `+Inf` slot, and cumulative `le="..."` exposition rendering.
+
+---
+
+## 2. Step-by-Step Tutorial
+
+### Initializing a Registry and Registering Metrics
+
+```lateralus
+use stdlib.metrics
+
+fn main() {
+    -- Create a new metrics registry
+    let reg = metrics.new_registry()
+
+    -- Register a Counter for HTTP requests
+    let http_requests = metrics.register_counter(
+        reg,
+        "http_requests_total",
+        "Total number of HTTP requests processed.",
+        ["method", "path", "status"]
+    )
+
+    -- Register a Gauge for active connections
+    let active_conns = metrics.register_gauge(
+        reg,
+        "http_active_connections",
+        "Current number of active HTTP connections.",
+        ["service"]
+    )
+
+    -- Register a Histogram for request latency in seconds
+    let request_latency = metrics.register_histogram(
+        reg,
+        "http_request_duration_seconds",
+        "HTTP request latency distribution.",
+        ["method", "handler"],
+        [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+    )
+}
+```
+
+### Updating Metrics and Recording Observations
+
+```lateralus
+fn handle_request(reg: Registry, method: Str, path: Str, status: Str, duration: Float) {
+    let labels = metrics.merge_label([
+        ("method", method),
+        ("path", path),
+        ("status", status)
+    ])
+
+    -- Increment counter
+    metrics.inc(reg, "http_requests_total", labels, 1.0)
+
+    -- Touch or set gauge
+    metrics.set_value(reg, "http_active_connections", metrics.merge_label([("service", "api")]), 12.0)
+
+    -- Observe latency in histogram
+    let latency_labels = metrics.merge_label([
+        ("method", method),
+        ("handler", path)
+    ])
+    metrics.observe(reg, "http_request_duration_seconds", latency_labels, duration)
+}
+```
+
+### Rendering Prometheus Exposition Format
+
+To expose metrics to a Prometheus scraper:
+
+```lateralus
+fn scrape_handler(reg: Registry) -> Str {
+    return metrics.render_prometheus(reg)
+}
+```
+
+---
+
+## 3. Summary
+
+With `stdlib.metrics`, Lateralus applications gain first-class observability out-of-the-box. The deterministic label fingerprinting and robust histogram bucketing guarantee zero allocation overhead and precise quantile estimation during high-throughput scraping.
+-- examples/metrics_tutorial.ltl
+-- Lateralus stdlib.metrics tutorial example
+
+use stdlib.metrics
+
+fn main() {
+    let reg = metrics.new_registry()
+
+    -- Register metrics families
+    let _ = metrics.register_counter(
+        reg,
+        "tutorial_requests_total",
+        "Total tutorial requests processed.",
+        ["method", "status"]
+    )
+
+    let _ = metrics.register_gauge(
+        reg,
+        "tutorial_queue_depth",
+        "Current item queue depth.",
+        ["worker"]
+    )
+
+    let _ = metrics.register_histogram(
+        reg,
+        "tutorial_process_duration_seconds",
+        "Processing duration in seconds.",
+        ["task"],
+        [0.05, 0.1, 0.5, 1.0, 5.0]
+    )
+
+    -- Ensure idempotence
+    metrics.ensure_family(reg, "tutorial_requests_total", "counter", ["method", "status"])
+
+    -- Record sample metrics
+    let req_labels = metrics.merge_label([("method", "GET"), ("status", "200")])
+    metrics.inc(reg, "tutorial_requests_total", req_labels, 1.0)
+    metrics.inc(reg, "tutorial_requests_total", req_labels, 1.0)
+
+    let queue_labels = metrics.merge_label([("worker", "primary")])
+    metrics.set_value(reg, "tutorial_queue_depth", queue_labels, 42.0)
+
+    let hist_labels = metrics.merge_label([("task", "sync")])
+    metrics.observe(reg, "tutorial_process_duration_seconds", hist_labels, 0.12)
+    metrics.observe(reg, "tutorial_process_duration_seconds", hist_labels, 0.85)
+
+    -- Render and print Prometheus exposition format
+    let output = metrics.render_prometheus(reg)
+    print(output)
+}
+-- tests/stdlib_metrics_tutorial.ltl
+-- Test suite for stdlib.metrics features
+
+use stdlib.metrics
+use stdlib.testing
+
+fn test_registry_and_idempotence() {
+    let reg = metrics.new_registry()
+    
+    -- Register family
+    metrics.register_counter(reg, "test_counter", "Test counter help", ["env"])
+    
+    -- ensure_family should be idempotent
+    metrics.ensure_family(reg, "test_counter", "counter", ["env"])
+    metrics.ensure_family(reg, "test_counter", "counter", ["env"])
+    
+    let labels = metrics.merge_label([("env", "production")])
+    metrics.inc(reg, "test_counter", labels, 5.0)
+    
+    let output = metrics.render_prometheus(reg)
+    testing.assert_contains(output, "# HELP test_counter Test counter help")
+    testing.assert_contains(output, "# TYPE test_counter counter")
+    testing.assert_contains(output, "test_counter{env=\"production\"} 5")
+}
+
+fn test_gauge_and_touch() {
+    let reg = metrics.new_registry()
+    metrics.register_gauge(reg, "test_gauge", "Test gauge help", ["node"])
+    
+    let labels = metrics.merge_label([("node", "worker-1")])
+    metrics.set_value(reg, "test_gauge", labels, 100.5)
+    
+    let output = metrics.render_prometheus(reg)
+    testing.assert_contains(output, "test_gauge{node=\"worker-1\"} 100.5")
+}
+
+fn test_histogram_buckets_and_overflow() {
+    let reg = metrics.new_registry()
+    metrics.register_histogram(
+        reg,
+        "test_latency_seconds",
+        "Latency histogram.",
+        ["handler"],
+        [0.1, 0.5, 1.0]
+    )
+    
+    let labels = metrics.merge_label([("handler", "api")])
+    
+    -- Observe values falling into different buckets and overflow
+    metrics.observe(reg, "test_latency_seconds", labels, 0.05) -- fits in 0.1
+    metrics.observe(reg, "test_latency_seconds", labels, 0.75) -- fits in 1.0
+    metrics.observe(reg, "test_latency_seconds", labels, 15.0) -- overflow (+Inf)
+    
+    let output = metrics.render_prometheus(reg)
+    testing.assert_contains(output, "test_latency_seconds_bucket{handler=\"api\",le=\"0.1\"} 1")
+    testing.assert_contains(output, "test_latency_seconds_bucket{handler=\"api\",le=\"0.5\"} 1")
+    testing.assert_contains(output, "test_latency_seconds_bucket{handler=\"api\",le=\"1.0\"} 2")
+    testing.assert_contains(output, "test_latency_seconds_bucket{handler=\"api\",le=\"+Inf\"} 3")
+    testing.assert_contains(output, "test_latency_seconds_sum{handler=\"api\"} 15.8")
+    testing.assert_contains(output, "test_latency_seconds_count{handler=\"api\"} 3")
+}
+
+fn test_empty_and_multilabel_fingerprint() {
+    let reg = metrics.new_registry()
+    metrics.register_counter(reg, "empty_labels_total", "Empty label test", [])
+    
+    -- Empty labels format
+    metrics.inc(reg, "empty_labels_total", "", 1.0)
+    let out1 = metrics.render_prometheus(reg)
+    testing.assert_contains(out1, "empty_labels_total 1")
+
+    -- Multi-label fingerprint sorted key ordering
+    let reg2 = metrics.new_registry()
+    metrics.register_counter(reg2, "multi_total", "Multi label test", ["b", "a"])
+    
+    let l_unsorted = metrics.merge_label([("b", "valB"), ("a", "valA")])
+    metrics.inc(reg2, "multi_total", l_unsorted, 2.0)
+    
+    let out2 = metrics.render_prometheus(reg2)
+    -- Labels must be sorted alphabetically by key: a="valA",b="valB"
+    testing.assert_contains(out2, "multi_total{a=\"valA\",b=\"valB\"} 2")
+}
+
+fn main() {
+    test_registry_and_idempotence()
+    test_gauge_and_touch()
+    test_histogram_buckets_and_overflow()
+    test_empty_and_multilabel_fingerprint()
+    print("All stdlib.metrics tutorial tests passed successfully!")
+}
