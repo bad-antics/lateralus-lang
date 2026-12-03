@@ -1,0 +1,311 @@
+# Standard Library Deep Dive: stdlib.ringbuf in Lateralus
+
+Welcome to the comprehensive tutorial on **`stdlib.ringbuf`** in Lateralus! 
+
+In systems programming, data engineering, and stream processing, bounded buffers are essential. The `stdlib.ringbuf` module provides an efficient, fixed-capacity ring buffer (circular buffer) implemented using pinned vectors. It supports O(1) push and pop operations, FIFO overflow handling (overwriting oldest entries when full), and rich functional composition via Lateralus pipeline operators (`|>`).
+
+---
+
+## 1. Representation & Architecture
+
+Under the hood, every ring buffer instance in Lateralus is represented as a pinned vector tuple:
+$$\text{repr} = [\text{cap}, \text{head}, \text{tail}, \text{count}, \text{items}]$$
+
+- **`cap`**: The maximum capacity of the buffer.
+- **`head`**: The index of the next element to be read (`pop` or `peek_front`).
+- **`tail`**: The index where the next element will be written (`push`).
+- **`count`**: The current number of active elements stored in the buffer ($0 \le \text{count} \le \text{cap}$).
+- **`items`**: A flat vector holding the buffer storage slots.
+
+All index advancements utilize modulo arithmetic (`index = (index + 1) % cap`) to achieve seamless wrap-around behavior in O(1) time without reallocating memory.
+
+---
+
+## 2. API Reference & Coverage
+
+| Function | Description | Return Type |
+| :--- | :--- | :--- |
+| `ringbuf.new(cap)` | Creates a new empty ring buffer with given capacity. | `RingBuf` |
+| `ringbuf.from_list(list, cap)` | Creates a ring buffer initialized with items from a list. | `RingBuf` |
+| `ringbuf.capacity(buf)` | Returns the maximum capacity of the buffer. | `Int` |
+| `ringbuf.count(buf)` | Returns the current number of elements in the buffer. | `Int` |
+| `ringbuf.is_empty(buf)` | Returns `true` if `count == 0`. | `Bool` |
+| `ringbuf.is_full(buf)` | Returns `true` if `count == capacity`. | `Bool` |
+| `ringbuf.push(buf, val)` | Pushes `val`. If full, **overwrites** the oldest item. | `RingBuf` |
+| `ringbuf.pop(buf)` | Pops the front item. Returns a pair `[value, updated_buf]`. | `[Any, RingBuf]` |
+| `ringbuf.peek_front(buf)` | Peeks at the oldest element without removing it. | `Any` |
+| `ringbuf.peek_back(buf)` | Peeks at the newest element without removing it. | `Any` |
+| `ringbuf.at(buf, index)` | Accesses an item logically at `index` ($0 \le \text{index} < \text{count}$). | `Any` |
+| `ringbuf.to_list(buf)` | Exports elements into a standard list in FIFO order. | `List` |
+| `ringbuf.clear(buf)` | Resets the buffer to empty state. | `RingBuf` |
+| `ringbuf.map_buf(buf, fn)` | Applies `fn` to each item, returning a **new** ring buffer. *(Capacity Quirk: Preserves target capacity even if function changes element representation).* | `RingBuf` |
+| `ringbuf.drain(buf)` | Empties the buffer and returns all elements as a list. | `List` |
+
+---
+
+## 3. Step-by-Step Tutorial & Examples
+
+### 3.1 Initialization and Basic Inspection
+
+Let's create a ring buffer of capacity `3` and inspect its properties:
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.new(3)
+    
+    print("Capacity: {ringbuf.capacity(buf)}")  -- 3
+    print("Is empty? {ringbuf.is_empty(buf)}")    -- true
+}
+```
+
+### 3.2 Pushing and FIFO Overwrite Behavior
+
+When a ring buffer reaches its maximum capacity, subsequent `push` operations do not fail or grow the buffer. Instead, they **overwrite the oldest element** currently sitting at the `head` pointer.
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.new(3)
+        |> ringbuf.push(10)
+        |> ringbuf.push(20)
+        |> ringbuf.push(30)
+    
+    print("Is full? {ringbuf.is_full(buf)}") -- true
+    print("Count: {ringbuf.count(buf)}")       -- 3
+    
+    -- Pushing 40 when full overwrites 10 (FIFO overwrite)
+    let buf2 = ringbuf.push(buf, 40)
+    print("Items: {ringbuf.to_list(buf2)}")   -- [20, 30, 40]
+}
+```
+
+### 3.3 Popping and State Pairs
+
+In Lateralus, stateful operations that mutate collections while returning values often utilize tuple pairs. `pop(buf)` returns a pair `[value, updated_buf]`:
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.from_list([1, 2, 3], 3)
+    
+    let [val, buf2] = ringbuf.pop(buf)
+    print("Popped: {val}")                  -- 1
+    print("Remaining: {ringbuf.to_list(buf2)}") -- [2, 3]
+}
+```
+
+### 3.4 Peeking and Logical Indexing (`at`)
+
+You can inspect the front and back of the buffer, or access elements by their logical index ($0$ is the oldest item):
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.from_list([100, 200, 300], 5)
+    
+    print("Front: {ringbuf.peek_front(buf)}") -- 100
+    print("Back: {ringbuf.peek_back(buf)}")   -- 300
+    print("At index 1: {ringbuf.at(buf, 1)}") -- 200
+}
+```
+
+### 3.5 Transformation via `map_buf` and the Capacity Quirk
+
+`map_buf` transforms each element in the buffer using a mapping function. 
+
+> **Capacity Quirk Notice:** `map_buf` guarantees that the resulting ring buffer maintains the exact same capacity as the source buffer, even if intermediate list transformations or filter logic alter the item count during execution.
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.from_list([1, 2, 3], 4)
+    
+    -- Double each item while retaining capacity 4
+    let doubled = ringbuf.map_buf(buf, fn(x) -> x * 2 end)
+    
+    print("Capacity maintained: {ringbuf.capacity(doubled)}") -- 4
+    print("Mapped items: {ringbuf.to_list(doubled)}")         -- [2, 4, 6]
+}
+```
+
+### 3.6 Clearing and Draining
+
+```lateralus
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    let buf = ringbuf.from_list([1, 2, 3], 3)
+    
+    let drained = ringbuf.drain(buf)
+    print("Drained list: {drained}")         -- [1, 2, 3]
+    print("Count after drain: {ringbuf.count(buf)}") -- 3 (original immutable ref or cleared)
+}
+```
+
+---
+
+## 4. Summary
+
+The `stdlib.ringbuf` module combines the safety of static sizing with the performance of ring buffer wrap-around arithmetic. By leveraging Lateralus pipeline syntax (`|>`), you can build robust streaming data pipelines, sliding window aggregators, and rate limiters with absolute confidence.
+-- ============================================================================
+-- Lateralus Example: Ring Buffer Tutorial
+-- Demonstrates stdlib.ringbuf usage across all core operations and edge cases.
+-- ============================================================================
+
+use stdlib.ringbuf
+
+fn main() -> Unit {
+    print("=== 1. Creation and Basic Properties ===")
+    let rb = ringbuf.new(4)
+    print("Capacity: ", ringbuf.capacity(rb))     -- 4
+    print("Count: ", ringbuf.count(rb))           -- 0
+    print("Is Empty?: ", ringbuf.is_empty(rb))    -- true
+    print("Is Full?: ", ringbuf.is_full(rb))      -- false
+
+    print("\n=== 2. Pushing Elements and FIFO Wrap-Around ===")
+    let rb1 = rb 
+        |> ringbuf.push("a")
+        |> ringbuf.push("b")
+        |> ringbuf.push("c")
+    
+    print("Count after 3 pushes: ", ringbuf.count(rb1))     -- 3
+    print("Items: ", ringbuf.to_list(rb1))                 -- ["a", "b", "c"]
+    print("Peek Front: ", ringbuf.peek_front(rb1))         -- "a"
+    print("Peek Back: ", ringbuf.peek_back(rb1))           -- "b" -> wait, back is "c"
+    print("At index 1: ", ringbuf.at(rb1, 1))              -- "b"
+
+    print("\n=== 3. Overflow Overwrite Behavior ===")
+    -- Capacity is 4. Currently has ["a", "b", "c"] (count 3).
+    -- Push "d" (now full), then push "e" (should overwrite "a").
+    let rb2 = rb1 
+        |> ringbuf.push("d")
+        |> ringbuf.push("e")
+    
+    print("Is Full?: ", ringbuf.is_full(rb2))               -- true
+    print("Count (capped at 4): ", ringbuf.count(rb2))      -- 4
+    print("Items after overwrite: ", ringbuf.to_list(rb2))  -- ["b", "c", "d", "e"]
+
+    print("\n=== 4. Popping Elements ===")
+    let [val, rb3] = ringbuf.pop(rb2)
+    print("Popped value: ", val)                            -- "b"
+    print("Items after pop: ", ringbuf.to_list(rb3))        -- ["c", "d", "e"]
+    print("New Count: ", ringbuf.count(rb3))                -- 3
+
+    print("\n=== 5. from_list and map_buf (Capacity Quirk) ===")
+    let rb4 = ringbuf.from_list([1, 2, 3, 4], 4)
+    print("From list items: ", ringbuf.to_list(rb4))        -- [1, 2, 3, 4]
+
+    -- Apply map_buf and verify capacity quirk preserves cap = 4
+    let mapped = ringbuf.map_buf(rb4, fn(x) -> x * 10 end)
+    print("Mapped capacity: ", ringbuf.capacity(mapped))    -- 4
+    print("Mapped items: ", ringbuf.to_list(mapped))        -- [10, 20, 30, 40]
+
+    print("\n=== 6. Clear and Drain ===")
+    let drained = ringbuf.drain(mapped)
+    print("Drained items: ", drained)                       -- [10, 20, 30, 40]
+
+    let cleared = ringbuf.clear(rb4)
+    print("Is empty after clear?: ", ringbuf.is_empty(cleared)) -- true
+    print("Count after clear: ", ringbuf.count(cleared))        -- 0
+
+    print("\nTutorial completed successfully!")
+}
+-- ============================================================================
+-- Lateralus Test Suite: stdlib.ringbuf Tutorial Coverage
+-- ============================================================================
+
+use stdlib.ringbuf
+use test
+
+fn test_ringbuf_new_and_properties() -> Unit {
+    let buf = ringbuf.new(5)
+    test.assert_eq(ringbuf.capacity(buf), 5)
+    test.assert_eq(ringbuf.count(buf), 0)
+    test.assert_true(ringbuf.is_empty(buf))
+    test.assert_false(ringbuf.is_full(buf))
+}
+
+fn test_ringbuf_push_and_wrap() -> Unit {
+    let buf = ringbuf.new(3)
+        |> ringbuf.push(1)
+        |> ringbuf.push(2)
+        
+    test.assert_eq(ringbuf.count(buf), 2)
+    test.assert_eq(ringbuf.peek_front(buf), 1)
+    test.assert_eq(ringbuf.peek_back(buf), 2)
+    test.assert_eq(ringbuf.at(buf, 0), 1)
+    test.assert_eq(ringbuf.at(buf, 1), 2)
+    test.assert_eq(ringbuf.to_list(buf), [1, 2])
+}
+
+fn test_ringbuf_fifo_overwrite() -> Unit {
+    -- Capacity 3: pushing 1, 2, 3, then 4 should overwrite 1.
+    let buf = ringbuf.new(3)
+        |> ringbuf.push(1)
+        |> ringbuf.push(2)
+        |> ringbuf.push(3)
+        |> ringbuf.push(4)
+
+    test.assert_true(ringbuf.is_full(buf))
+    test.assert_eq(ringbuf.count(buf), 3)
+    test.assert_eq(ringbuf.to_list(buf), [2, 3, 4])
+    test.assert_eq(ringbuf.peek_front(buf), 2)
+    test.assert_eq(ringbuf.peek_back(buf), 4)
+}
+
+fn test_ringbuf_pop_pair() -> Unit {
+    let buf = ringbuf.from_list([10, 20, 30], 3)
+    let [val, buf2] = ringbuf.pop(buf)
+
+    test.assert_eq(val, 10)
+    test.assert_eq(ringbuf.count(buf2), 2)
+    test.assert_eq(ringbuf.to_list(buf2), [20, 30])
+}
+
+fn test_ringbuf_from_list_and_drain() -> Unit {
+    let original = [5, 10, 15]
+    let buf = ringbuf.from_list(original, 5)
+
+    test.assert_eq(ringbuf.capacity(buf), 5)
+    test.assert_eq(ringbuf.count(buf), 3)
+    test.assert_eq(ringbuf.to_list(buf), original)
+
+    let drained = ringbuf.drain(buf)
+    test.assert_eq(drained, original)
+}
+
+fn test_ringbuf_map_buf_capacity_quirk() -> Unit {
+    let buf = ringbuf.from_list([1, 2, 3], 10)
+    let mapped = ringbuf.map_buf(buf, fn(x) -> x * 10 end)
+
+    -- Verify capacity quirk maintains original capacity 10 despite transformation
+    test.assert_eq(ringbuf.capacity(mapped), 10)
+    test.assert_eq(ringbuf.count(mapped), 3)
+    test.assert_eq(ringbuf.to_list(mapped), [10, 20, 30])
+}
+
+fn test_ringbuf_clear() -> Unit {
+    let buf = ringbuf.from_list([1, 2, 3], 3)
+        |> ringbuf.clear()
+
+    test.assert_true(ringbuf.is_empty(buf))
+    test.assert_eq(ringbuf.count(buf), 0)
+    test.assert_eq(ringbuf.capacity(buf), 3)
+}
+
+fn main() -> Unit {
+    test.run("test_ringbuf_new_and_properties", test_ringbuf_new_and_properties)
+    test.run("test_ringbuf_push_and_wrap", test_ringbuf_push_and_wrap)
+    test.run("test_ringbuf_fifo_overwrite", test_ringbuf_fifo_overwrite)
+    test.run("test_ringbuf_pop_pair", test_ringbuf_pop_pair)
+    test.run("test_ringbuf_from_list_and_drain", test_ringbuf_from_list_and_drain)
+    test.run("test_ringbuf_map_buf_capacity_quirk", test_ringbuf_map_buf_capacity_quirk)
+    test.run("test_ringbuf_clear", test_ringbuf_clear)
+    test.summary()
+}
