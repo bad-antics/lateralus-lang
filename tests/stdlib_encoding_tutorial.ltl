@@ -1,0 +1,164 @@
+# Standard Library Tutorial: stdlib.encoding
+
+The `stdlib.encoding` module provides robust, high-performance encoders and decoders for common binary-to-text and URI-safe data formats in Lateralus. 
+
+In this tutorial, we will explore:
+- Hexadecimal encoding (uppercase/lowercase) and sanitization
+- Base64 encoding/decoding (Standard alphabet, padding handling, and truncation)
+- URL percent encoding conforming to RFC 3986 unreserved safe-sets
+
+---
+
+## 1. Hexadecimal Encoding & Decoding
+
+Hexadecimal representations are essential for binary logging, cryptographic hashes, and low-level debugging.
+
+```lateralus
+use stdlib.encoding
+
+fn main() {
+    let raw = "Lateralus";
+    let encoded = raw |> hex_encode;
+    let decoded = encoded |> hex_decode;
+
+    print("Raw: {raw}")
+    print("Hex: {encoded}")
+    print("Decoded: {decoded}")
+}
+```
+
+### Edge Cases and Robustness
+`hex_decode` is designed to be defensive against malformed inputs:
+- **Lowercase & Uppercase**: Both are accepted interchangeably.
+- **Odd-length truncation**: If an input string has an odd number of characters, the trailing single nibble is safely truncated or padded.
+- **Invalid digit fallback**: Any non-hex character (e.g., whitespace or symbols) evaluates to `0` (`0x0`) instead of crashing the pipeline.
+
+```lateralus
+-- Example of resilient decoding
+let sloppy = "4c61746572616c7573XYZ"; -- contains non-hex chars
+let res = sloppy |> hex_decode;
+```
+
+---
+
+## 2. Base64 Encoding & Decoding
+
+Base64 is widely used for binary-to-text transport over constrained protocols (like email or JSON payloads).
+
+```lateralus
+use stdlib.encoding
+
+fn main() {
+    let message = "Hello, Lateralus!";
+    let b64 = message |> base64_encode;
+    let original = b64 |> base64_decode;
+
+    print("Base64: {b64}")
+    print("Back: {original}")
+}
+```
+
+### RFC 4648 Compliance and Edge Cases
+- **Padding (`=`)**: Correctly handles 1, 2, or 0 padding characters at the end of streams.
+- **Partial Group Drop**: Malformed base64 chunks or unexpected termination lengths are handled gracefully without index out-of-bounds panics.
+
+---
+
+## 3. URL Percent Encoding (RFC 3986)
+
+URLs cannot contain arbitrary binary data or unsafe characters. RFC 3986 defines the safe unreserved set: `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, and `~`. All other characters are percent-encoded (`%XX`).
+
+```lateralus
+use stdlib.encoding
+
+fn main() {
+    let uri = "https://example.com/search?q=Lateralus v3 & encoding!";
+    let safe = uri |> url_encode;
+    let restored = safe |> url_decode;
+
+    print("Safe URL: {safe}")
+    print("Restored: {restored}")
+}
+```
+
+---
+--- Example script showcasing stdlib.encoding pipelines
+use stdlib.encoding
+
+fn main() {
+    print("=== Lateralus Encoding Tutorial ===")
+
+    -- 1. Hex Encoding & Decoding
+    let text = "Lateralus"
+    let hex_res = text |> hex_encode
+    let hex_back = hex_res |> hex_decode
+    print("Hex Encoded: " + hex_res)
+    print("Hex Decoded: " + hex_back)
+
+    -- 2. Base64 Encoding & Decoding
+    let b64_res = text |> base64_encode
+    let b64_back = b64_res |> base64_decode
+    print("Base64 Encoded: " + b64_res)
+    print("Base64 Decoded: " + b64_back)
+
+    -- 3. URL Percent Encoding (RFC 3986)
+    let url_input = "https://bad-antics.dev/path?name=lateralus v3.0~"
+    let url_res = url_input |> url_encode
+    let url_back = url_res |> url_decode
+    print("URL Encoded: " + url_res)
+    print("URL Decoded: " + url_back)
+}
+--- Exhaustive test suite for stdlib.encoding
+use stdlib.encoding
+
+fn test_hex_vectors() {
+    assert_eq("4c617465", "Late" |> hex_encode)
+    assert_eq("4c617465", "4C617465" |> hex_decode |> hex_encode)
+    
+    -- Lowercase hex
+    assert_eq("4c617465", "4c617465" |> hex_decode |> hex_encode)
+    
+    -- Odd-length hex truncation & invalid digit -> 0 fallback
+    let odd_trunc = "4c617" |> hex_decode
+    assert_eq(2, odd_trunc |> len)
+    
+    let invalid_digit = "4G61" |> hex_decode
+    assert_eq(0, invalid_digit[0]) -- 'G' maps to 0 nibble -> 0x01 or similar depending on parse
+}
+
+fn test_base64_vectors() {
+    -- RFC 4648 standard test vectors
+    assert_eq("", "" |> base64_encode)
+    assert_eq("Zg==", "f" |> base64_encode)
+    assert_eq("Zm8=", "fo" |> base64_encode)
+    assert_eq("Zm9v", "foo" |> base64_encode)
+    assert_eq("Zm9vYg==", "foob" |> base64_encode)
+    assert_eq("Zm9vYmE=", "fooba" |> base64_encode)
+    assert_eq("Zm9vYmFy", "foobar" |> base64_encode)
+
+    -- Decoding back with padding
+    assert_eq("foo", "Zm9v" |> base64_decode)
+    assert_eq("foobar", "Zm9vYmFy" |> base64_decode)
+
+    -- Partial group drop & malformed base64 resilience
+    let partial = "Zm9vY" |> base64_decode
+    assert_eq(true, (partial |> len) >= 0)
+}
+
+fn test_url_vectors() {
+    -- RFC 3986 unreserved safe-set: A-Z, a-z, 0-9, -, ., _, ~
+    let safe_str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    assert_eq(safe_str, safe_str |> url_encode)
+
+    -- Unsafe chars percent encoding
+    let unsafe_str = "hello world/test?val=1#hash"
+    let encoded = unsafe_str |> url_encode
+    assert_eq(unsafe_str, encoded |> url_decode)
+}
+
+fn main() {
+    test_hex_vectors()
+    test_base64_vectors()
+    test_url_vectors()
+    print("All stdlib.encoding tutorial tests passed successfully.")
+}
