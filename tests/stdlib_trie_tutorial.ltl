@@ -1,0 +1,277 @@
+# Building a Prefix Tree (Trie) in Lateralus: A Standard Library Deep Dive
+
+Welcome to the Lateralus Standard Library Tutorial Series! In this guide, we will explore `stdlib.trie`, a high-performance, immutable-friendly Prefix Tree (Trie) data structure implemented natively in Lateralus. 
+
+Tries are invaluable for autocomplete systems, IP routing tables, symbol tables in compilers, and fast prefix-based string lookups. By the end of this tutorial, you will master constructing tries from collections, navigating nodes using pinned vectors, executing sorted depth-first search (DFS) enumerations, and evaluating longest-prefix-of-word semantics.
+
+---
+
+## 1. Overview & Core Deliverables
+
+The `stdlib.trie` module provides the following deliverables in the Lateralus ecosystem:
+- **Documentation**: `docs/blog/stdlib-trie-tutorial.md` (this file)
+- **Production Example**: `examples/trie_tutorial.ltl`
+- **Comprehensive Test Suite**: `tests/stdlib_trie_tutorial.ltl`
+
+### Key Features & Coverage
+1. **Pinned Vectors for Node Representation**: Child pointers and character bindings are stored using contiguous, pinned vectors to minimize heap fragmentation and maximize cache locality.
+2. **Sorted DFS Key Enumeration**: Traversal guarantees lexicographically sorted output via sorted key extraction.
+3. **Prefix vs. Key Distinction**: Differentiating between nodes that merely form a prefix path versus nodes that represent terminal, inserted keys (`has_prefix` vs. `has`).
+4. **Longest-Prefix-of-Word Semantics**: Finding the longest matching key prefix for a given query string (vital for routing and lexical analysis).
+5. **Value Overwrite**: Seamless updating of terminal payload values for existing keys.
+
+---
+
+## 2. API Reference
+
+Let's review the primary API methods exposed by `Trie[V]`:
+
+| Method | Signature | Description |
+| :--- | :--- | :--- |
+| `new` | `fn new[V]() -> Trie[V]` | Creates an empty trie instance. |
+| `from_pairs` | `fn from_pairs[V](pairs: Vector[(String, V)]) -> Trie[V]` | Initializes a trie from a vector of key-value tuples. |
+| `from_words` | `fn from_words(words: Vector[String]) -> Trie[Unit]` | Initializes a set-trie (unit values) from a vector of words. |
+| `insert` | `fn insert(mut self, key: String, value: V) -> Unit` | Inserts or overwrites a key-value pair. |
+| `get` | `fn get(self, key: String) -> Option[V]` | Retrieves the value associated with an exact key. |
+| `has` | `fn has(self, key: String) -> Bool` | Returns `true` if the exact key exists in the trie. |
+| `has_prefix` | `fn has_prefix(self, prefix: String) -> Bool` | Returns `true` if any key in the trie starts with the prefix. |
+| `keys_with_prefix` | `fn keys_with_prefix(self, prefix: String) -> Vector[String]` | Returns all keys starting with the prefix in sorted order. |
+| `count_prefix` | `fn count_prefix(self, prefix: String) -> Int` | Counts how many stored keys start with the prefix. |
+| `longest_prefix` | `fn longest_prefix(self, query: String) -> Option[String]` | Finds the longest stored key that is a prefix of the query. |
+| `all_keys` | `fn all_keys(self) -> Vector[String]` | Returns all stored keys in lexicographical order. |
+| `size` | `fn size(self) -> Int` | Returns the total number of terminal keys stored. |
+| `is_empty` | `fn is_empty(self) -> Bool` | Returns `true` if the trie contains no keys. |
+
+---
+
+## 3. Step-by-Step Implementation Guide
+
+### Initializing and Inserting Data
+Constructing a trie can be done incrementally using `insert` or in batch using `from_pairs`:
+
+```lateralus
+use stdlib.trie
+
+fn main() -> Unit {
+    let mut trie = trie.new[String]()
+    trie.insert("cat", "feline")
+    trie.insert("car", "vehicle")
+    trie.insert("cart", "shopping cart")
+
+    println(trie.get("car")) -- Some("vehicle")
+}
+```
+
+### Prefix Queries & Sorted DFS Enumeration
+When querying prefixes, Lateralus utilizes pinned vectors under the hood to gather child nodes and sort their transitions. This guarantees that `keys_with_prefix` and `all_keys` always yield deterministically sorted vectors.
+
+```lateralus
+let matches = trie.keys_with_prefix("ca")
+-- matches contains: ["car", "cart", "cat"]
+```
+
+### Longest-Prefix-of-Word Semantics
+Consider URL routing or network packet classification where you need to match the most specific rule. `longest_prefix` traverses the trie along the query characters, keeping track of the deepest valid terminal node encountered:
+
+```lateralus
+let mut routes = trie.new[String]()
+routes.insert("/", "root")
+routes.insert("/api", "api_base")
+routes.insert("/api/v1", "v1_endpoint")
+
+let best = routes.longest_prefix("/api/v1/users/42")
+-- best contains: Some("/api/v1")
+```
+
+---
+
+## 4. Conclusion
+The `stdlib.trie` module combines safety, expressiveness, and performance through Lateralus's powerful pipeline operators and pinned memory representations. You are now ready to build robust autocomplete engines and routing tables!
+use stdlib.trie
+
+fn main() -> Unit {
+    println("=== Lateralus Trie Tutorial Example ===")
+
+    -- 1. Initialize empty trie and insert key-value pairs
+    let mut trie = trie.new[String]()
+    trie.insert("apple", "fruit")
+    trie.insert("app", "application")
+    trie.insert("apricot", "stone fruit")
+    trie.insert("banana", "yellow fruit")
+
+    -- 2. Test exact retrieval and value overwrite
+    println("Get 'app':")
+    match trie.get("app") {
+        Some(v) => println("  Found: {v}"),
+        None => println("  Not found")
+    }
+
+    -- Overwrite value for 'app'
+    trie.insert("app", "updated application")
+    println("Get 'app' after overwrite:")
+    match trie.get("app") {
+        Some(v) => println("  Found: {v}"),
+        None => println("  Not found")
+    }
+
+    -- 3. Test exact match existence and prefix distinction
+    let has_apple = trie.has("apple")
+    let has_app = trie.has("app")
+    let has_appl_prefix = trie.has_prefix("appl")
+    let has_zebra = trie.has("zebra")
+
+    println("Has exact 'apple': {has_apple}")
+    println("Has exact 'app': {has_app}")
+    println("Has prefix 'appl': {has_appl_prefix}")
+    println("Has exact 'zebra': {has_zebra}")
+
+    -- 4. Test sorted DFS key enumeration and prefix filtering
+    let all = trie.all_keys()
+    println("All keys (sorted DFS): {all}")
+
+    let ap_keys = trie.keys_with_prefix("ap")
+    println("Keys with prefix 'ap': {ap_keys}")
+
+    let count_ap = trie.count_prefix("ap")
+    println("Count keys with prefix 'ap': {count_ap}")
+
+    -- 5. Test longest-prefix-of-word semantics
+    let mut routes = trie.new[String]()
+    routes.insert("/", "root-handler")
+    routes.insert("/api", "api-handler")
+    routes.insert("/api/v1", "v1-handler")
+
+    let query = "/api/v1/users/123"
+    match routes.longest_prefix(query) {
+        Some(route) => println("Longest prefix for '{query}': {route}"),
+        None => println("No prefix match found")
+    }
+
+    -- 6. Size and emptiness checks
+    println("Trie size: {trie.size()}")
+    println("Is trie empty: {trie.is_empty()}")
+
+    println("=== Trie Tutorial Complete ===")
+}
+use stdlib.trie
+use stdlib.assert
+
+fn test_trie_basic_operations() -> Unit {
+    let mut t = trie.new[Int]()
+    assert::True(t.is_empty())
+    assert::Eq(t.size(), 0)
+
+    t.insert("cat", 10)
+    t.insert("car", 20)
+    t.insert("cart", 30)
+
+    assert::False(t.is_empty())
+    assert::Eq(t.size(), 3)
+
+    assert::Eq(t.get("cat"), Some(10))
+    assert::Eq(t.get("car"), Some(20))
+    assert::Eq(t.get("cart"), Some(30))
+    assert::Eq(t.get("ca"), None)
+    assert::Eq(t.get("cattle"), None)
+
+    assert::True(t.has("cat"))
+    assert::True(t.has("car"))
+    assert::True(t.has("cart"))
+    assert::False(t.has("ca"))
+}
+
+fn test_trie_value_overwrite() -> Unit {
+    let mut t = trie.new[String]()
+    t.insert("key", "initial")
+    assert::Eq(t.get("key"), Some("initial"))
+    assert::Eq(t.size(), 1)
+
+    t.insert("key", "overwritten")
+    assert::Eq(t.get("key"), Some("overwritten"))
+    assert::Eq(t.size(), 1, "Size must remain 1 after value overwrite")
+}
+
+fn test_trie_prefix_semantics() -> Unit {
+    let mut t = trie.new[Unit]()
+    t.insert("test", ())
+    t.insert("team", ())
+    t.insert("tar", ())
+
+    -- Prefix vs Key distinction
+    assert::True(t.has("test"))
+    assert::False(t.has("te"))
+    assert::True(t.has_prefix("te"))
+    assert::True(t.has_prefix("tes"))
+    assert::False(t.has_prefix("xyz"))
+
+    -- Count prefix
+    assert::Eq(t.count_prefix("te"), 2)
+    assert::Eq(t.count_prefix("tar"), 1)
+    assert::Eq(t.count_prefix("z"), 0)
+}
+
+fn test_trie_sorted_dfs_enumeration() -> Unit {
+    let mut t = trie.new[Int]()
+    t.insert("zebra", 1)
+    t.insert("apple", 2)
+    t.insert("app", 3)
+    t.insert("banana", 4)
+    t.insert("apricot", 5)
+
+    let keys = t.all_keys()
+    -- Expect sorted: ["app", "apple", "apricot", "banana", "zebra"]
+    assert::Eq(keys.length(), 5)
+    assert::Eq(keys.get(0), Some("app"))
+    assert::Eq(keys.get(1), Some("apple"))
+    assert::Eq(keys.get(2), Some("apricot"))
+    assert::Eq(keys.get(3), Some("banana"))
+    assert::Eq(keys.get(4), Some("zebra"))
+
+    let ap_keys = t.keys_with_prefix("ap")
+    assert::Eq(ap_keys.length(), 3)
+    assert::Eq(ap_keys.get(0), Some("app"))
+    assert::Eq(ap_keys.get(1), Some("apple"))
+    assert::Eq(ap_keys.get(2), Some("apricot"))
+}
+
+fn test_trie_longest_prefix() -> Unit {
+    let mut t = trie.new[String]()
+    t.insert("/", "root")
+    t.insert("/api", "api")
+    t.insert("/api/v1", "v1")
+
+    assert::Eq(t.longest_prefix("/"), Some("/"))
+    assert::Eq(t.longest_prefix("/ap"), Some("/"))
+    assert::Eq(t.longest_prefix("/api"), Some("/api"))
+    assert::Eq(t.longest_prefix("/api/foo"), Some("/api"))
+    assert::Eq(t.longest_prefix("/api/v1/users"), Some("/api/v1"))
+    assert::Eq(t.longest_prefix("/other"), None)
+}
+
+fn test_trie_constructors() -> Unit {
+    let pairs = Vector.from([("one", 1), ("two", 2), ("three", 3)])
+    let t = trie.from_pairs(pairs)
+    assert::Eq(t.size(), 3)
+    assert::True(t.has("one"))
+    assert::True(t.has("two"))
+    assert::True(t.has("three"))
+
+    let words = Vector.from(["beta", "alpha", "gamma"])
+    let st = trie.from_words(words)
+    assert::Eq(st.size(), 3)
+    let sorted_words = st.all_keys()
+    assert::Eq(sorted_words.get(0), Some("alpha"))
+    assert::Eq(sorted_words.get(1), Some("beta"))
+    assert::Eq(sorted_words.get(2), Some("gamma"))
+}
+
+fn main() -> Unit {
+    println("Running stdlib.trie tutorial test suite...")
+    test_trie_basic_operations()
+    test_trie_value_overwrite()
+    test_trie_prefix_semantics()
+    test_trie_sorted_dfs_enumeration()
+    test_trie_longest_prefix()
+    test_trie_constructors()
+    println("All stdlib.trie tutorial tests passed successfully!")
+}
