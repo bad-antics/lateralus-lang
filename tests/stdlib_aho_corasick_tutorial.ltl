@@ -1,0 +1,175 @@
+---
+title: "Tutorial: High-Performance Multi-Pattern Matching with stdlib.aho_corasick"
+date: 2026-04-12
+author: "Lateralus Language Team"
+---
+
+# Tutorial: High-Performance Multi-Pattern Matching with `stdlib.aho_corasick`
+
+The Aho-Corasick algorithm is a string searching algorithm that locates elements of a finite set of strings (the "dictionary") within an input text. It matches all strings simultaneously, running in time proportional to the length of the text plus the length of the queries plus the number of matched entries.
+
+In Lateralus, `stdlib.aho_corasick` provides an idiomatically integrated, high-performance implementation designed for log analysis, intrusion detection, packet inspection, and general-purpose pattern extraction.
+
+---
+
+## 1. Core Concepts & The Classic Case
+
+To understand how Aho-Corasick works under the hood in Lateralus, let's examine the classic multi-pattern set:
+- Dictionary: `["he", "she", "his", "hers"]`
+- Text: `"ushers"`
+
+When searching `"ushers"`, multiple patterns overlap. For instance, `"she"` starts at index 1 and ends at 4, while `"he"` starts at index 2 and ends at 4. Furthermore, `"hers"` ends at index 5.
+
+### Building the Automaton
+
+```lateralus
+use stdlib.aho_corasick::{Automaton, Match};
+
+fn main() -> Void {
+    let patterns = ["he", "she", "his", "hers"];
+    let ac = Automaton::build(patterns);
+    
+    // Inspect automaton representation
+    println("Automaton dict repr: {ac.repr()}");
+}
+```
+
+---
+
+## 2. Finding All Matches (`find_all` & `find_all_starts`)
+
+The primary APIs for extracting occurrences are `find_all` and `find_all_starts`. 
+
+- **`find_all`**: Returns an array of `Match` objects containing end-exclusive positions (`start`, `end`, and `pattern`).
+- **`find_all_starts`**: Provides adjusted start-inclusive offsets and start conversion pipelines.
+
+```lateralus
+use stdlib.aho_corasick::{Automaton, Match};
+
+fn run_tutorial() -> Void {
+    let patterns = ["he", "she", "his", "hers"];
+    let ac = Automaton::build(patterns);
+    let text = "ushers";
+
+    let matches = ac.find_all(text);
+    for m in matches {
+        println("Match pattern '{m.pattern}' found from {m.start} (inclusive) to {m.end} (exclusive)");
+    }
+
+    let starts = ac.find_all_starts(text);
+    println("Start positions: {starts}");
+}
+```
+
+---
+
+## 3. Containment Checks (`contains_any`)
+
+When you only need a boolean determination of whether *any* pattern exists in the input stream (such as in fast filtering layers or security firewalls), use `contains_any`. This short-circuits upon encountering the first valid state transition leading to an accept state.
+
+```lateralus
+use stdlib.aho_corasick::Automaton;
+
+fn check_security_rules(log_line: String) -> Bool {
+    let bad_words = ["exploit", "payload", "root", "bypass"];
+    let ac = Automaton::build(bad_words);
+    
+    ac.contains_any(log_line)
+}
+```
+
+---
+
+## 4. Edge Cases: Empty Inputs & Fail-Merged Outputs
+
+Lateralus's Aho-Corasick engine robustly manages edge cases:
+1. **Empty Input Text (`""`)**: Returns an empty match collection without state machine errors.
+2. **Empty Pattern List (`[]`)**: Initializes a fallback root-only automaton that safely yields no matches.
+3. **Fail-Merged Outputs**: Suffix links and failure functions are compressed during the compilation phase, ensuring $O(N)$ traversal even under heavy ambiguity.
+
+---
+
+use stdlib.aho_corasick::{Automaton, Match};
+
+fn main() -> Void {
+    println("=== Lateralus Aho-Corasick Tutorial Example ===");
+
+    let patterns = ["he", "she", "his", "hers"];
+    let text = "ushers";
+
+    println("Building automaton with patterns: {patterns}");
+    let ac = Automaton::build(patterns);
+
+    let repr_str = ac.repr();
+    println("Automaton representation: {repr_str}");
+
+    let any_match = ac.contains_any(text);
+    println("Text '{text}' contains any pattern? {any_match}");
+
+    let matches = ac.find_all(text);
+    println("Found {matches.length()} matches (end-exclusive):");
+    for m in matches {
+        println("  - Pattern: '{m.pattern}', Start: {m.start}, End: {m.end}");
+    }
+
+    let starts = ac.find_all_starts(text);
+    println("Start-converted match positions: {starts}");
+
+    // Test empty input edge case
+    let empty_matches = ac.find_all("");
+    println("Empty input match count: {empty_matches.length()}");
+
+    println("=== Example Complete ===");
+}
+use stdlib.aho_corasick::{Automaton, Match};
+
+test "aho_corasick classic ushers case" {
+    let patterns = ["he", "she", "his", "hers"];
+    let ac = Automaton::build(patterns);
+    let text = "ushers";
+
+    assert_eq(ac.contains_any(text), true);
+
+    let matches = ac.find_all(text);
+    // Expected patterns in "ushers":
+    // 1. "she" -> start 1, end 4
+    // 2. "he"  -> start 2, end 4
+    // 3. "hers"-> start 2, end 5
+    assert_eq(matches.length(), 3);
+    assert_eq(matches[0].pattern, "she");
+    assert_eq(matches[0].start, 1);
+    assert_eq(matches[0].end, 4);
+
+    assert_eq(matches[1].pattern, "he");
+    assert_eq(matches[1].start, 2);
+    assert_eq(matches[1].end, 4);
+
+    assert_eq(matches[2].pattern, "hers");
+    assert_eq(matches[2].start, 2);
+    assert_eq(matches[2].end, 5);
+}
+
+test "aho_corasick find_all_starts and start conversion" {
+    let patterns = ["he", "she", "his", "hers"];
+    let ac = Automaton::build(patterns);
+    let text = "ushers";
+
+    let starts = ac.find_all_starts(text);
+    assert_eq(starts, [1, 2, 2]);
+}
+
+test "aho_corasick empty input and empty patterns" {
+    let ac_empty = Automaton::build([]);
+    assert_eq(ac_empty.contains_any("hello"), false);
+    assert_eq(ac_empty.find_all("hello").length(), 0);
+
+    let ac_normal = Automaton::build(["test"]);
+    assert_eq(ac_normal.contains_any(""), false);
+    assert_eq(ac_normal.find_all("").length(), 0);
+}
+
+test "aho_corasick repr inspection" {
+    let ac = Automaton::build(["a", "b"]);
+    let r = ac.repr();
+    assert_eq(r.contains("Automaton"), true);
+}
