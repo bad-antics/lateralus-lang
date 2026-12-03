@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weighted Action Selection with stdlib.grugbot.core</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Weighted Action Selection with stdlib.grugbot.core"
+author: Zwk-tech
+date: 2026-12-03
+abstract: Use stdlib.grugbot.core weighted_select to draw actions in proportion to their weights — pin a seeded sequence for unequal weights, and read the documented fallbacks for all-zero weights and an empty list.
+---
+
+# Weighted Action Selection with `stdlib.grugbot.core`
+
+An agent that picks uniformly at random treats every option as equally likely.
+Real policies rarely do: some actions should fire three times as often as
+others, and a disabled option should never fire at all.
+
+`weighted_select` in `stdlib/grugbot/core.ltl` turns a list of
+`[action, weight]` pairs into a single draw, proportional to each weight.
+
+## The API
+
+```ltl
+weighted_select(options: list) -> str
+```
+
+Each element of `options` is a two-item list: `[label, weight]`, where `label`
+is a string and `weight` is a number. The function returns the label of the
+selected option.
+
+## How the draw works
+
+```ltl
+let options = [["rare", 1.0], ["common", 3.0]]
+```
+
+- Sum all weights: `total = 1.0 + 3.0 = 4.0`.
+- Draw `r = random() * total`, a value in `[0, 4)`.
+- Walk the options, subtracting each weight from `r`; return the first option
+  whose subtraction takes `r` to zero or below.
+
+With weights `1` and `3`, the first option owns the interval `[0, 1)` and the
+second owns `[1, 4)` — so `"common"` is drawn about three times in four. The
+intervals are proportional to the weights; that is the whole idea.
+
+## The two fallbacks
+
+Two cases do not involve a random draw, and both are pinned by tests:
+
+- **All weights zero** (`total <= 0`): return the *first* option's label. This
+  avoids a divide-by-zero and gives a deterministic, documented behavior.
+- **Empty list**: return the empty string `""`. There is no action to pick.
+
+```ltl
+weighted_select([["first", 0.0], ["second", 0.0]])  // "first"
+weighted_select([])                                  // ""
+```
+
+A single option is always selected, regardless of its weight (as long as it is
+positive).
+
+## Reproducible draws
+
+Because the function uses the module RNG, seeding it makes a draw sequence
+reproducible — useful for tests and deterministic demos:
+
+```ltl
+random.seed(7)
+// five successive draws with weights 1:3 give:
+// common, rare, common, rare, common
+```
+
+## Runnable example
+
+A complete, self-contained example lives in
+`examples/grugbot_weighted_select.ltl`. It inlines `weighted_select` from
+`stdlib/grugbot/core.ltl` so it runs on the Python backend without stdlib
+import inlining, and pins five output vectors:
+
+```bash
+./bin/ltlc run examples/grugbot_weighted_select.ltl
+```
+
+Expected output:
+
+```
+seeded draws: common rare common rare common
+all-zero fallback: first
+empty:
+```
+
+The five `@test` vectors assert the seeded sequence, the approximate
+proportional bias over 400 draws, the all-zero fallback, the empty-list result,
+and the single-option case. All five pass on the current `main`.
+
+## When to reach for `weighted_select`
+
+- You are choosing an agent action and want frequency to track importance.
+- You need deterministic fallbacks for disabled or missing options.
+- You want a seeded, testable draw rather than an ad-hoc random pick.
+
+The same module also provides `coinflip(p)`, `strength_biased_coinflip`, and
+`slight_jitter` for other stochastic decisions.
+
+  </script>
+</body>
+</html>
