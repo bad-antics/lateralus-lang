@@ -1,0 +1,49 @@
+// tests/stdlib_lz4_tutorial.ltl
+// Pinned vectors for stdlib/lz4.ltl (LZ4 block format).
+// Inputs < 17 bytes (LZ4_MF_LIMIT 12 + LZ4_LAST_LITS 5) take the
+// all-literal fast path: token = lit_len<<4 (+varint when lit_len>=15),
+// then raw literals, NO match data.
+
+import lz4
+
+fn _b(s: str) -> list { return bytes_of(s) }
+
+// -- literal fast path --------------------------------------------------------------
+
+pub fn test_small_input_literal_token() -> bool {
+    // 10 bytes -> token 0xA0 then literals
+    let src = _b("0123456789")
+    let c = lz4_compress(src)
+    return len(c) == 11 && c[0] == 160 &&
+           slice(c, 1, 11) == src
+}
+
+pub fn test_15_byte_extended_length() -> bool {
+    // 15 bytes: lit_len==15 -> token 0xF0 + varint(0) + literals
+    let src = _b("0123456789abcde")
+    let c = lz4_compress(src)
+    return len(c) == 17 && c[0] == 240 && c[1] == 0 &&
+           slice(c, 2, 17) == src
+}
+
+// -- roundtrips ------------------------------------------------------------------------
+
+pub fn test_roundtrip_small() -> bool {
+    let src = _b("hello world")
+    return lz4_decompress(lz4_compress(src)) == src
+}
+
+pub fn test_roundtrip_repetitive() -> bool {
+    // >17 bytes with repeats -> exercises match path
+    let src = _b("abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc")
+    return lz4_decompress(lz4_compress(src)) == src
+}
+
+pub fn test_roundtrip_empty() -> bool {
+    return lz4_decompress(lz4_compress([])) == []
+}
+
+pub fn test_decompress_literal_only() -> bool {
+    // hand-built literal block: token lit_len=3 -> 0x30 + "abc"
+    return lz4_decompress([0x30, 97, 98, 99]) == [97, 98, 99]
+}
