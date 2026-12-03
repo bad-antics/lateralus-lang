@@ -1,0 +1,111 @@
+--- module stdlib.hkdf
+--- HMAC-based Extract-and-Expand Key Derivation Function (HKDF) implementation (RFC 5869).
+---
+--- Provides a secure, pipeline-native cryptographic primitive for key derivation
+--- using hash functions such as SHA-256 or SHA-512.
+
+module stdlib.hkdf
+
+use stdlib.hmac
+use stdlib.bytes
+
+--- Result type for cryptographic operations
+enum HkdfError
+    InvalidKeyLength
+    InvalidOutputLength
+    HmacFailure(String)
+
+--- HKDF Extract phase (RFC 5869 Section 2.2)
+---
+--- Takes a salt and input keying material (IKM) and extracts a pseudorandom key (PRK)
+--- of fixed length (hash length, e.g., 32 bytes for SHA-256).
+---
+--- Example:
+--- ```lateralus
+--- let salt = bytes::from_hex("000102030405060708090a0b0c")
+--- let ikm = bytes::from_hex("0b0b0b0b0b0b0b0b0b0b0b")
+--- let prk = stdlib.hkdf::extract(salt, ikm, sha256_hash)
+--- ```
+fn extract(salt: Bytes, ikm: Bytes, hash_fn: Fn(Bytes, Bytes) -> Bytes) -> Result<Bytes, HkdfError>
+    let effective_salt = if salt |> bytes::len() == 0 {
+        bytes::zeros(hash_fn |> get_output_len())
+    } else {
+        salt
+    }
+    
+    match hmac::compute(effective_salt, ikm, hash_fn) {
+        Ok(prk) => Result::Ok(prk),
+        Err(e) => Result::Err(HkdfError::HmacFailure("Extract HMAC failed"))
+    }
+
+--- HKDF Expand phase (RFC 5869 Section 2.3)
+---
+--- Takes a pseudorandom key (PRK), info string, and desired output length L,
+--- and expands it into L bytes of cryptographically strong keying material.
+---
+--- Example:
+--- ```lateralus
+--- let okm = prk |> stdlib.hkdf::expand(bytes::from_utf8("foobar"), 42, sha256_hash)
+--- ```
+fn expand(prk: Bytes, info: Bytes, length: Int, hash_fn: Fn(Bytes, Bytes) -> Bytes) -> Result<Bytes, HkdfError>
+    let hash_len = hash_fn |> get_output_len()
+    let max_len = 255 * hash_len
+    
+    if length <= 0 or length > max_len {
+        return Result::Err(HkdfError::InvalidOutputLength)
+    }
+
+    let n = (length + hash_len - 1) / hash_len
+    let mut okm = bytes::new()
+    let mut t = bytes::new()
+    
+    let mut i = 1
+    while i <= n {
+        let mut msg = bytes::concat([t, info, bytes::from_byte(i as Byte)])
+        match hmac::compute(prk, msg, hash_fn) {
+            Ok(digest) => {
+                t = digest
+                okm = bytes::concat([okm, t])
+            }
+            Err(_) => {
+                return Result::Err(HkdfError::HmacFailure("Expand HMAC failed"))
+            }
+        }
+        i = i + 1
+    }
+
+    Result::Ok(okm |> bytes::slice(0, length))
+}
+
+--- Complete HKDF operation (Extract-and-Expand combined)
+fn derive(salt: Bytes, ikm: Bytes, info: Bytes, length: Int, hash_fn: Fn(Bytes, Bytes) -> Bytes) -> Result<Bytes, HkdfError>
+    extract(salt, ikm, hash_fn)
+        |?> fn(prk) -> expand(prk, info, length, hash_fn)
+}
+
+--- TUTORIAL: Secure Key Derivation with HKDF in Lateralus
+---
+--- HKDF follows the "extract-and-expand" paradigm, where the input keying material
+--- is first extracted into a fixed-length pseudorandom key (PRK), and then expanded
+--- into any desired number of cryptographically strong output keys (OKM).
+---
+--- ### Step 1: Importing the Modules
+--- ```lateralus
+--- use stdlib.hkdf
+--- use stdlib.bytes
+--- use stdlib.crypto.sha256
+--- ```
+---
+--- ### Step 2: Deriving Application Secrets
+--- ```lateralus
+--- fn main() {
+---     let master_secret = bytes::from_hex("000102030405060708090a0b0c0d0e0f")
+---     let salt = bytes::from_hex("1020304050607080")
+---     let context_info = bytes::from_utf8("lateralus-session-encryption")
+---
+---     // Derive 32 bytes for AES-256 encryption key using pipeline operator
+---     let encryption_key = hkdf::derive(salt, master_secret, context_info, 32, sha256::hmac)
+---         |?> fn(key) { log("Key derived successfully!"); key }
+---         |?  fn(err) { panic("Key derivation failed: {err}") }
+--- }
+--- ```
