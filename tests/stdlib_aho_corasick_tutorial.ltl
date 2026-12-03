@@ -1,0 +1,97 @@
+// tests/stdlib_aho_corasick_tutorial.ltl
+// Pinned vectors for stdlib/aho_corasick.ltl.
+// find_all emits [pattern_id, end_position_EXCLUSIVE] in scan order;
+// outputs at a node list the node's own patterns BEFORE fail-merged
+// suffix patterns. find_all_starts converts to [pid, start].
+
+import aho_corasick
+
+fn _eq_list(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn _pair_eq(a: list, b: list) -> bool {
+    return _eq_list(a, b)
+}
+
+// -- the classic CLRS example ------------------------------------------------
+
+pub fn test_ushers_find_all() -> bool {
+    // patterns ["he","she","his","hers"], text "ushers"
+    // i=3 'e': node "she" outputs own pid1 then fail-merged pid0 ("he")
+    // i=5 's': node "hers" outputs pid3
+    let auto = aho_corasick_build(["he", "she", "his", "hers"])
+    return _eq_list(aho_corasick_find_all(auto, "ushers"),
+                    [[1, 4], [0, 4], [3, 6]])
+}
+
+pub fn test_ushers_find_all_starts() -> bool {
+    let auto = aho_corasick_build(["he", "she", "his", "hers"])
+    // "she"@1, "he"@2, "hers"@2
+    return _eq_list(aho_corasick_find_all_starts(auto, "ushers"),
+                    [[1, 1], [0, 2], [3, 2]])
+}
+
+pub fn test_ushers_contains_any() -> bool {
+    let auto = aho_corasick_build(["he", "she", "his", "hers"])
+    return aho_corasick_contains_any(auto, "ushers") == true &&
+           aho_corasick_contains_any(auto, "his") == true &&
+           aho_corasick_contains_any(auto, "xyz") == false
+}
+
+// -- overlapping / nested patterns ------------------------------------------------
+
+pub fn test_nested_patterns_both_report() -> bool {
+    // "a" is a suffix of "aa" -> fail merge reports both at end pos 2
+    let auto = aho_corasick_build(["a", "aa"])
+    return _eq_list(aho_corasick_find_all(auto, "aa"),
+                    [[0, 1], [1, 2], [0, 2]])
+}
+
+pub fn test_overlapping_repeats() -> bool {
+    // "ana" in "banana" (b-a-n-a-n-a): occurrences end at idx 3 and 5
+    // -> end-exclusive positions 4 and 6
+    let auto = aho_corasick_build(["ana"])
+    return _eq_list(aho_corasick_find_all(auto, "banana"),
+                    [[0, 4], [0, 6]])
+}
+
+pub fn test_multiple_patterns_same_text() -> bool {
+    let auto = aho_corasick_build(["he", "she"])
+    return _eq_list(aho_corasick_find_all_starts(auto, "she"),
+                    [[1, 0], [0, 1]])
+}
+
+// -- edges -------------------------------------------------------------------------
+
+pub fn test_empty_text() -> bool {
+    let auto = aho_corasick_build(["a"])
+    return _eq_list(aho_corasick_find_all(auto, ""), []) &&
+           aho_corasick_contains_any(auto, "") == false
+}
+
+pub fn test_no_match() -> bool {
+    let auto = aho_corasick_build(["xyz"])
+    return _eq_list(aho_corasick_find_all(auto, "abcdef"), []) &&
+           aho_corasick_contains_any(auto, "abcdef") == false
+}
+
+pub fn test_single_char_pattern() -> bool {
+    let auto = aho_corasick_build(["x"])
+    return _eq_list(aho_corasick_find_all(auto, "axbxc"),
+                    [[0, 2], [0, 4], [0, 6]])
+}
+
+pub fn test_automaton_repr() -> bool {
+    let auto = aho_corasick_build(["ab"])
+    // dict carries goto/fail/output lists + patterns
+    return len(auto["goto"]) >= 1 && len(auto["fail"]) >= 1 &&
+           len(auto["output"]) >= 1 &&
+           _eq_list(auto["patterns"], ["ab"])
+}
