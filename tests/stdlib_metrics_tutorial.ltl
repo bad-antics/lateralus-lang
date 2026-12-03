@@ -1,0 +1,211 @@
+# Building Observable Systems with `stdlib.metrics`
+
+Lateralus provides a robust, Prometheus-compatible metrics standard library (`stdlib.metrics`) designed for high-performance instrumentation without lock contention or allocation overhead in hot paths.
+
+In this tutorial, we will build a fully instrumented web service handler pipeline that tracks request counts, concurrent connection gauges, and request latency histograms using `stdlib.metrics`.
+
+---
+
+## 1. Core Concepts
+
+The `stdlib.metrics` package centers around a `Registry` which manages metric families (`Counter`, `Gauge`, and `Histogram`). Each family maintains time-series data distinguished by label sets.
+
+- **Registry (`new_registry`)**: The central store for scraping and exposition.
+- **Counter (`register_counter`)**: A cumulative metric that only goes up (except upon restart/reset).
+- **Gauge (`gauge`)**: A metric that can arbitrarily increment and decrement.
+- **Histogram (`histogram`)**: Samples observations (usually things like request durations or response sizes) and counts them in configurable buckets. It includes a first-fitting bucket placement algorithm with an automatic `+Inf` overflow slot.
+- **Fingerprinting**: Label sets are normalized, sorted, and deterministically hashed to create unique time-series fingerprints.
+
+---
+
+## 2. Step-by-Step Implementation
+
+Let's look at `examples/metrics_tutorial.ltl` to see how to initialize a registry, declare metrics, and record values:
+
+```lateralus
+-- examples/metrics_tutorial.ltl
+use stdlib.metrics
+
+fn main() {
+    let reg = metrics.new_registry()
+
+    -- 1. Register a counter with labels
+    let req_counter = metrics.register_counter(
+        reg,
+        "http_requests_total",
+        "Total HTTP requests processed",
+        ["method", "path"]
+    )
+
+    -- 2. Register a gauge for active connections
+    let active_gauge = metrics.gauge(
+        reg,
+        "http_active_connections",
+        "Number of active HTTP connections",
+        ["service"]
+    )
+
+    -- 3. Register a latency histogram with custom buckets (in milliseconds)
+    let latency_hist = metrics.histogram(
+        reg,
+        "http_request_duration_ms",
+        "HTTP request latency distribution",
+        ["method"],
+        [10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0]
+    )
+
+    -- Ensure family idempotence
+    metrics.ensure_family(reg, "http_requests_total", "counter")
+
+    -- Simulate traffic
+    metrics.inc(req_counter, {"method": "GET", "path": "/api/v1/status"})
+    metrics.set_value(active_gauge, {"service": "api"}, 42.0)
+    
+    metrics.touch(req_counter, {"method": "POST", "path": "/api/v1/submit"})
+    metrics.observe(latency_hist, {"method": "GET"}, 45.5)
+    metrics.observe(latency_hist, {"method": "GET"}, 120.0)
+
+    -- Render Prometheus exposition format
+    let output = metrics.render_prometheus(reg)
+    print(output)
+}
+```
+
+---
+
+## 3. Advanced Features & Exposition
+
+When rendered via `metrics.render_prometheus(reg)`, the metrics conform strictly to the Prometheus exposition format, including:
+- `# HELP` and `# TYPE` metadata descriptors.
+- Deterministic sorted label rendering (`labels_fmt`).
+- Cumulative `le="..."` bucket formatting for histograms, including the `+Inf` overflow slot.
+
+### Example Rendered Output:
+
+```prometheus
+# HELP http_requests_total Total HTTP requests processed
+# TYPE http_requests_total counter
+http_requests_total{method="GET",path="/api/v1/status"} 1
+http_requests_total{method="POST",path="/api/v1/submit"} 0
+
+# HELP http_active_connections Number of active HTTP connections
+# TYPE http_active_connections gauge
+http_active_connections{service="api"} 42
+
+# HELP http_request_duration_ms HTTP request latency distribution
+# TYPE http_request_duration_ms histogram
+http_request_duration_ms_bucket{method="GET",le="10.0"} 0
+http_request_duration_ms_bucket{method="GET",le="25.0"} 0
+http_request_duration_ms_bucket{method="GET",le="50.0"} 1
+http_request_duration_ms_bucket{method="GET",le="100.0"} 1
+http_request_duration_ms_bucket{method="GET",le="250.0"} 2
+http_request_duration_ms_bucket{method="GET",le="500.0"} 2
+http_request_duration_ms_bucket{method="GET",le="1000.0"} 2
+http_request_duration_ms_bucket{method="GET",le="+Inf"} 2
+http_request_duration_ms_count{method="GET"} 2
+http_request_duration_ms_sum{method="GET"} 165.5
+```
+use stdlib.metrics
+
+fn main() {
+    let reg = metrics.new_registry()
+
+    let req_counter = metrics.register_counter(
+        reg,
+        "http_requests_total",
+        "Total HTTP requests processed",
+        ["method", "path"]
+    )
+
+    let active_gauge = metrics.gauge(
+        reg,
+        "http_active_connections",
+        "Number of active HTTP connections",
+        ["service"]
+    )
+
+    let latency_hist = metrics.histogram(
+        reg,
+        "http_request_duration_ms",
+        "HTTP request latency distribution",
+        ["method"],
+        [10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0]
+    )
+
+    metrics.ensure_family(reg, "http_requests_total", "counter")
+
+    metrics.inc(req_counter, {"method": "GET", "path": "/api/v1/status"})
+    metrics.set_value(active_gauge, {"service": "api"}, 42.0)
+    
+    metrics.touch(req_counter, {"method": "POST", "path": "/api/v1/submit"})
+    metrics.observe(latency_hist, {"method": "GET"}, 45.5)
+    metrics.observe(latency_hist, {"method": "GET"}, 120.0)
+
+    let output = metrics.render_prometheus(reg)
+    print(output)
+}
+use stdlib.metrics
+use stdlib.assert
+
+fn test_registry_and_counter() {
+    let reg = metrics.new_registry()
+    let counter = metrics.register_counter(reg, "test_counter", "A test counter", ["env", "service"])
+    
+    metrics.inc(counter, {"env": "prod", "service": "auth"})
+    metrics.inc(counter, {"env": "prod", "service": "auth"})
+    
+    metrics.touch(counter, {"env": "staging", "service": "auth"})
+    
+    let rendered = metrics.render_prometheus(reg)
+    assert.contains(rendered, "test_counter{env=\"prod\",service=\"auth\"} 2")
+    assert.contains(rendered, "test_counter{env=\"staging\",service=\"auth\"} 0")
+}
+
+fn test_gauge_and_idempotence() {
+    let reg = metrics.new_registry()
+    let g = metrics.gauge(reg, "test_gauge", "A test gauge", ["status"])
+    
+    metrics.set_value(g, {"status": "ok"}, 100.5)
+    
+    -- Test ensure_family idempotence
+    metrics.ensure_family(reg, "test_gauge", "gauge")
+    metrics.ensure_family(reg, "test_gauge", "gauge") -- should not duplicate or error
+
+    let rendered = metrics.render_prometheus(reg)
+    assert.contains(rendered, "test_gauge{status=\"ok\"} 100.5")
+}
+
+fn test_histogram_buckets_and_overflow() {
+    let reg = metrics.new_registry()
+    let h = metrics.histogram(reg, "test_latency", "Latency histogram", ["handler"], [10.0, 50.0, 100.0])
+    
+    metrics.observe(h, {"handler": "search"}, 5.0)   -- Fits in le="10.0"
+    metrics.observe(h, {"handler": "search"}, 75.0)  -- Fits in le="100.0"
+    metrics.observe(h, {"handler": "search"}, 500.0) -- Overflow (+Inf)
+    
+    let rendered = metrics.render_prometheus(reg)
+    assert.contains(rendered, "test_latency_bucket{handler=\"search\",le=\"10.0\"} 1")
+    assert.contains(rendered, "test_latency_bucket{handler=\"search\",le=\"50.0\"} 1")
+    assert.contains(rendered, "test_latency_bucket{handler=\"search\",le=\"100.0\"} 2")
+    assert.contains(rendered, "test_latency_bucket{handler=\"search\",le=\"+Inf\"} 3")
+    assert.contains(rendered, "test_latency_count{handler=\"search\"} 3")
+    assert.contains(rendered, "test_latency_sum{handler=\"search\"} 580.0")
+}
+
+fn test_fingerprint_and_empty_labels() {
+    let reg = metrics.new_registry()
+    let c = metrics.register_counter(reg, "empty_label_counter", "Counter with empty labels", [])
+    
+    metrics.inc(c, {})
+    
+    let rendered = metrics.render_prometheus(reg)
+    assert.contains(rendered, "empty_label_counter 1")
+}
+
+fn main() {
+    test_registry_and_counter()
+    test_gauge_and_idempotence()
+    test_histogram_buckets_and_overflow()
+    test_fingerprint_and_empty_labels()
+    print("All stdlib.metrics tutorial tests passed successfully!")
+}
