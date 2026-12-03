@@ -51,11 +51,17 @@ def merge_sort(arr: list) -> list:
 def quick_sort(arr: list) -> list:
     if len(arr) <= 1:
         return arr
-    pivot = arr[len(arr) // 2]
-    left  = [x for x in arr if x < pivot]
-    mid   = [x for x in arr if x == pivot]
-    right = [x for x in arr if x > pivot]
-    return quick_sort(left) + mid + quick_sort(right)
+    nans = [x for x in arr if x != x]
+    vals = [x for x in arr if x == x]
+    if not vals:
+        return nans
+    if len(vals) <= 1:
+        return vals + nans
+    pivot = vals[len(vals) // 2]
+    left  = [x for x in vals if x < pivot]
+    mid   = [x for x in vals if x == pivot]
+    right = [x for x in vals if x > pivot]
+    return quick_sort(left) + mid + quick_sort(right) + nans
 
 
 # --- Searching --------------------------------------------------------
