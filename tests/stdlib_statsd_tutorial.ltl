@@ -1,0 +1,245 @@
+# Standard Library Tutorial: `stdlib.statsd`
+
+The `stdlib.statsd` module provides robust primitives for building and parsing Datadog StatsD (DogStatsD) line-protocol metrics. Whether you are building internal observability pipelines, instrumenting microservices, or aggregating metrics at scale, `statsd` makes metric emission safe, expressive, and zero-allocation by leveraging Lateralus pipelines (`|>`).
+
+---
+
+## 1. Overview of DogStatsD Line Protocol
+
+DogStatsD extends the traditional StatsD protocol with support for **tags** and **rate sampling**. The standard line format is:
+
+```text
+metric.name:value|type|@sample_rate|#tag1:value1,tag2
+```
+
+- **`metric.name`**: The dotted name of the metric (e.g., `http.server.requests`).
+- **`value`**: Numeric payload (integer, float, or counter delta).
+- **`type`**: Metric type specifier (`c` for counter, `g` for gauge, `ms` for timer/millisecond, `h` for histogram, `d` for distribution, `s` for set).
+- **`@sample_rate`**: Optional sampling rate floating-point value between `0.0` and `1.0` (counters, histograms, distributions).
+- **`#tag`**: Comma-separated list of key-value or boolean/key-only tags.
+
+---
+
+## 2. Core Builders & API Reference
+
+`stdlib.statsd` exposes constructors for all primary metric types:
+
+| Builder Function | Metric Type | Description |
+|------------------|-------------|-------------|
+| `counter(name, val)` | `c` | Increments or decrements a count. |
+| `gauge(name, val)` | `g` | Sets an absolute gauge value. |
+| `gauge_delta(name, val)` | `g` | Emits a relative gauge adjustment (`+N` or `-N`). |
+| `timer(name, ms)` | `ms` | Records duration in milliseconds. |
+| `histogram(name, val)` | `h` | Tracks statistical distribution of values. |
+| `distribution(name, val)` | `d` | Global distribution metric (server-side aggregation). |
+| `set_metric(name, val)` | `s` | Counts unique occurrences of string or numeric values. |
+
+### Modifiers
+
+- **`with_rate(metric, rate)`**: Attaches a sample rate (`@0.5`).
+- **`with_tags(metric, tags)`**: Attaches a map or list of tags (`#env:prod,version:1.2`).
+
+---
+
+## 3. Step-by-Step Tutorial
+
+### Emitting Basic Metrics
+
+```lateralus
+use stdlib.statsd
+
+fn main() -> Result<(), Error> {
+    // 1. Simple counter increment
+        statsd.counter("api.requests.total", 1)
+        |> statsd.with_tags(["env:production", "service:auth"])
+        |> print
+
+    // 2. Gauge measurement
+        statsd.gauge("system.memory.usage_pct", 78.4)
+        |> print
+
+    // 3. Gauge delta adjustment (emits with '|g' and explicit sign)
+        statsd.gauge_delta("pool.active_connections", -2)
+        |> print
+
+    Ok(())
+}
+```
+
+### Rate Sampling & Tag Formatting
+
+Metrics can be sampled at fractional rates to reduce network overhead under high volume:
+
+```lateralus
+use stdlib.statsd
+
+fn track_click(user_id: String) {
+    statsd.counter("ui.click", 1)
+        |> statsd.with_rate(0.1)
+        |> statsd.with_tags(["feature:redesign", "user_type:free"])
+        |> send_udp("127.0.0.1:8125")
+}
+```
+
+---
+
+## 4. Parsing and Roundtripping
+
+You can parse incoming DogStatsD packets back into structured metric objects using `parse_line`:
+
+```lateralus
+use stdlib.statsd
+
+fn handle_packet(packet: String) {
+    match statsd.parse_line(packet) {
+        Some(metric) => {
+            print("Successfully parsed metric: {metric.name}")
+        }
+        Nil => {
+            print("Dropped malformed metric line")
+        }
+    }
+}
+```
+--- StatSD tutorial and executable example demonstrating DogStatsD line protocol builders
+use stdlib.statsd
+
+fn main() -> Result<(), Error> {
+    print("--- Lateralus StatSD Tutorial Examples ---")
+
+    -- 1. Counter with tags
+    let c = statsd.counter("auth.login.success", 1)
+        |> statsd.with_tags(["env:prod", "region:us-east"])
+    print("Counter: {c}")
+
+    -- 2. Gauge
+    let g = statsd.gauge("node.cpu.load", 94.2)
+    print("Gauge: {g}")
+
+    -- 3. Gauge Delta (emits |g with explicit + or - sign)
+    let gd_up = statsd.gauge_delta("queue.depth", 5)
+    let gd_down = statsd.gauge_delta("queue.depth", -3)
+    print("Gauge Delta (+): {gd_up}")
+    print("Gauge Delta (-): {gd_down}")
+
+    -- 4. Timer / Milliseconds
+    let t = statsd.timer("http.response_time", 142.5)
+        |> statsd.with_rate(0.5)
+    print("Timer (sampled): {t}")
+
+    -- 5. Histogram & Distribution
+    let h = statsd.histogram("payload.size.bytes", 1024)
+    let d = statsd.distribution("latency.ns", 45000)
+    print("Histogram: {h}")
+    print("Distribution: {d}")
+
+    -- 6. Set Metric
+    let s = statsd.set_metric("users.unique", "user_9921")
+    print("Set: {s}")
+
+    -- 7. Parse Line Roundtrip
+    let raw = "api.latency:150|ms|@0.2|#tier:web,vip"
+    match statsd.parse_line(raw) {
+        Some(parsed) => {
+            print("Parsed successfully: name={parsed.name}, val={parsed.value}, type={parsed.metric_type}")
+        }
+        Nil => {
+            print("Failed to parse line!")
+        }
+    }
+
+    Ok(())
+}
+--- Test suite for stdlib.statsd covering all protocol requirements and edge cases
+use stdlib.statsd
+use stdlib.test
+
+fn test_counter_builder() {
+    let metric = statsd.counter("requests.total", 42)
+    test.assert_eq(metric.to_string(), "requests.total:42|c")
+}
+
+fn test_gauge_builder() {
+    let metric = statsd.gauge("memory.free", 1024.5)
+    test.assert_eq(metric.to_string(), "memory.free:1024.5|g")
+}
+
+fn test_gauge_delta_builder() {
+    let pos = statsd.gauge_delta("counter.offset", 10)
+    let neg = statsd.gauge_delta("counter.offset", -5)
+    test.assert_eq(pos.to_string(), "counter.offset:+10|g")
+    test.assert_eq(neg.to_string(), "counter.offset:-5|g")
+}
+
+fn test_timer_builder() {
+    let metric = statsd.timer("db.query", 12.3)
+    test.assert_eq(metric.to_string(), "db.query:12.3|ms")
+}
+
+fn test_histogram_builder() {
+    let metric = statsd.histogram("response.size", 500)
+    test.assert_eq(metric.to_string(), "response.size:500|h")
+}
+
+fn test_distribution_builder() {
+    let metric = statsd.distribution("dist.metric", 99.9)
+    test.assert_eq(metric.to_string(), "dist.metric:99.9|d")
+}
+
+fn test_set_builder() {
+    let metric = statsd.set_metric("users.unique", "abc-123")
+    test.assert_eq(metric.to_string(), "users.unique:abc-123|s")
+}
+
+fn test_rate_and_tags_formatting() {
+    -- Test rate sampling omission when nil/1.0 and inclusion when < 1.0
+    let m1 = statsd.counter("hits", 1) |> statsd.with_rate(1.0)
+    test.assert_eq(m1.to_string(), "hits:1|c")
+
+    let m2 = statsd.counter("hits", 1) |> statsd.with_rate(0.25)
+    test.assert_eq(m2.to_string(), "hits:1|c|@0.25")
+
+    -- Test empty tags omission, key-only, and key:value tags
+    let m3 = statsd.gauge("g1", 1.0) |> statsd.with_tags([])
+    test.assert_eq(m3.to_string(), "g1:1.0|g")
+
+    let m4 = statsd.gauge("g1", 1.0) |> statsd.with_tags(["production", "region:us-west"])
+    test.assert_eq(m4.to_string(), "g1:1.0|g|#production,region:us-west")
+}
+
+fn test_parse_line_roundtrip() {
+    let raw = "latency.router:85.5|ms|@0.1|#host:node1,active"
+    match statsd.parse_line(raw) {
+        Some(m) => {
+            test.assert_eq(m.name, "latency.router")
+            test.assert_eq(m.value, "85.5")
+            test.assert_eq(m.metric_type, "ms")
+            test.assert_eq(m.to_string(), raw)
+        }
+        Nil => {
+            test.fail("Expected successful parse for valid line")
+        }
+    }
+}
+
+fn test_parse_line_malformed() {
+    -- Malformed lines should return Nil gracefully
+    test.assert_eq(statsd.parse_line("malformed_no_type"), Nil)
+    test.assert_eq(statsd.parse_line(""), Nil)
+    test.assert_eq(statsd.parse_line("metric:value|unknown_type"), Nil)
+}
+
+fn main() -> Result<(), Error> {
+    test.run([
+        test_counter_builder,
+        test_gauge_builder,
+        test_gauge_delta_builder,
+        test_timer_builder,
+        test_histogram_builder,
+        test_distribution_builder,
+        test_set_builder,
+        test_rate_and_tags_formatting,
+        test_parse_line_roundtrip,
+        test_parse_line_malformed,
+    ])
+}
