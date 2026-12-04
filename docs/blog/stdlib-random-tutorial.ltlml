@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reproducible Randomness with stdlib.random</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Reproducible Randomness with stdlib.random"
+author: kylosonic
+date: 2026-12-05
+abstract: Use stdlib.random for seeded test data, dice rolls, shuffling, and sampling without replacement, with pinned vectors that make runs repeatable.
+---
+
+# Reproducible randomness with the random module
+
+Randomized code is useful until a failure cannot be reproduced. Assign one seed
+before the first draw and the same sequence can be replayed during tests,
+incident investigations, simulations, and fixture generation.
+
+Lateralus exposes the `stdlib.random` family through an import:
+
+```ltl
+import random
+```
+
+The reference runtime provides the functions below. The bounds matter: choose
+the function whose contract matches the job instead of post-processing a
+generic random value.
+
+| Function | Result |
+|---|---|
+| `random_seed(s)` | Seeds the process-wide pseudo-random generator. It returns no value. |
+| `random_float()` | Float in `[0.0, 1.0)`. |
+| `random_uniform(lo, hi)` | Float in `[lo, hi)`. |
+| `random_int(lo, hi)` | Integer in `[lo, hi]`, inclusive at both ends. |
+| `random_choice(items)` | One existing item from a non-empty list. |
+| `random_shuffle(items)` | A shuffled copy; the input list is not modified. |
+| `random_sample(items, k)` | `k` distinct items selected without replacement. |
+
+## Pin the seed before the first draw
+
+Seeding once establishes the complete sequence that follows. The output below
+is pinned against the Python reference backend used by the repository test
+suite:
+
+```ltl
+import random
+
+random_seed(2026)
+
+let sample_value = random_float()
+let die_roll = random_int(1, 6)
+let shuffled = random_shuffle([10, 20, 30, 40, 50])
+let picked = random_sample(["alpha", "bravo", "charlie", "delta", "echo"], 3)
+```
+
+That sequence produces:
+
+```text
+sample_value = 0.11911988496396309
+die_roll = 5
+shuffled = [30, 20, 40, 10, 50]
+picked = ["echo", "delta", "charlie"]
+```
+
+The sequence is deterministic because every operation consumes the generator
+in order. Adding, removing, or reordering a draw changes all later values. Pin
+the complete sequence in a test rather than checking only the first number.
+
+## Build a dice roll
+
+`random_int(lo, hi)` includes both endpoints, which makes a standard six-sided
+die direct:
+
+```ltl
+fn roll_d6() -> int {
+    return random_int(1, 6)
+}
+```
+
+Use a half-open float range for probabilities and a closed integer range for
+discrete draws. This distinction avoids the classic mistake of accidentally
+including an impossible value or excluding a valid one.
+
+## Shuffle a copy, not the source
+
+`random_shuffle(items)` returns a new list. Keep the original when it has
+meaning:
+
+```ltl
+let queue = ["first", "second", "third", "fourth"]
+let presentation_order = random_shuffle(queue)
+
+// queue is unchanged
+// presentation_order contains the same four entries
+```
+
+This makes the function safe for retry queues, fixture lists, and UI ordering
+where the source collection must remain stable.
+
+## Sample without replacement
+
+`random_sample(items, k)` is the right tool when the same entry must not be
+selected twice:
+
+```ltl
+let reviewers = random_sample(
+    ["alice", "bob", "carol", "dave", "erin"],
+    3,
+)
+```
+
+The result contains three distinct entries from the original list. Do not use
+three calls to `random_choice`; those calls can select the same entry more than
+once.
+
+## Keep secrets out of this API
+
+`stdlib.random` is a reproducible pseudo-random generator. It is appropriate
+for games, simulations, test data, and randomized ordering. It is not a source
+of cryptographic randomness. Tokens, nonces, passwords, and security-sensitive
+challenges belong to the cryptographic helpers instead.
+
+## Run the example
+
+The complete runnable program is in `examples/random_tutorial.ltl`:
+
+```bash
+python -m lateralus_lang run examples/random_tutorial.ltl
+```
+
+Expected output:
+
+```text
+uniform[0,1)=0.11911988496396309
+die=5
+shuffled=[30, 20, 40, 10, 50]
+sample=['echo', 'delta', 'charlie']
+```
+
+The focused regression file `tests/stdlib_random_tutorial.ltl` pins the seeded
+sequence, checks integer bounds, verifies that shuffling preserves the original
+multiset, confirms sampling does not repeat an item, and checks that
+`random_choice` returns members of its input.
+
+## Rules of thumb
+
+- Seed at the start of a test or simulation, not between related draws.
+- Use `random_int` for inclusive discrete ranges.
+- Use `random_uniform` for continuous ranges.
+- Use `random_sample` when uniqueness is part of the requirement.
+- Use cryptographic APIs, not `stdlib.random`, for secrets.
+
+AI-assisted contribution by `kylosonic` using Codex tooling. The work is
+licensed under the repository's MIT license.
+
+  </script>
+</body>
+</html>
