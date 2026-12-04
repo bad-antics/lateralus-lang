@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sorting Without a Comparator: stdlib.radix_sort</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Sorting Without a Comparator: stdlib.radix_sort"
+author: kealis2026
+date: 2026-12-01
+abstract: A walk through stdlib/radix_sort.ltl — counting sort and LSD byte radix sort — and a runnable example that sorts a thousand 32-bit IDs with a pinned, reproducible output line.
+---
+
+## The comparator tax
+
+Every comparison sort — quicksort, mergesort, `sort()` from
+`stdlib/collections` — pays the same tax: to place *n* keys it must
+perform roughly *n log n* comparisons, and every comparison is a
+function call into user-supplied ordering logic. For a few thousand
+integers that call overhead dominates the actual work.
+
+Integer keys with a fixed width are special: you can look at their
+individual bytes and bucket them, no comparisons required.
+`stdlib/radix_sort.ltl` ships four non-comparison sorts for exactly
+that job:
+
+- `counting_sort(xs, k)` — O(n + k), for small non-negative ranges
+- `radix_sort_u32(xs)` — LSD byte radix, 4 passes over unsigned 32-bit
+- `radix_sort_i32(xs)` — the same, with the sign bit flipped so negatives sort first
+- `radix_sort_str(xs)` — MSD character-bucket sort for strings
+
+## Counting sort: when the range is small
+
+If keys live in a dense range (think HTTP status codes, or a 0–255
+byte alphabet), counting sort is the simplest possible linear sort: count
+occurrences, then walk the counts in order.
+
+```
+import radix_sort
+
+let xs = [4, 0, 2, 4, 1, 3, 2, 0]
+let sorted = counting_sort(xs, 5)   // range is [0, 5)
+// sorted == [0, 0, 1, 2, 2, 3, 4, 4]
+```
+
+Cost is O(n + k). The catch is the `k`: if your IDs are 32-bit values,
+the count array alone would be 4 GB — that is where radix sort takes over.
+
+## LSD radix: four passes over four bytes
+
+`radix_sort_u32` is a least-significant-digit radix sort with 256 buckets
+per pass. It makes exactly four stable passes over the key — one per byte —
+and because each pass is stable, the final order is the numeric order:
+
+```
+fn sort_ids(ids: list) -> list {
+    return radix_sort_u32(ids)
+}
+```
+
+No comparator is ever called. With `n` in the tens of thousands the
+constant factor is dominated by the bucket append loop, which is why
+this usually beats `sort()` on integer workloads in the interpreter.
+
+## A runnable example
+
+`examples/radix_ids.ltl` generates a deterministic batch of IDs with a
+32-bit LCG (Numerical Recipes constants), sorts them, and prints a
+checksum line that doubles as a regression vector:
+
+```
+// 32-bit linear congruential generator
+fn next_id(x: int) -> int {
+    return (x * 1664525 + 1013904223) % 4294967296
+}
+
+fn build_ids(seed: int, n: int) -> list {
+    let ids = []
+    let mut x = seed
+    let i = 0
+    while i < n {
+        x = next_id(x)
+        ids = ids + [x]
+        i += 1
+    }
+    return ids
+}
+```
+
+Running it with the seed `20261201` and `n = 1000`:
+
+```
+$ lateralus run examples/radix_ids.ltl
+ids sorted: n=1000 first=1766882 last=4294543443 checksum=976517038
+```
+
+That exact line is the pinned test vector: `tests/radix_sort_tutorial.ltl`
+rebuilds the same sequence and asserts the first value, the last value and
+the checksum of the sorted list, plus basic sanity checks (input order is
+preserved as a permutation, `radix_sort_i32` puts negatives first, and
+`counting_sort` equals radix order on a dense range).
+
+## Picking the right sort
+
+| Situation | Use |
+|---|---|
+| Small non-negative range (bytes, status codes) | `counting_sort(xs, k)` |
+| Unsigned 32/64-bit IDs, timestamps, hashes | `radix_sort_u32` / `radix_sort_u64` |
+| Signed 32-bit keys | `radix_sort_i32` |
+| Short strings over a small alphabet | `radix_sort_str` |
+| Arbitrary comparable values | `sort()` from `stdlib/collections` |
+
+The rule of thumb: if you can describe your keys as fixed-width integers,
+reach for the radix family before the comparator.
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
