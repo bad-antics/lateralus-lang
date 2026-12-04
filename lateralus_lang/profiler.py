@@ -14,6 +14,14 @@ import cProfile
 import io
 import pstats
 import sys
+import os
+
+# Ensure that subprocesses invoked by the profiler can import the lateralus_lang package
+# by adding the repository root to PYTHONPATH.
+_repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+_existing = os.environ.get("PYTHONPATH", "")
+_paths = [_repo_root] + ([p for p in _existing.split(os.pathsep) if p] if _existing else [])
+os.environ["PYTHONPATH"] = os.pathsep.join(_paths)
 import time
 import tracemalloc
 from dataclasses import dataclass, field
@@ -103,7 +111,11 @@ class LateralusProfiler:
 
         self.profiler.enable()
         try:
-            result = compiler.run(source, target=Target.PYTHON)
+            # The Compiler class provides `run_source` for executing source strings.
+            # Previously this incorrectly called a non‑existent `run` method, causing
+            # an AttributeError. Use the correct API to compile and execute the
+            # source in‑process so that cProfile can capture runtime statistics.
+            result = compiler.run_source(source, target=Target.PYTHON)
         finally:
             self.profiler.disable()
 

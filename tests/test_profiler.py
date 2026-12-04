@@ -202,3 +202,30 @@ class TestCompilationProfiler:
         profiler = CompilationProfiler()
         report = profiler.report()
         assert "Compilation Phase Report" in report
+import pathlib
+import tempfile
+
+import pytest
+
+from lateralus_lang.profiler import LateralusProfiler
+
+def test_profiler_captures_function_calls():
+    # Create a temporary LTL source file with a simple function.
+    src = """
+fn twice(x: int) -> int { return x * 2 }
+print(twice(21))
+"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        file_path = pathlib.Path(tmpdir) / "sample.ltl"
+        file_path.write_text(src)
+
+        profiler = LateralusProfiler()
+        result = profiler.profile_file(str(file_path), top=10, sort_by="cumtime")
+
+        # Ensure the profiling result includes the user‑defined function `twice`.
+        function_names = [stat["name"] for stat in result.function_stats]
+        assert any("twice" in name for name in function_names), \
+            "Profiler output should contain the 'twice' function call"
+
+        # The total call count should be at least 1 (the call to `twice`).
+        assert result.call_count >= 1
