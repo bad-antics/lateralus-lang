@@ -8,7 +8,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 import pytest
 
+from lateralus_lang.codegen.python import transpile_to_python
 from lateralus_lang.compiler import Compiler, CompileResult, Target
+from lateralus_lang.parser import parse
 
 
 @pytest.fixture
@@ -64,6 +66,58 @@ class TestPythonTranspiler:
         assert r.ok
         assert "if" in r.python_src
         assert "else" in r.python_src
+
+    @pytest.mark.parametrize("use_match_stmt", [True, False])
+    def test_match_named_constant(self, use_match_stmt):
+        program = parse("""
+            pub const EASY: int = 1
+            fn pick(next_value, enabled: bool) -> int {
+                match next_value() {
+                    EASY if enabled => { return 11 }
+                    EASY => { return 12 }
+                    _ => { return 22 }
+                }
+            }
+        """)
+        namespace = {}
+        exec(transpile_to_python(program, use_match_stmt=use_match_stmt), namespace)
+        pick = namespace["pick"]
+        # A one-item iterator also checks that the subject is evaluated only once.
+        assert pick(iter([1]).__next__, True) == 11
+        assert pick(iter([1]).__next__, False) == 12
+        assert pick(iter([2]).__next__, True) == 22
+
+    def test_match_lexical_constants_and_captures(self):
+        result = check("""
+            fn local(n: int) -> int {
+                const item = 2
+                match n { item => { return 11 } _ => { return 22 } }
+            }
+            fn capture(n: int) -> int {
+                match n { item if item > 0 => { return item } _ => { return 0 } }
+            }
+            fn shadow(n: int, code: int) -> int {
+                match n { code => { return code } }
+            }
+            fn guarded(n: int, _ltl_match_ｓｕｂｊｅｃｔ: int) -> int {
+                match n { code => { return _ltl_match_ｓｕｂｊｅｃｔ } _ => { return 0 } }
+            }
+            fn sibling(n: int) -> int {
+                match n { code if true => { return 10 } _ => { let code = 7 return code } }
+            }
+            const code = 1
+        """)
+        assert result.ok
+        namespace = {}
+        exec(result.python_src, namespace)
+        assert namespace["local"](2) == 11
+        assert namespace["local"](3) == 22
+        assert namespace["capture"](5) == 5
+        assert namespace["capture"](-1) == 0
+        assert namespace["shadow"](5, 99) == 5
+        assert namespace["guarded"](1, 99) == 99
+        assert namespace["sibling"](1) == 10
+        assert namespace["sibling"](5) == 7
 
     def test_while_loop(self):
         r = check("while i < 10 { i += 1 }")
