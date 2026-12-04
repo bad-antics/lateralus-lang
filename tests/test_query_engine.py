@@ -296,6 +296,38 @@ class TestLQLParser:
         salaries = [r["salary"] for r in result]
         assert salaries == sorted(salaries, reverse=True)
 
+    def test_lql_in_preserves_comma_inside_single_quoted_member(self):
+        rows = [{"name": "Doe, Jane"}, {"name": "Ada"}, {"name": "Grace"}]
+        result = lql(
+            "SELECT name FROM people WHERE name IN ('Doe, Jane', 'Ada')",
+            {"people": rows},
+        )
+        assert result == [{"name": "Doe, Jane"}, {"name": "Ada"}]
+
+    def test_lql_in_single_comma_member_and_nonmember(self):
+        rows = [{"code": "alpha,beta"}, {"code": "gamma"}]
+        result = lql(
+            "SELECT code FROM codes WHERE code IN ('alpha,beta')",
+            {"codes": rows},
+        )
+        assert result == [{"code": "alpha,beta"}]
+
+    def test_lql_in_preserves_comma_inside_double_quoted_member(self):
+        rows = [{"name": 'Lovelace, "Ada"'}, {"name": "Grace"}]
+        result = lql(
+            'SELECT name FROM people WHERE name IN ("Lovelace, \"Ada\"", "Grace")',
+            {"people": rows},
+        )
+        assert result == [{"name": 'Lovelace, "Ada"'}, {"name": "Grace"}]
+
+    def test_lql_in_plain_list_still_works(self):
+        rows = [{"name": "Ada"}, {"name": "Grace"}]
+        result = lql(
+            "SELECT name FROM people WHERE name IN ('Ada', 'Grace')",
+            {"people": rows},
+        )
+        assert result == rows
+
     def test_lql_unknown_table(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM nonexistent", context)
