@@ -4,6 +4,7 @@ tests/test_parser.py  -  Parser unit tests
 import pathlib
 import sys
 
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 from lateralus_lang.ast_nodes import (
@@ -19,7 +20,7 @@ from lateralus_lang.ast_nodes import (
     TryStmt,
     WhileStmt,
 )
-from lateralus_lang.parser import parse
+from lateralus_lang.parser import ParseError, parse
 
 
 def ast(src):
@@ -50,6 +51,24 @@ class TestImport:
     def test_aliased_import(self):
         p = ast("import io as stdio")
         assert p.imports[0].alias == "stdio"
+
+    def test_import_reserved_async_module_segment(self):
+        p = ast("import stdlib.async")
+        assert len(p.imports) == 1
+        assert p.imports[0].path == "stdlib.async"
+
+    def test_from_import_reserved_async_module_segment(self):
+        p = ast("from stdlib.async import future_new")
+        assert len(p.imports) == 1
+        assert p.imports[0].path == "stdlib.async"
+        assert p.imports[0].items == ["future_new"]
+
+    def test_other_reserved_words_remain_invalid_module_segments(self):
+        try:
+            ast("import stdlib.if")
+        except ParseError:
+            return
+        raise AssertionError("reserved word 'if' should remain invalid in module paths")
 
 
 class TestFnDecl:
