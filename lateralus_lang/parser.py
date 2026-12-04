@@ -223,6 +223,13 @@ class Parser:
 
     # -- top-level -------------------------------------------------------------
 
+    def _module_segment(self, msg: str) -> str:
+        t = self._cur()
+        if t.kind == TK.KW_ASYNC:
+            self._advance()
+            return "async"
+        return self._expect(TK.IDENT, msg).value
+
     def parse(self) -> Program:
         t0 = self._cur()
         prog = Program(span=self._span(t0))
@@ -230,9 +237,9 @@ class Parser:
 
         if self._check(TK.KW_MODULE):
             self._advance()
-            parts = [self._expect(TK.IDENT, "expected module name").value]
+            parts = [self._module_segment("expected module name")]
             while self._match(TK.DOT):
-                parts.append(self._expect(TK.IDENT, "expected module name segment").value)
+                parts.append(self._module_segment("expected module name segment"))
             prog.module = ".".join(parts)
             self._match(TK.SEMICOLON)
 
@@ -254,9 +261,9 @@ class Parser:
     def _parse_import(self) -> ImportStmt:
         t = self._expect(TK.KW_IMPORT)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._module_segment("expected module name")]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._module_segment("expected identifier"))
         path = ".".join(parts)
         alias = None
         if self._match(TK.KW_AS):
@@ -1310,9 +1317,9 @@ class Parser:
         """from stdlib.math import sqrt, PI"""
         t = self._expect(TK.KW_FROM)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._module_segment("expected module name")]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._module_segment("expected identifier"))
         path = ".".join(parts)
         self._expect(TK.KW_IMPORT, "expected 'import'")
         items: list = []
