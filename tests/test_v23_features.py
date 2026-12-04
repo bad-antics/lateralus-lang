@@ -388,6 +388,41 @@ class TestStdlibCompilation:
 # EXAMPLES: New v2.3 Examples Compile
 # =======================================================================
 
+class TestZeroCapacityContainers:
+    """Regression coverage for #1188 and #1264."""
+
+    def _execute_module(self, module):
+        source = (ROOT / "stdlib" / f"{module}.ltl").read_text()
+        namespace = {"__builtins__": __builtins__}
+        py = python_src(source, filename=f"{module}.ltl")
+        exec(py, namespace)
+        return namespace
+
+    def test_ringbuf_zero_capacity_stays_empty(self):
+        ns = self._execute_module("ringbuf")
+        buf = ns["new"](0)
+        buf = ns["push"](buf, "first")
+        assert ns["capacity"](buf) == 0
+        assert ns["count"](buf) == 0
+        assert ns["is_empty"](buf) is True
+        assert ns["is_full"](buf) is True
+        assert ns["to_list"](buf) == []
+
+        empty = ns["from_list"]([])
+        empty = ns["push"](empty, "first")
+        assert ns["capacity"](empty) == 0
+        assert ns["count"](empty) == 0
+        assert ns["to_list"](empty) == []
+
+    def test_ringbuf_negative_capacity_is_rejected(self):
+        ns = self._execute_module("ringbuf")
+        buf = ns["new"](-2)
+        buf = ns["push"](buf, 1)
+        assert buf == []
+        assert ns["is_empty"](buf) is True
+        assert ns["is_full"](buf) is True
+
+
 class TestExampleCompilation:
     """Verify all new v2.3 examples compile cleanly."""
 
