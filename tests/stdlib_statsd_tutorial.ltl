@@ -1,0 +1,61 @@
+// tests/stdlib_statsd_tutorial.ltl
+// Pinned vectors for stdlib/statsd.ltl (DogStatsD line protocol).
+// Builders emit "name:value|kind[@rate][|#tags]"; tags are
+// [[key, value], ...] pairs — empty value renders key-only.
+// parse_line returns nil for malformed input.
+
+import statsd
+
+// -- builders ---------------------------------------------------------------------
+
+pub fn test_counter_basic() -> bool {
+    return statsd_counter("hits", 3, "", []) == "hits:3|c" &&
+           statsd_counter("hits", -1, "", []) == "hits:-1|c"
+}
+
+pub fn test_counter_rate_and_tags() -> bool {
+    return statsd_counter("hits", 3, "0.5", [["env", "prod"], ["dc", ""]]) ==
+           "hits:3|c|@0.5|#env:prod,dc"
+}
+
+pub fn test_gauge_family() -> bool {
+    return statsd_gauge("temp", "21.5", []) == "temp:21.5|g" &&
+           statsd_gauge_delta("temp", "-2", []) == "temp:-2|g"  // also |g
+}
+
+pub fn test_timer_histogram_distribution_set() -> bool {
+    return statsd_timer("lat", "12", "1.0", []) == "lat:12|ms|@1.0" &&
+           statsd_histogram("size", "1.5", "", []) == "size:1.5|h" &&
+           statsd_distribution("size", "1.5", "", []) == "size:1.5|d" &&
+           statsd_set_metric("users", "u42", []) == "users:u42|s"
+}
+
+pub fn test_tag_ordering_and_comma() -> bool {
+    return statsd_gauge("m", "1", [["a", "1"], ["b", "2"], ["c", ""]]) ==
+           "m:1|g|#a:1,b:2,c"
+}
+
+// -- parser -------------------------------------------------------------------------
+
+pub fn test_parse_line_roundtrip() -> bool {
+    let line = "hits:3|c|@0.5|#env:prod,dc"
+    let m = statsd_parse_line(line)
+    return m["name"] == "hits" &&
+           m["value"] == "3" &&
+           m["kind"] == "c" &&
+           m["rate"] == "0.5" &&
+           len(m["tags"]) == 2 &&
+           m["tags"][0][0] == "env" && m["tags"][0][1] == "prod" &&
+           m["tags"][1][0] == "dc" && m["tags"][1][1] == ""
+}
+
+pub fn test_parse_line_minimal() -> bool {
+    let m = statsd_parse_line("g:1|g")
+    return m["name"] == "g" && m["value"] == "1" &&
+           m["kind"] == "g" && m["rate"] == "" && len(m["tags"]) == 0
+}
+
+pub fn test_parse_line_malformed() -> bool {
+    return statsd_parse_line("no-colon") == nil &&
+           statsd_parse_line("name:value-only") == nil   // no |kind
+}
