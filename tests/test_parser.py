@@ -51,6 +51,15 @@ class TestImport:
         p = ast("import io as stdio")
         assert p.imports[0].alias == "stdio"
 
+    def test_keyword_module_path_segment_import(self):
+        p = ast("import stdlib.async")
+        assert p.imports[0].path == "stdlib.async"
+
+    def test_keyword_module_path_segment_from_import(self):
+        p = ast("from stdlib.async import future_new")
+        assert p.imports[0].path == "stdlib.async"
+        assert p.imports[0].items == ["future_new"]
+
 
 class TestFnDecl:
     def test_simple_fn(self):
