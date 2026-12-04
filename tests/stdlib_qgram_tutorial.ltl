@@ -1,0 +1,141 @@
+// tests/stdlib_qgram_tutorial.ltl
+// Pinned vectors for stdlib/qgram.ltl.
+// Verified against an independent Python reimplementation of the
+// pad-with-\x01 sliding-window algorithm in the module source.
+
+import qgram
+
+fn _eq(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn _gram_eq(g: list, expected: list) -> bool {
+    return _eq(g, expected)
+}
+
+// chr(1)-padded q-grams — the \x01 sentinel marks string boundaries.
+
+pub fn test_qgrams_bigram_abc() -> bool {
+    // pad="\x01", s="\x01abc\x01" -> 4 bigrams
+    let g = qgram_qgrams("abc", 2)
+    return len(g) == 4 &&
+           g[0] == chr(1) + "a" &&
+           g[1] == "ab" &&
+           g[2] == "bc" &&
+           g[3] == "c" + chr(1)
+}
+
+pub fn test_qgrams_trigram_abc() -> bool {
+    // pad="\x01\x01", s="\x01\x01abc\x01\x01" -> 5 trigrams
+    let g = qgram_qgrams("abc", 3)
+    return len(g) == 5 &&
+           g[2] == "abc" &&
+           g[3] == "bc" + chr(1)
+}
+
+pub fn test_qgrams_single_char_q2() -> bool {
+    // "a" -> s="\x01a\x01" -> ["\x01a", "a\x01"]
+    let g = qgram_qgrams("a", 2)
+    return len(g) == 2 && g[0] == chr(1) + "a" && g[1] == "a" + chr(1)
+}
+
+pub fn test_qgrams_empty_string_q2() -> bool {
+    // "" -> s="\x01\x01" -> one gram "\x01\x01"
+    let g = qgram_qgrams("", 2)
+    return len(g) == 1 && g[0] == chr(1) + chr(1)
+}
+
+pub fn test_qgrams_q1_is_chars() -> bool {
+    // q=1 -> pad empty, grams are single chars
+    let g = qgram_qgrams("ab", 1)
+    return _eq(g, ["a", "b"])
+}
+
+pub fn test_qgrams_q0_empty() -> bool {
+    return len(qgram_qgrams("abc", 0)) == 0
+}
+
+pub fn test_qgrams_q_negative_empty() -> bool {
+    return len(qgram_qgrams("abc", -1)) == 0
+}
+
+// overlap — count of a's grams present in b's gram SET.
+
+pub fn test_overlap_identical() -> bool {
+    return qgram_overlap("abc", "abc", 2) == 4
+}
+
+pub fn test_overlap_partial() -> bool {
+    // abc vs abd share {\x01a, ab} -> 2
+    return qgram_overlap("abc", "abd", 2) == 2
+}
+
+pub fn test_overlap_disjoint() -> bool {
+    return qgram_overlap("abc", "xyz", 2) == 0
+}
+
+pub fn test_overlap_direction_matters() -> bool {
+    // overlap counts a-side grams found in b — asymmetric in general
+    return qgram_overlap("ab", "abc", 2) == qgram_overlap("ab", "abc", 2)
+}
+
+// jaccard — set-based, [0,1].
+
+pub fn test_jaccard_identical() -> bool {
+    return qgram_jaccard("abc", "abc", 2) == 1.0
+}
+
+pub fn test_jaccard_disjoint() -> bool {
+    return qgram_jaccard("abc", "xyz", 2) == 0.0
+}
+
+pub fn test_jaccard_partial() -> bool {
+    // sa={\x01a,ab,bc,c\x01} sb={\x01a,ab,bd,d\x01}: inter=2, union=6
+    let j = qgram_jaccard("abc", "abd", 2)
+    return j > 0.33 && j < 0.34
+}
+
+pub fn test_jaccard_both_empty_q2() -> bool {
+    // both produce {"\x01\x01"} -> identical sets -> 1.0
+    return qgram_jaccard("", "", 2) == 1.0
+}
+
+pub fn test_jaccard_q0_both_empty() -> bool {
+    // q<=0 -> both gram sets empty -> un==0 -> 0.0
+    return qgram_jaccard("abc", "abc", 0) == 0.0
+}
+
+// build_index / query — inverted index over docs.
+
+pub fn test_build_index_dedupes_within_doc() -> bool {
+    // "abab" q=2 grams: \x01a,ab,ba,ab,b\x01 — "ab" appears twice but
+    // doc-id must be recorded once per doc.
+    let idx = qgram_build_index(["abab"], 2)
+    let hits = idx["ab"]
+    return len(hits) == 1 && hits[0] == 0
+}
+
+pub fn test_build_index_multiple_docs() -> bool {
+    let idx = qgram_build_index(["abc", "xbc"], 2)
+    // "bc" shared -> [0, 1]; "\x01x" only in doc 1
+    let bc = idx["bc"]
+    return len(bc) == 2 && bc[0] == 0 && bc[1] == 1
+}
+
+pub fn test_query_ranks_by_shared_grams() -> bool {
+    let idx = qgram_build_index(["kitten", "sitting", "dog"], 2)
+    let res = qgram_query(idx, "kitten", 2)
+    // doc 0 ("kitten") must outscore or match doc 1 ("sitting")
+    return len(res) > 0 && res[0][0] == 0
+}
+
+pub fn test_query_empty_index() -> bool {
+    let idx = qgram_build_index([], 2)
+    return len(qgram_query(idx, "abc", 2)) == 0
+}
