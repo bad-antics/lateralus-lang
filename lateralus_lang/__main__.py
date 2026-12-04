@@ -649,7 +649,15 @@ print(f"\n  {_passed} passed  {_failed} failed")
             print("No .ltl files found.")
             return 0
         all_ok = True
+        any_unparseable = False
         for fp in files:
+            from .compiler import compile_file, Target
+            _chk = compile_file(str(fp), target=Target.CHECK)
+            if not _chk.ok:
+                any_unparseable = True
+                all_ok = False
+                print(f"Skipped (does not parse): {fp}", file=sys.stderr)
+                continue
             if not format_file(fp, config, check=getattr(ns, "check", False),
                                diff=getattr(ns, "diff", False)):
                 all_ok = False
@@ -658,6 +666,8 @@ print(f"\n  {_passed} passed  {_failed} failed")
                 print("All files are properly formatted.")
             else:
                 return 1
+        if any_unparseable:
+            sys.exit(1)
         return 0
 
     elif ns.cmd == "lint":
