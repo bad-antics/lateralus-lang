@@ -1,0 +1,99 @@
+// tests/stdlib_metrics_tutorial.ltl
+// Pinned vectors for stdlib/metrics.ltl (Prometheus-style registry).
+// observe() places each sample in the FIRST bucket with le >= v,
+// else the overflow slot; render_prometheus emits cumulative le
+// counts, _sum and _count lines.
+
+import metrics
+
+fn _labels(k: str, v: str) {
+    let m = {}
+    m[k] = v
+    return m
+}
+
+// -- registry -----------------------------------------------------------------
+
+pub fn test_new_registry_empty() -> bool {
+    let r = metrics_new_registry()
+    return metrics_render_prometheus(r) == ""
+}
+
+pub fn test_register_and_ensure_idempotent() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_counter(r, "hits", "total hits")
+    metrics_register_counter(r, "hits", "DIFFERENT help")  // no-op
+    let fam = r["families"]["hits"]
+    return fam["kind"] == "counter" && fam["help"] == "total hits"
+}
+
+pub fn test_register_histogram_buckets() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_histogram(r, "lat", "latency", [10, 50, 100])
+    return r["families"]["lat"]["buckets"] == [10, 50, 100]
+}
+
+// -- writes ---------------------------------------------------------------------
+
+pub fn test_inc_accumulates() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_counter(r, "c", "")
+    metrics_inc(r, "c", {}, 1.0)
+    metrics_inc(r, "c", {}, 2.5)
+    let fam = r["families"]["c"]
+    let fp = metrics_fingerprint({})
+    return fam["series"][fp]["value"] == 3.5
+}
+
+pub fn test_set_value_overwrites() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_gauge(r, "g", "")
+    metrics_inc(r, "g", {}, 5.0)
+    metrics_set_value(r, "g", {}, 7.0)
+    let fam = r["families"]["g"]
+    return fam["series"][metrics_fingerprint({})]["value"] == 7.0
+}
+
+pub fn test_observe_bucket_placement() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_histogram(r, "h", "", [10, 20])
+    metrics_observe(r, "h", {}, 15.0)   // fits bucket le=20 only
+    metrics_observe(r, "h", {}, 5.0)    // fits bucket le=10 only
+    metrics_observe(r, "h", {}, 99.0)   // overflow slot
+    let s = r["families"]["h"]["series"][metrics_fingerprint({})]
+    // bucket_counts: [le10]=1, [le20]=1, [overflow]=1
+    return s["count"] == 3 && s["sum"] == 119.0 &&
+           s["bucket_counts"] == [1, 1, 1]
+}
+
+// -- labels ------------------------------------------------------------------------
+
+pub fn test_fingerprint_sorted_keys() -> bool {
+    let m = {}
+    m["b"] = "2"
+    m["a"] = "1"
+    return metrics_fingerprint(m) == "a=1,b=2"
+}
+
+pub fn test_labels_fmt() -> bool {
+    return metrics_labels_fmt({}) == "" &&
+           metrics_labels_fmt(_labels("env", "prod")) == "{env=\"prod\"}"
+}
+
+pub fn test_merge_label() -> bool {
+    let base = _labels("env", "prod")
+    return metrics_merge_label(base, "le", "10") == "{env=\"prod\",le=\"10\"}" ||
+           metrics_merge_label(base, "le", "10") == "{le=\"10\",env=\"prod\"}"
+}
+
+// -- render -------------------------------------------------------------------------
+
+pub fn test_render_prometheus_structure() -> bool {
+    let r = metrics_new_registry()
+    metrics_register_counter(r, "hits_total", "total hits")
+    metrics_inc(r, "hits_total", {}, 1.0)
+    let out = metrics_render_prometheus(r)
+    return index_of(out, "# HELP hits_total total hits") >= 0 &&
+           index_of(out, "# TYPE hits_total counter") >= 0 &&
+           index_of(out, "hits_total") >= 0
+}
