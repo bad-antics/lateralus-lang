@@ -1,0 +1,143 @@
+// tests/stdlib_quic_tutorial.ltl
+// Pinned vectors for stdlib/quic.ltl (RFC 9000 §16 varints + header parse).
+// QUIRKS pinned/documented:
+//  * dec_varint/parse_long_header perform NO bounds checks — truncated
+//    buffers index past the end (see issue #1081).
+//  * parse_long_header reads a Length varint for Retry packets too,
+//    though RFC 9000 Retry headers have no Length field.
+//  * dcil/scil > 20 is accepted though RFC 9000 §17.2 caps CID len at 20.
+
+import quic
+
+// -- enc_varint: all four length tiers (RFC 9000 §16) --------------------------
+
+pub fn test_enc_varint_one_byte() -> bool {
+    return quic_enc_varint(0) == [0] &&
+           quic_enc_varint(63) == [63]
+}
+
+pub fn test_enc_varint_two_bytes() -> bool {
+    return quic_enc_varint(64) == [64, 64] &&
+           quic_enc_varint(65) == [64, 65] &&
+           quic_enc_varint(16383) == [127, 255]
+}
+
+pub fn test_enc_varint_four_bytes() -> bool {
+    return quic_enc_varint(16384) == [128, 0, 64, 0] &&
+           quic_enc_varint(1073741823) == [191, 255, 255, 255]
+}
+
+pub fn test_enc_varint_eight_bytes() -> bool {
+    return quic_enc_varint(1073741824) == [192, 0, 0, 0, 64, 0, 0, 0] &&
+           quic_enc_varint(4611686018427387903) == [255, 255, 255, 255, 255, 255, 255, 255]
+}
+
+// -- dec_varint ------------------------------------------------------------------
+
+pub fn test_dec_varint_roundtrip() -> bool {
+    return quic_dec_varint([0], 0) == [0, 1] &&
+           quic_dec_varint([63], 0) == [63, 1] &&
+           quic_dec_varint([64, 64], 0) == [64, 2] &&
+           quic_dec_varint([128, 0, 64, 0], 0) == [16384, 4] &&
+           quic_dec_varint([191, 255, 255, 255], 0) == [1073741823, 4]
+}
+
+pub fn test_dec_varint_8byte() -> bool {
+    return quic_dec_varint([255, 255, 255, 255, 255, 255, 255, 255], 0) ==
+        [4611686018427387903, 8]
+}
+
+pub fn test_dec_varint_offset() -> bool {
+    // varint need not start at index 0
+    return quic_dec_varint([9, 9, 64, 65], 2) == [65, 2]
+}
+
+// -- header discrimination --------------------------------------------------------
+
+pub fn test_header_form() -> bool {
+    return quic_header_form(0xC0) == 1 && quic_header_form(0x40) == 0 &&
+           quic_header_form(0x80) == 1 && quic_header_form(0x00) == 0
+}
+
+pub fn test_fixed_bit() -> bool {
+    return quic_fixed_bit(0xC0) == 1 && quic_fixed_bit(0x40) == 1 &&
+           quic_fixed_bit(0x00) == 0
+}
+
+pub fn test_long_packet_type() -> bool {
+    // (b0 >> 4) & 3 : Initial=0xC0, 0-RTT=0xD0, Handshake=0xE0, Retry=0xF0
+    return quic_long_packet_type(0xC0) == 0 &&
+           quic_long_packet_type(0xD0) == 1 &&
+           quic_long_packet_type(0xE0) == 2 &&
+           quic_long_packet_type(0xF0) == 3
+}
+
+pub fn test_pkt_type_constants() -> bool {
+    return quic_pkt_type_initial() == 0 && quic_pkt_type_zero_rtt() == 1 &&
+           quic_pkt_type_handshake() == 2 && quic_pkt_type_retry() == 3
+}
+
+// -- parse_long_header -------------------------------------------------------------
+
+pub fn test_parse_long_header_initial() -> bool {
+    // Hand-built Initial: ver=1, dcid=8B, scid=4B, token="TOK", len=100
+    let buf = [0xC0, 0, 0, 0, 1,
+               8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+               4, 0xAA, 0xBB, 0xCC, 0xDD,
+               3, 84, 79, 75,          // token varint len=3 + "TOK"
+               64, 100,                // length varint = 100 (2-byte form)
+               1, 2, 3]                // payload start
+    let h = quic_parse_long_header(buf)
+    return h["type"] == 0 && h["version"] == 1 &&
+           h["dcid"] == [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88] &&
+           h["scid"] == [0xAA, 0xBB, 0xCC, 0xDD] &&
+           h["token"] == [84, 79, 75] &&
+           h["length"] == 100 && h["payload_offset"] == 25
+}
+
+pub fn test_parse_long_header_handshake_no_token() -> bool {
+    // Handshake (type 2, 0xE0): no token field is read.
+    let buf = [0xE0, 0, 0, 0, 1,
+               0,                                  // dcil = 0
+               0,                                  // scil = 0
+               64, 50,                             // length varint = 50
+               7, 7, 7]
+    let h = quic_parse_long_header(buf)
+    return h["type"] == 2 && h["token"] == [] &&
+           h["dcid"] == [] && h["scid"] == [] &&
+           h["length"] == 50 && h["payload_offset"] == 9
+}
+
+// -- parse_short_header -------------------------------------------------------------
+
+pub fn test_parse_short_header() -> bool {
+    // 0x4C = 0100 1100: spin=(>>5)&1=0, key_phase=(>>2)&1=1
+    let buf = [0x4C, 0xDE, 0xAD, 0xBE, 0xEF, 0x01]
+    let h = quic_parse_short_header(buf, 4)
+    return h["spin_bit"] == 0 && h["key_phase"] == 1 &&
+           h["dcid"] == [0xDE, 0xAD, 0xBE, 0xEF] &&
+           h["payload_offset"] == 5
+}
+
+pub fn test_parse_short_header_spin() -> bool {
+    // 0x20 = 0010 0000: spin=1, key_phase=0
+    let h = quic_parse_short_header([0x20, 0x11], 1)
+    return h["spin_bit"] == 1 && h["key_phase"] == 0 &&
+           h["dcid"] == [0x11] && h["payload_offset"] == 2
+}
+
+// -- frame types ----------------------------------------------------------------------
+
+pub fn test_frame_constants() -> bool {
+    return quic_frame_padding() == 0 && quic_frame_ping() == 1 &&
+           quic_frame_ack() == 2 && quic_frame_crypto() == 6 &&
+           quic_frame_stream_base() == 8 && quic_frame_connection_close() == 0x1C
+}
+
+pub fn test_stream_frame_tag() -> bool {
+    return quic_stream_frame_tag(false, false, false) == 8 &&
+           quic_stream_frame_tag(true, false, false) == 12 &&
+           quic_stream_frame_tag(false, true, false) == 10 &&
+           quic_stream_frame_tag(false, false, true) == 9 &&
+           quic_stream_frame_tag(true, true, true) == 15
+}
