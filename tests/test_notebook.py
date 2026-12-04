@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 import pytest
 
@@ -280,6 +281,21 @@ class TestNotebookExport:
 # ---------------------------------------------------------------------------
 
 class TestNotebookExecutor:
+    @pytest.mark.parametrize(('source', 'outcome'), [
+        ('print(42)', OutputType.STREAM),
+        ('1 / 0', OutputType.ERROR),
+    ])
+    def test_cell_duration_in_milliseconds(self, source, outcome):
+        notebook = Notebook()
+        cell = notebook.add_code(source)
+        with patch('lateralus_lang.notebook.time') as clock:
+            clock.perf_counter.side_effect = [1.0, 1.125]
+            NotebookExecutor().execute_notebook(notebook)
+
+        assert cell.outputs[0].output_type == outcome
+        assert cell.outputs[-1].elapsed_ms == 125.0
+        assert '125.00ms' in notebook.export_html()
+
     def test_executor_creates_outputs(self):
         nb = Notebook()
         nb.add_code("1 + 1")  # expression
