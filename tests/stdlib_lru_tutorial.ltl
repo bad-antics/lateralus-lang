@@ -1,0 +1,155 @@
+// tests/stdlib_lru_tutorial.ltl
+// Pinned vectors for stdlib/lru.ltl.
+// Repr: {"data": {k:v}, "order": [keys LRU->MRU], "capacity": int,
+//       "hits": int, "misses": int}
+// get returns [cache, value|nil] and promotes the key to MRU.
+// put evicts order[0] (LRU) when at capacity.
+
+import lru
+
+// helper: read data map directly (tests inspect repr)
+fn lru_get_value(c: map, key: str) {
+    return c["data"][key]
+}
+
+
+fn _eq_list(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// -- construction ---------------------------------------------------------
+
+pub fn test_new_shape() -> bool {
+    let c = lru_new(3)
+    return lru_capacity(c) == 3 && lru_size(c) == 0 &&
+           lru_is_empty(c) == true && lru_hits(c) == 0 &&
+           lru_misses(c) == 0
+}
+
+pub fn test_from_pairs_evicts_earliest() -> bool {
+    // pairs applied in order; later = more recent. cap 1 keeps only "b".
+    let c = lru_from_pairs([["a", 1], ["b", 2]], 1)
+    return lru_size(c) == 1 && lru_get_value(c, "b") == 2
+}
+
+// -- put / eviction ---------------------------------------------------------
+
+pub fn test_put_then_eviction_order() -> bool {
+    let c = lru_new(2)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    c = lru_put(c, "c", 3)          // evicts "a" (LRU)
+    return _eq_list(lru_all_keys(c), ["b", "c"]) &&
+           lru_size(c) == 2 && lru_is_full(c) == true
+}
+
+pub fn test_put_existing_updates_and_promotes() -> bool {
+    let c = lru_new(3)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    c = lru_put(c, "a", 10)         // update; "a" becomes MRU
+    return lru_get_value(c, "a") == 10 &&
+           _eq_list(lru_all_keys(c), ["b", "a"])
+}
+
+pub fn test_capacity_zero_accepts_entries() -> bool {
+    // quirk: put only evicts when capacity > 0, so a 0-cap cache
+    // still stores entries (and reports is_full).
+    let c = lru_new(0)
+    c = lru_put(c, "x", 1)
+    return lru_size(c) == 1 && lru_is_full(c) == true
+}
+
+// -- get ---------------------------------------------------------------------
+
+pub fn test_get_hit_promotes_and_counts() -> bool {
+    let c = lru_new(3)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    let r = lru_get(c, "a")         // hit -> "a" to MRU
+    return r[1] == 1 && lru_hits(r[0]) == 1 &&
+           _eq_list(lru_all_keys(r[0]), ["b", "a"])
+}
+
+pub fn test_get_miss_counts_and_returns_nil() -> bool {
+    let c = lru_new(2)
+    let r = lru_get(c, "nope")
+    return r[1] == nil && lru_misses(r[0]) == 1
+}
+
+pub fn test_has_does_not_promote_or_count() -> bool {
+    let c = lru_new(2)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    return lru_has(c, "a") == true &&
+           _eq_list(lru_all_keys(c), ["a", "b"]) &&
+           lru_hits(c) == 0 && lru_misses(c) == 0
+}
+
+// -- remove / stats -----------------------------------------------------------
+
+pub fn test_remove() -> bool {
+    let c = lru_new(3)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    c = lru_remove(c, "a")
+    // removing a missing key is a no-op
+    let c2 = lru_remove(c, "zzz")
+    return lru_has(c, "a") == false &&
+           _eq_list(lru_all_keys(c), ["b"]) &&
+           lru_size(c2) == 1 &&
+           lru_has(c2, "b") == true
+}
+
+pub fn test_hit_rate() -> bool {
+    let c = lru_new(4)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    let r1 = lru_get(c, "a")        // hit
+    let r2 = lru_get(r1[0], "b")    // hit
+    let r3 = lru_get(r2[0], "zz")   // miss
+    return lru_hit_rate(r3[0]) == 0.6666666666666666 ||
+           lru_hit_rate(r3[0]) > 0.66
+}
+
+pub fn test_stats_shape() -> bool {
+    let c = lru_new(5)
+    c = lru_put(c, "a", 1)
+    let s = lru_stats(c)
+    return s["size"] == 1 && s["capacity"] == 5 && s["hits"] == 0
+}
+
+// -- lifecycle -------------------------------------------------------------------
+
+pub fn test_clear_resets_counters() -> bool {
+    let c = lru_new(2)
+    c = lru_put(c, "a", 1)
+    let r = lru_get(c, "a")
+    let c2 = lru_clear(r[0])
+    return lru_size(c2) == 0 && lru_hits(c2) == 0 && lru_misses(c2) == 0
+}
+
+pub fn test_resize_evicts_lru() -> bool {
+    let c = lru_new(3)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    c = lru_put(c, "c", 3)
+    c = lru_resize(c, 1)            // evicts a then b -> only c (MRU)
+    return lru_size(c) == 1 &&
+           _eq_list(lru_all_keys(c), ["c"])
+}
+
+pub fn test_resize_grow_keeps_all() -> bool {
+    let c = lru_new(2)
+    c = lru_put(c, "a", 1)
+    c = lru_put(c, "b", 2)
+    c = lru_put(c, "c", 3)          // evicts a -> [b,c]
+    c = lru_resize(c, 5)
+    return lru_size(c) == 2 && lru_capacity(c) == 5
+}
