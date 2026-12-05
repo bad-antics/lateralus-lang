@@ -1,15 +1,17 @@
 # Reading two MQTT 5 packets from one buffer
 
-A broker can receive two MQTT packets in a single TCP read. If it advances its
-cursor by the payload length, it starts the next parse inside the first packet.
+An MQTT client can receive a PUBLISH and a PINGRESP from its broker in a single
+TCP read. If the client advances its cursor by the payload length, it starts the
+next parse inside the first packet.
 The `stdlib/mqtt5.ltl` parser gives you two lengths. `remaining` counts the
 variable header and payload. `consumed` additionally counts the first byte and
 the bytes used to encode Remaining Length.
 
 ## Follow the bytes
 
-The example sends the ASCII digit `7` to the topic `lab`, followed immediately
-by a PINGRESP. QoS 0 has no packet identifier. MQTT 5 still includes a property
+In this example, the broker sends the ASCII digit `7` on the topic `lab`, then
+answers a PINGREQ with a PINGRESP. Both outgoing packets arrive in the client's
+receive buffer. QoS 0 has no packet identifier. MQTT 5 still includes a property
 length field when there are no properties.
 
 | Bytes (hex) | Meaning |
