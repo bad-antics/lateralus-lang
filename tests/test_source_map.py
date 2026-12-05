@@ -58,6 +58,22 @@ class TestSourceMap:
         assert result is not None
         assert result.src_line == 10
 
+    def test_find_source_explicit_column_zero_is_exact(self):
+        smap = SourceMap()
+        smap.add_mapping(7, 0, 10, 0, "left.ltl")
+        smap.add_mapping(7, 9, 24, 0, "right.ltl")
+        assert smap.find_source(7, 0).source_file == "left.ltl"
+        assert smap.find_source(7, 0).src_line == 10
+        assert smap.find_source(7, 1).source_file == "left.ltl"
+        assert smap.find_source(7, 8).source_file == "left.ltl"
+        assert smap.find_source(7, 9).source_file == "right.ltl"
+
+    def test_find_source_line_only_uses_rightmost(self):
+        smap = SourceMap()
+        smap.add_mapping(7, 0, 10, 0, "left.ltl")
+        smap.add_mapping(7, 9, 24, 0, "right.ltl")
+        assert smap.find_source(7).source_file == "right.ltl"
+
     def test_find_source_miss(self):
         smap = SourceMap()
         smap.add_mapping(5, 0, 10, 0, "test.ltl")
