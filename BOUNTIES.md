@@ -125,6 +125,7 @@ demonstrates the WASM backend actually works end to end.
 
 - **$25** — write a blog post tutorial for any single stdlib module
   (must include a runnable example and a pinned test vector)
+  *(Note on availability and payout eligibility for the $25 standard-library tutorial: Funded, available, open to disclosed AI assistance with human review and runnable example. U.S. minor payout is fully supported via GitHub Sponsors after guardian verification. Module: any stdlib module, e.g. `stdlib/uuid.ltl` or `std/encoding/base64.ltl`; acceptance criteria: runnable example + pinned test vector; timing: paid within 14 days of merge)*
 - **$25** — port any idiomatic 50-line Python/Go/Rust program to
   Lateralus (must compile with `lateralus c` and beat the original
   on wall time)
