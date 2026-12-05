@@ -9,6 +9,102 @@ from __future__ import annotations
 
 import json
 import pathlib
+import sys
+from typing import Any, Dict
+
+# Default paths – can be monkey‑patched in tests
+JSONL = pathlib.Path(__file__).with_name("repo-count.jsonl")
+OUT = pathlib.Path(__file__).with_name("repo-count-badge.json")
+
+
+def _load_latest_record() -> Dict[str, Any] | None:
+    """Read the JSONL file and return the most recent non‑empty JSON object."""
+    if not JSONL.is_file():
+        return None
+
+    lines = JSONL.read_text().splitlines()
+    # Filter out empty/whitespace lines and keep the last one
+    for line in reversed(lines):
+        line = line.strip()
+        if line:
+            try:
+                return json.loads(line)
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def _choose_count(record: Dict[str, Any]) -> int:
+    """
+    Choose the most accurate repository count.
+
+    Preference order:
+      1. unique_repos (if present and > 0)
+      2. repos_tagged (if present and > 0)
+      3. total (fallback)
+    """
+    if record.get("unique_repos", 0) > 0:
+        return int(record["unique_repos"])
+    if record.get("repos_tagged", 0) > 0:
+        return int(record["repos_tagged"])
+    return int(record.get("total", 0))
+
+
+def _determine_color(ratio: float) -> str:
+    """
+    Return a badge colour based on the ratio of count / threshold.
+
+    - ratio >= 1.0   → brightgreen
+    - ratio >= 0.75  → green
+    - otherwise      → orange
+    """
+    if ratio >= 1.0:
+        return "brightgreen"
+    if ratio >= 0.75:
+        return "green"
+    return "orange"
+
+
+def main() -> int:
+    """
+    Generate a badge JSON payload.
+
+    Writes a JSON file with keys: label, message, color, schemaVersion.
+    Returns 0 on success, non‑zero on unexpected errors.
+    """
+    record = _load_latest_record()
+    if not record:
+        print("no data")
+        return 0
+
+    threshold = int(record.get("threshold", 1))
+    count = _choose_count(record)
+    ratio = count / threshold if threshold else 0.0
+
+    color = _determine_color(ratio)
+
+    # Build the human‑readable message
+    message = f"{count} / {threshold}"
+    if color == "brightgreen":
+        message = f"{message} ✅"
+
+    payload = {
+        "schemaVersion": 1,
+        "label": "Lateralus repos",
+        "message": message,
+        "color": color,
+    }
+
+    # Ensure the output directory exists
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(payload))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]  # docs/linguist/
 JSONL = ROOT / "meta" / "repo-count.jsonl"
