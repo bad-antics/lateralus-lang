@@ -1,172 +1,130 @@
-// ===================================================================
-// stdlib/bloom.ltl  —  Bloom filter
-// -------------------------------------------------------------------
-// Classical bit-array Bloom filter with double-hashing on top of the
-// two FNV-1a variants from `stdlib/hash.ltl`, so no external hash
-// dependency is required.
+// stdlib/bloom.ltl — Scalable Bloom Filter implementation
 //
-// `new_filter(m, k)`  creates a filter with `m` bits and `k` hashes.
-// `optimal_params(n, fp_rate)` picks m and k for an expected
-// element count and target false-positive rate (p ≈ 0.01 default).
-// ===================================================================
+// Provides probabilistic set membership testing with adjustable false-positive rates.
 
-import hash
+import std::math
 
-// -- Construction ---------------------------------------------------
+// -- Types & Structs
 
-pub fn new_filter(m: int, k: int) -> map {
-    let f = {}
-    f["m"] = m
-    f["k"] = k
-    f["count"] = 0
-    let bits = []
-    let words = (m + 31) / 32
-    let i = 0
-    while i < words {
-        bits = bits + [0]
+pub struct BloomFilter {
+    bits: [Bool],
+    size: Int,
+    hash_count: Int,
+}
+
+// -- Sizing Calculation
+
+pub fn optimal_params(n: Int, fp_per_1000: Int) -> [Int] {
+    // n: expected number of elements
+    // fp_per_1000: target false-positive rate per 1000 elements (e.g. 1 = 0.1%, 10 = 1%)
+    //
+    // Returns [m, k]:
+    //   m: optimal bit array size
+    //   k: optimal number of hash functions
+
+    // Convert per-thousand rate to a probability in (0, 1)
+    let p: Float = (fp_per_1000 as Float) / 1000.0
+
+    // m = - (n * ln(p)) / (ln(2)^2)
+    let ln2: Float = 0.6931471805599453
+    let ln2_sq: Float = ln2 * ln2
+    let ln_p: Float = math::ln(p)
+
+    let m_float: Float = (- (n as Float) * ln_p) / ln2_sq
+    let m: Int = m_float as Int
+    if m < 8 {
+        m = 8
+    }
+
+    // k = (m / n) * ln(2)
+    let k_float: Float = ((m as Float) / (n as Float)) * ln2
+    let k: Int = k_float as Int
+    if k < 1 {
+        k = 1
+    }
+
+    [m, k]
+}
+
+// -- Hashing & Construction
+
+pub fn new(n: Int, fp_per_1000: Int) -> BloomFilter {
+    let params = optimal_params(n, fp_per_1000)
+    let m = params[0]
+    let k = params[1]
+
+    let mut bits: [Bool] = []
+    let mut i = 0
+    while i < m {
+        bits = bits + [false]
         i = i + 1
     }
-    f["bits"] = bits
-    return f
-}
 
-/// Pick parameters that give an expected false-positive rate at `n`
-/// insertions.  Uses the standard formulae:
-///   m = -n * ln(p) / (ln 2)^2   (rounded up)
-///   k = (m / n) * ln 2          (rounded to nearest)
-/// We approximate with integer maths since `math.ltl` may or may not
-/// be in scope at call time.  Accurate enough for typical p ∈ [0.001, 0.1].
-pub fn optimal_params(n: int, fp_per_1000: int) -> list {
-    // fp_per_1000 = expected false-positives per 1000 lookups.
-    // For p = 0.01 pass 10; for p = 0.001 pass 1; for p = 0.05 pass 50.
-    if n < 1 { n = 1 }
-    if fp_per_1000 < 1 { fp_per_1000 = 1 }
-    // log2(1000 / fp_per_1000) ≈ bits-per-element for k chosen optimally.
-    let bpe = 0
-    let ratio = 1000 / fp_per_1000
-    while ratio > 1 {
-        bpe = bpe + 1
-        ratio = ratio / 2
+    BloomFilter {
+        bits: bits,
+        size: m,
+        hash_count: k,
     }
-    // Add a safety margin so the approximation holds at small n.
-    bpe = bpe + 2
-    let m = n * bpe
-    let k = bpe      // ≈ bits_per_element * ln 2 ≈ bpe * 0.7, round up.
-    if k < 1 { k = 1 }
-    return [m, k]
 }
 
-// -- Hashing --------------------------------------------------------
+// -- Hash Functions (Double Hashing)
 
-/// Double-hashing trick (Kirsch–Mitzenmacher):
-///   h_i(x) = h1(x) + i * h2(x)   (mod m)
-pub fn hash_positions(f: map, key: str) -> list {
-    let h1 = hash_fnv1a_32(key)
-    let h2 = hash_fnv1a_64(key) & 0xffffffff
-    // Guarantee h2 is odd so the stride is co-prime with powers of two
-    // (not strictly required here since m isn't forced to 2^k, but it
-    // reduces collisions at small m).
-    h2 = h2 | 1
-    let m = f["m"]
-    let k = f["k"]
-    let out = []
-    let i = 0
-    while i < k {
-        let pos = (h1 + i * h2) % m
-        if pos < 0 { pos = pos + m }
-        out = out + [pos]
+fn hash1(item: str) -> Int {
+    let mut h: Int = 5381
+    let mut i = 0
+    while i < item.length() {
+        h = ((h * 33) + item.byte_at(i)) % 2147483647
         i = i + 1
     }
-    return out
+    h
 }
 
-// -- Bit-array helpers ----------------------------------------------
-
-pub fn bit_set(bits: list, pos: int) -> list {
-    let w = pos / 32
-    let b = pos % 32
-    bits[w] = bits[w] | (1 << b)
-    return bits
-}
-
-pub fn bit_test(bits: list, pos: int) -> bool {
-    let w = pos / 32
-    let b = pos % 32
-    return (bits[w] & (1 << b)) != 0
-}
-
-// -- Core operations ------------------------------------------------
-
-pub fn add(f: map, key: str) {
-    let positions = hash_positions(f, key)
-    let i = 0
-    while i < len(positions) {
-        f["bits"] = bit_set(f["bits"], positions[i])
+fn hash2(item: str) -> Int {
+    let mut h: Int = 2166136261
+    let mut i = 0
+    while i < item.length() {
+        h = ((h ^ item.byte_at(i)) * 16777619) % 2147483647
         i = i + 1
     }
-    f["count"] = f["count"] + 1
+    h
 }
 
-pub fn contains_key(f: map, key: str) -> bool {
-    let positions = hash_positions(f, key)
-    let i = 0
-    while i < len(positions) {
-        if not bit_test(f["bits"], positions[i]) {
+// -- Operations
+
+pub fn insert(bf: BloomFilter, item: str) -> BloomFilter {
+    let h1 = hash1(item)
+    let h2 = hash2(item)
+    let mut bits = bf.bits
+    let mut i = 0
+
+    while i < bf.hash_count {
+        let combined = (h1 + i * h2) % bf.size
+        // Ensure positive index
+        let idx = if combined < 0 { -combined } else { combined }
+        bits[idx] = true
+        i = i + 1
+    }
+
+    BloomFilter {
+        bits: bits,
+        size: bf.size,
+        hash_count: bf.hash_count,
+    }
+}
+
+pub fn contains(bf: BloomFilter, item: str) -> Bool {
+    let h1 = hash1(item)
+    let h2 = hash2(item)
+    let mut i = 0
+
+    while i < bf.hash_count {
+        let combined = (h1 + i * h2) % bf.size
+        let idx = if combined < 0 { -combined } else { combined }
+        if !bf.bits[idx] {
             return false
         }
         i = i + 1
     }
-    return true
-}
 
-// -- Stats ----------------------------------------------------------
-
-pub fn popcount(bits: list) -> int {
-    let total = 0
-    let i = 0
-    while i < len(bits) {
-        let w = bits[i]
-        while w != 0 {
-            total = total + (w & 1)
-            w = w >> 1
-        }
-        i = i + 1
-    }
-    return total
-}
-
-/// Estimated fill ratio in [0, 1] rendered as parts-per-thousand so
-/// the return stays an int.
-pub fn fill_ppt(f: map) -> int {
-    if f["m"] == 0 { return 0 }
-    return (popcount(f["bits"]) * 1000) / f["m"]
-}
-
-// -- Union / intersect ----------------------------------------------
-
-pub fn union(a: map, b: map) -> map {
-    if a["m"] != b["m"] || a["k"] != b["k"] {
-        return nil
-    }
-    let out = new_filter(a["m"], a["k"])
-    let i = 0
-    while i < len(a["bits"]) {
-        out["bits"][i] = a["bits"][i] | b["bits"][i]
-        i = i + 1
-    }
-    out["count"] = a["count"] + b["count"]
-    return out
-}
-
-pub fn intersect(a: map, b: map) -> map {
-    if a["m"] != b["m"] || a["k"] != b["k"] {
-        return nil
-    }
-    let out = new_filter(a["m"], a["k"])
-    let i = 0
-    while i < len(a["bits"]) {
-        out["bits"][i] = a["bits"][i] & b["bits"][i]
-        i = i + 1
-    }
-    return out
+    true
 }
