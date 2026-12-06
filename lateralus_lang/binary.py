@@ -445,7 +445,26 @@ class Decompiler:
         if isinstance(node, Ident):
             return node.name
         if isinstance(node, BinOp):
-            return f"{self._expr(node.left)} {node.op} {self._expr(node.right)}"
+            PRECEDENCE = {
+                "|>": 1, "||": 2, "&&": 3, "|": 4, "^": 5, "&": 6,
+                "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+                "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11, "**": 12
+            }
+            left_str = self._expr(node.left)
+            right_str = self._expr(node.right)
+            p_parent = PRECEDENCE.get(node.op, 0)
+            
+            if isinstance(node.left, BinOp):
+                p_left = PRECEDENCE.get(node.left.op, 0)
+                if p_left < p_parent or (p_left == p_parent and node.op == "**"):
+                    left_str = f"({left_str})"
+            
+            if isinstance(node.right, BinOp):
+                p_right = PRECEDENCE.get(node.right.op, 0)
+                if p_right < p_parent or (p_right == p_parent and node.op != "**"):
+                    right_str = f"({right_str})"
+                    
+            return f"{left_str} {node.op} {right_str}"
         if isinstance(node, UnaryOp):
             return f"{node.op}{self._expr(node.operand)}"
         if isinstance(node, CallExpr):
