@@ -197,6 +197,45 @@ class TestRangePattern:
         assert match_pattern(0.5, p).matched
         assert not match_pattern(1.5, p).matched
 
+    @pytest.mark.parametrize("inclusive", [True, False])
+    @pytest.mark.parametrize("value", ["hello", None, [], {}, set(), 2 + 3j])
+    def test_non_orderable_subject_does_not_match(self, value, inclusive):
+        assert not match_pattern(value, Pattern.range_pat(1, 9, inclusive)).matched
+
+    @pytest.mark.parametrize("inclusive", [True, False])
+    def test_non_orderable_upper_bound_does_not_match(self, inclusive):
+        assert not match_pattern(5, Pattern.range_pat(1, "9", inclusive)).matched
+
+    def test_range_miss_reaches_default_arm(self):
+        result = (MatchExpr("hello")
+                  .arm(Pattern.range_pat(1, 9), lambda _: "small")
+                  .default(lambda: "other")
+                  .execute())
+        assert result == "other"
+
+    def test_range_miss_reaches_type_arm(self):
+        result = (MatchExpr("hello")
+                  .arm(Pattern.range_pat(1, 9), lambda _: "small")
+                  .arm(Pattern.type_pat("str"), lambda _: "text")
+                  .execute())
+        assert result == "text"
+
+    def test_range_miss_reaches_or_alternative(self):
+        pattern = Pattern.or_pat(Pattern.range_pat(1, 9), Pattern.literal("hello"))
+        assert match_pattern("hello", pattern).matched
+
+    def test_orderable_string_ranges_remain_supported(self):
+        assert match_pattern("m", Pattern.range_pat("a", "z")).matched
+        assert not match_pattern("z", Pattern.range_pat("a", "z", False)).matched
+
+    def test_other_comparison_errors_remain_visible(self):
+        class BrokenComparison:
+            def __lt__(self, other):
+                raise ValueError("comparison failed")
+
+        with pytest.raises(ValueError, match="comparison failed"):
+            match_pattern(BrokenComparison(), Pattern.range_pat(1, 9))
+
 
 # ---------------------------------------------------------------------------
 # List patterns
