@@ -57,7 +57,7 @@ fetch_unique_repos() {
     [ "${got:-0}" -lt 100 ] && break
     sleep 2   # be kind to secondary rate limits
   done
-  sort -u "$seen" | grep -c '^' || echo 0
+  sort -u "$seen" | awk 'END {print NR+0}'
   rm -f "$seen"
 }
 
