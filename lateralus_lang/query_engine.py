@@ -354,7 +354,7 @@ class Query:
         else:
             group = {}
             for r in rows:
-                key = tuple(r.get(k) for k in self._group_by_keys)
+                key = tuple(_get_field(r, k) for k in self._group_by_keys)
                 group.setdefault(key, []).append(r)
 
         result = []
@@ -378,7 +378,8 @@ class Query:
                 elif callable(agg_field):
                     vals = [agg_field(r) for r in group_rows]
                 else:
-                    vals = [r.get(agg_field) for r in group_rows if r.get(agg_field) is not None]
+                    vals = [_get_field(r, agg_field) for r in group_rows
+                            if _get_field(r, agg_field) is not None]
                 out[alias] = fn(vals)
             result.append(out)
         return result
