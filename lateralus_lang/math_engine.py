@@ -780,6 +780,8 @@ def trapezoidal_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
+    if n <= 0:
+        raise ValueError("n must be positive")
     h = (b - a) / n
     s = 0.5 * (f(a) + f(b))
     for i in range(1, n):
@@ -794,6 +796,8 @@ def simpson_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using Simpson's rule."""
+    if n <= 0:
+        raise ValueError("n must be positive")
     if n % 2 == 1:
         n += 1
     h = (b - a) / n
