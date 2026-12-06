@@ -99,10 +99,10 @@ function lz4_roundtrip(data) {
 }
 
 const BENCHMARK_INGEST = {
-  xxhash64: () => xxhash64(Buffer.from(Array.from({length: 256}, (_,i)=>i).concat(Array(8191).fill(0).flatMap((_,k)=>Array.from({length:256},(_,i)=>i))))).toString(),
-  lz4: () => lz4_roundtrip(Buffer.from(Array.from({length:256},(_,i)=>i))),
-  chacha20: () => chacha20_encrypt(1024*1024),
-  aho_corasick: () => aho_corasick(Array.from({length:1000},(_,i)=>"pat"+i), "x".repeat(1024*1024)),
+  xxhash64: () => { const b = Buffer.alloc(2 * 1024 * 1024); for (let i = 0; i < b.length; i++) b[i] = i & 0xFF; return xxhash64(b).toString(); },
+  lz4: () => { const b = Buffer.alloc(4 * 1024 * 1024); for (let i = 0; i < b.length; i++) b[i] = i & 0xFF; return lz4_roundtrip(b); },
+  chacha20: () => chacha20_encrypt(1024 * 1024),
+  aho_corasick: () => aho_corasick(Array.from({length:1000},(_,i)=>"pat"+i), "x".repeat(1024 * 1024)),
   radix_sort_u32: () => radix_sort_u32(Array.from({length:100000},(_,i)=>(Math.imul(i, 2654435761) >>> 0))).reduce((a,b)=>a+b,0) % 1000000007,
 };
 

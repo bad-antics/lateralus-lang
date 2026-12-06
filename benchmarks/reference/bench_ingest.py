@@ -109,7 +109,7 @@ def _qr(s, a, b, c, d):
     s[c] = (s[c] + s[d]) & 0xFFFFFFFF; s[b] ^= s[c]; s[b] = ((s[b] << 7) | (s[b] >> 25)) & 0xFFFFFFFF
 
 def chacha20_block(key32, counter, nonce):
-    c = "expand 32-byte k"
+    c = b"expand 32-byte k"
     s = [int.from_bytes(c[i:i+4], "little") for i in range(0, 16, 4)] + list(key32) + [counter] + list(nonce)
     w = s[:]
     for _ in range(10):
