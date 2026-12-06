@@ -254,9 +254,9 @@ class Parser:
     def _parse_import(self) -> ImportStmt:
         t = self._expect(TK.KW_IMPORT)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_segment()]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_segment())
         path = ".".join(parts)
         alias = None
         if self._match(TK.KW_AS):
@@ -1306,13 +1306,28 @@ class Parser:
 
     # -- v1.1 – from-import ----------------------------------------------------
 
+    def _parse_module_segment(self) -> str:
+        """Accept an identifier or a keyword as a module-path segment.
+
+        Keywords like ``async`` are tokenized as reserved tokens, but they may
+        still appear as stdlib module names (e.g. ``stdlib.async``). We only
+        relax this in import paths, not in general identifier positions.
+        """
+        tok = self._cur()
+        if tok.kind == TK.IDENT:
+            return self._advance().value
+        if tok.kind.name.startswith("KW_"):
+            return self._advance().value
+        self._err(f"expected identifier (got {tok.kind.name} {tok.value!r})", tok)
+        return ""  # unreachable
+
     def _parse_from_import(self) -> ImportStmt:
         """from stdlib.math import sqrt, PI"""
         t = self._expect(TK.KW_FROM)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_segment()]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_segment())
         path = ".".join(parts)
         self._expect(TK.KW_IMPORT, "expected 'import'")
         items: list = []
