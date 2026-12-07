@@ -169,6 +169,25 @@ class TestFFI:
         from lateralus_lang.ffi import _get_libm
         assert _get_libm().sin is not None
 
+    def test_windows_c_runtime_falls_back(self, monkeypatch):
+        import lateralus_lang.ffi as ffi
+
+        sentinel = object()
+        calls = []
+
+        def fake_cdll(name, *args, **kwargs):
+            calls.append(name)
+            if name == "msvcrt":
+                raise OSError("not present")
+            return sentinel
+
+        monkeypatch.setattr(ffi.os, "name", "nt")
+        monkeypatch.setattr(ffi.ctypes, "CDLL", fake_cdll)
+        monkeypatch.setattr(ffi, "_libc", None)
+
+        assert ffi._get_libc() is sentinel
+        assert calls == ["msvcrt", "ucrtbase"]
+
     def test_ffi_write_read_string(self):
         from lateralus_lang.ffi import ffi_free, ffi_read_string, ffi_write_string
         ptr = ffi_write_string("hello")
