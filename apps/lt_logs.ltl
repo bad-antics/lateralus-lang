@@ -1,0 +1,1393 @@
+// ===================================================================
+// apps/lt_logs.ltl  —  lt-logs: a log shipper in one file
+// -------------------------------------------------------------------
+// Reads log lines on stdin (logfmt, JSON, or syslog RFC 5424 — mixed
+// freely, detected per line), keeps the ones that match a small filter
+// expression, batches them into 1-minute rollups, and writes each
+// rollup as an LZ4-compressed JSON-lines file or a Parquet file,
+// optionally sealed with ChaCha20-Poly1305.
+//
+//   lateralus run apps/lt_logs.ltl [options] < app.log
+//
+// Every format and primitive comes from the stdlib:
+//   logfmt        logfmt lines               stdlib/logfmt.ltl
+//   regex         syslog header, `~` filter  stdlib/regex.ltl
+//   aho_corasick  `has(...)` filter          stdlib/aho_corasick.ltl
+//   lz4           compressed JSON lines      stdlib/lz4.ltl
+//   parquet       Parquet framing + Thrift   stdlib/parquet.ltl
+//   chacha20      AEAD keystream             stdlib/chacha20.ltl
+//   poly1305      AEAD tag                   stdlib/poly1305.ltl
+// JSON lines are read and written with the json_parse / json_encode
+// builtins (as stdlib/jwt.ltl and stdlib/http.ltl do).
+//
+// Run `lateralus run apps/lt_logs.ltl --help` for the options and the
+// filter language, and `... selftest` for the built-in checks.
+// ===================================================================
+
+import logfmt
+import regex
+import aho_corasick
+import lz4
+import parquet
+import chacha20
+import poly1305
+
+let VERSION = "0.1.0"
+
+let USAGE = "lt-logs " + VERSION + " - filter, roll up, and ship log lines\n\nusage:\n  lateralus run apps/lt_logs.ltl [options] < input.log\n  lateralus run apps/lt_logs.ltl cat [--key KEY] FILE\n  lateralus run apps/lt_logs.ltl decrypt --key KEY FILE > plain\n  lateralus run apps/lt_logs.ltl selftest\n\noptions:\n  --filter EXPR     keep only lines matching EXPR (repeatable; all must match)\n  --format F        rollup format: jsonl (LZ4-compressed JSON lines, default)\n                    or parquet\n  --out DIR         directory for rollup files (default: .); '-' writes plain\n                    JSON lines to stdout instead of files\n  --key KEY         seal each rollup with ChaCha20-Poly1305; KEY is 64 hex\n                    chars, or @PATH to read it from a file\n  --input F         auto (default; detected per line), logfmt, json, syslog\n  --window SECS     rollup width in seconds (default 60)\n\nfilter expressions:\n  level=error                field equals value\n  status!=200                field differs from value\n  msg~\"time(d)?out\"          regex search in a field\n  ~\"^GET /api\"               regex search in the whole raw line\n  has(panic, \"out of memory\") line contains any of the words (Aho-Corasick)\n  msg has(oom, killed)       ... same, within one field\n  a and b, a or b, not a, ( ... )\n\n  Fields: level (lowercased; err -> error, warning -> warn), msg, format, ts,\n  plus every key of the parsed line (syslog adds host, app, procid, msgid,\n  facility and SD params as sdid.name). Values with spaces or ()=!~,\n  need double quotes.\n\noutput:\n  One file per closed window, named lt-logs-<window start>-<seq>.<ext>\n  (.jsonl.lz4 or .parquet, + .enc when sealed), and one JSON summary line\n  per file on stdout. Sealed file layout: \"LTLE\" 0x01 | nonce(12) |\n  ciphertext | tag(16), with the first 5 bytes as associated data."
+
+// ===================================================================
+// Small helpers
+// ===================================================================
+
+// Growable byte buffer backed by a map (list appends in a loop are O(n^2)).
+fn buf_new() -> map {
+    let b = {}
+    b["b"] = []
+    b["n"] = 0
+    return b
+}
+
+fn buf_extend(b: map, xs: list) {
+    b["b"] = b["b"] + xs
+    b["n"] = b["n"] + len(xs)
+}
+
+fn buf_bytes(b: map) -> list {
+    return b["b"]
+}
+
+fn zeros(n: int) -> list {
+    if n <= 0 { return [] }
+    let z = [0]
+    while len(z) < n { z = z + z }
+    return slice(z, 0, n)
+}
+
+fn le32(v: int) -> list {
+    if v < 0 { v = v + 4294967296 }
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]
+}
+
+fn le64(v: int) -> list {
+    if v < 0 { v = v + 18446744073709551616 }
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff,
+            (v >> 32) & 0xff, (v >> 40) & 0xff, (v >> 48) & 0xff, (v >> 56) & 0xff]
+}
+
+fn hex_digit(c: str) -> int {
+    if c >= "0" && c <= "9" { return ord(c) - ord("0") }
+    if c >= "a" && c <= "f" { return ord(c) - ord("a") + 10 }
+    if c >= "A" && c <= "F" { return ord(c) - ord("A") + 10 }
+    return -1
+}
+
+fn hex_to_bytes(s: str) -> list {
+    let out = []
+    let i = 0
+    while i + 1 < len(s) {
+        let hi = hex_digit(char_at(s, i))
+        let lo = hex_digit(char_at(s, i + 1))
+        if hi < 0 || lo < 0 { return nil }
+        out = out + [(hi * 16) + lo]
+        i = i + 2
+    }
+    if len(s) % 2 != 0 { return nil }
+    return out
+}
+
+fn bytes_to_hex(b: list) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i = 0
+    while i < len(b) {
+        out = out + char_at(digits, (b[i] >> 4) & 0x0f)
+        out = out + char_at(digits, b[i] & 0x0f)
+        i = i + 1
+    }
+    return out
+}
+
+fn pad2(n: int) -> str {
+    if n < 10 { return "0" + str(n) }
+    return str(n)
+}
+
+// ===================================================================
+// Time: RFC 3339 <-> epoch milliseconds (Howard Hinnant's civil dates)
+// ===================================================================
+
+fn days_from_civil(y: int, m: int, d: int) -> int {
+    let yy = y
+    if m <= 2 { yy = yy - 1 }
+    let era = idiv(yy, 400)
+    if yy < 0 && yy % 400 != 0 { era = era - 1 }
+    let yoe = yy - era * 400
+    let mp = (m + 9) % 12
+    let doy = idiv(153 * mp + 2, 5) + d - 1
+    let doe = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: int) -> list {
+    let zz = z + 719468
+    let era = idiv(zz, 146097)
+    if zz < 0 && zz % 146097 != 0 { era = era - 1 }
+    let doe = zz - era * 146097
+    let yoe = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp = idiv(5 * doy + 2, 153)
+    let d = doy - idiv(153 * mp + 2, 5) + 1
+    let m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    if m <= 2 { y = y + 1 }
+    return [y, m, d]
+}
+
+fn digits_at(s: str, pos: int, count: int) -> int {
+    let v = 0
+    let i = 0
+    while i < count {
+        let c = char_at(s, pos + i)
+        if c < "0" || c > "9" { return -1 }
+        v = v * 10 + (ord(c) - ord("0"))
+        i = i + 1
+    }
+    return v
+}
+
+// Parse "2026-11-30T10:00:01Z", ".123" fractions, "+02:00" offsets.
+// Returns epoch milliseconds, or -1 when the shape is wrong.
+fn parse_rfc3339(s: str) -> int {
+    if len(s) < 20 { return -1 }
+    if char_at(s, 4) != "-" || char_at(s, 7) != "-"
+       || (char_at(s, 10) != "T" && char_at(s, 10) != " ")
+       || char_at(s, 13) != ":" || char_at(s, 16) != ":" { return -1 }
+    let year = digits_at(s, 0, 4)
+    let month = digits_at(s, 5, 2)
+    let day = digits_at(s, 8, 2)
+    let hour = digits_at(s, 11, 2)
+    let min = digits_at(s, 14, 2)
+    let sec = digits_at(s, 17, 2)
+    if year < 0 || month < 1 || month > 12 || day < 1 || day > 31
+       || hour < 0 || hour > 23 || min < 0 || min > 59 || sec < 0 || sec > 60 {
+        return -1
+    }
+    let ms = 0
+    let pos = 19
+    if pos < len(s) && char_at(s, pos) == "." {
+        pos = pos + 1
+        let start = pos
+        while pos < len(s) && char_at(s, pos) >= "0" && char_at(s, pos) <= "9" {
+            pos = pos + 1
+        }
+        let frac = slice(s, start, pos)
+        while len(frac) < 3 { frac = frac + "0" }
+        ms = digits_at(frac, 0, 3)
+    }
+    let offset_min = 0
+    if pos < len(s) && char_at(s, pos) == "Z" {
+        pos = pos + 1
+    } elif pos < len(s) && (char_at(s, pos) == "+" || char_at(s, pos) == "-") {
+        let sign = 1
+        if char_at(s, pos) == "-" { sign = 0 - 1 }
+        let oh = digits_at(s, pos + 1, 2)
+        let om = digits_at(s, pos + 4, 2)
+        if oh < 0 || om < 0 { return -1 }
+        offset_min = sign * (oh * 60 + om)
+    } else {
+        return -1
+    }
+    let days = days_from_civil(year, month, day)
+    let secs = days * 86400 + hour * 3600 + min * 60 + sec - offset_min * 60
+    return secs * 1000 + ms
+}
+
+fn format_iso_ms(ts: int) -> str {
+    let days = idiv(ts, 86400000)
+    let rem = ts - days * 86400000
+    if rem < 0 { days = days - 1; rem = rem + 86400000 }
+    let ymd = civil_from_days(days)
+    let hh = idiv(rem, 3600000)
+    let mm = idiv(rem - hh * 3600000, 60000)
+    let ss = idiv(rem - hh * 3600000 - mm * 60000, 1000)
+    let ms = rem - hh * 3600000 - mm * 60000 - ss * 1000
+    let ms3 = str(ms)
+    while len(ms3) < 3 { ms3 = "0" + ms3 }
+    return str(ymd[0]) + "-" + pad2(ymd[1]) + "-" + pad2(ymd[2])
+         + "T" + pad2(hh) + ":" + pad2(mm) + ":" + pad2(ss) + "." + ms3 + "Z"
+}
+
+// Compact form for file names: 20261130T100000Z
+fn format_compact(ts: int) -> str {
+    let iso = format_iso_ms(ts)
+    return slice(iso, 0, 4) + slice(iso, 5, 7) + slice(iso, 8, 10)
+         + "T" + slice(iso, 11, 13) + slice(iso, 14, 16) + slice(iso, 17, 19) + "Z"
+}
+
+// ===================================================================
+// Records: one parsed line -> {ts, level, msg, format, fields, raw}
+// ===================================================================
+
+fn normalize_level(lvl: str) -> str {
+    let l = str_lower(lvl)
+    if l == "err" { return "error" }
+    if l == "warning" { return "warn" }
+    if l == "emerg" || l == "alert" { return "fatal" }
+    if l == "notice" { return "info" }
+    return l
+}
+
+fn severity_level(sev: int) -> str {
+    if sev == 0 || sev == 1 { return "fatal" }
+    if sev == 2 { return "crit" }
+    if sev == 3 { return "error" }
+    if sev == 4 { return "warn" }
+    if sev == 5 || sev == 6 { return "info" }
+    return "debug"
+}
+
+fn new_record(ts: int, level: str, msg: str, format: str, fields: map, raw: str) -> map {
+    let r = {}
+    r["ts"] = ts
+    r["level"] = level
+    r["msg"] = msg
+    r["format"] = format
+    r["fields"] = fields
+    r["raw"] = raw
+    return r
+}
+
+fn now_ms() -> int {
+    return (unix_time() * 1000) as int
+}
+
+fn field_str(fields: map, key: str) -> str {
+    if contains(fields, key) {
+        let v = fields[key]
+        if v == nil { return "" }
+        return str(v)
+    }
+    return ""
+}
+
+// Drop the reserved keys from the fields map: ts / level / msg already
+// have their own slots in the record (and in the JSON/parquet output).
+fn drop_reserved(fields: map) {
+    let reserved = ["ts", "time", "timestamp", "@timestamp",
+                    "level", "severity", "msg", "message"]
+    let i = 0
+    while i < len(reserved) {
+        if contains(fields, reserved[i]) { map_del(fields, reserved[i]) }
+        i = i + 1
+    }
+}
+
+// -- logfmt ------------------------------------------------------------
+
+fn parse_logfmt_line(line: str) -> map {
+    // A logfmt line is key=value pairs; bare text with no `=` is not one.
+    if index_of(line, "=") < 0 { return nil }
+    let pairs = logfmt.parse(line)
+    let fields = {}
+    let i = 0
+    while i < len(pairs) {
+        let kv = pairs[i]
+        if len(kv) >= 2 { fields[kv[0]] = kv[1] }
+        i = i + 1
+    }
+    let ts = now_ms()
+    let raw_ts = field_str(fields, "ts")
+    if raw_ts == "" { raw_ts = field_str(fields, "time") }
+    if raw_ts == "" { raw_ts = field_str(fields, "timestamp") }
+    if raw_ts != "" {
+        let parsed = parse_rfc3339(raw_ts)
+        if parsed >= 0 { ts = parsed }
+    }
+    let level = normalize_level(field_str(fields, "level"))
+    if level == "" { level = normalize_level(field_str(fields, "severity")) }
+    let msg = field_str(fields, "msg")
+    if msg == "" { msg = field_str(fields, "message") }
+    drop_reserved(fields)
+    return new_record(ts, level, msg, "logfmt", fields, line)
+}
+
+// -- JSON ---------------------------------------------------------------
+
+fn parse_json_line(line: str) -> map {
+    let v = nil
+    try {
+        v = json_parse(line)
+    } recover * (e) {
+        return nil
+    }
+    if v == nil { return nil }
+    // A JSON array or scalar is not a log record.
+    let probe_ok = true
+    try {
+        let ks0 = keys(v)
+        if ks0 == nil { probe_ok = false }
+    } recover * (e) {
+        probe_ok = false
+    }
+    if !probe_ok { return nil }
+    if !contains(v, "ts") && !contains(v, "timestamp") && !contains(v, "time")
+       && !contains(v, "@timestamp") && !contains(v, "level")
+       && !contains(v, "severity") && !contains(v, "msg")
+       && !contains(v, "message") {
+        // Not an object we recognise as a log record.
+        return nil
+    }
+    let fields = {}
+    let ks = keys(v)
+    let i = 0
+    while i < len(ks) {
+        fields[ks[i]] = v[ks[i]]
+        i = i + 1
+    }
+    let ts = now_ms()
+    let raw_ts = field_str(fields, "ts")
+    if raw_ts == "" { raw_ts = field_str(fields, "timestamp") }
+    if raw_ts == "" { raw_ts = field_str(fields, "time") }
+    if raw_ts == "" { raw_ts = field_str(fields, "@timestamp") }
+    if raw_ts != "" {
+        let parsed = parse_rfc3339(raw_ts)
+        if parsed >= 0 {
+            ts = parsed
+        } else {
+            // Numeric epoch: seconds or milliseconds.
+            let num = 0
+            let is_num = true
+            let j = 0
+            while j < len(raw_ts) {
+                let c = char_at(raw_ts, j)
+                if (c < "0" || c > "9") && c != "." && c != "-" { is_num = false }
+                j = j + 1
+            }
+            if is_num {
+                num = (raw_ts as float) as int
+                if num > 1000000000000 { ts = num }
+                elif num > 1000000000 { ts = num * 1000 }
+            }
+        }
+    }
+    let level = normalize_level(field_str(fields, "level"))
+    if level == "" { level = normalize_level(field_str(fields, "severity")) }
+    let msg = field_str(fields, "msg")
+    if msg == "" { msg = field_str(fields, "message") }
+    drop_reserved(fields)
+    return new_record(ts, level, msg, "json", fields, line)
+}
+
+// -- syslog RFC 5424 ----------------------------------------------------
+//   <pri>version ts host app procid msgid [sd...] msg
+// Header fields are split by scanning for spaces (no regex needed);
+// structured-data params land in fields as sdid.name.
+
+fn parse_syslog_line(line: str) -> map {
+    if !str_starts_with(line, "<") { return nil }
+    let gt = index_of(line, ">")
+    if gt < 0 { return nil }
+    let pri = slice(line, 1, gt) as int
+    let rest = slice(line, gt + 1, len(line))
+    let parts = str_split(rest, " ")
+    // parts: version ts host app procid msgid [sd...] msg-words...
+    if len(parts) < 7 { return nil }
+    let version = parts[0]
+    if version != "1" { return nil }
+    let ts_raw = parts[1]
+    let ts = parse_rfc3339(ts_raw)
+    if ts < 0 { ts = now_ms() }
+    let fields = {}
+    fields["host"] = parts[2]
+    fields["app"] = parts[3]
+    fields["procid"] = parts[4]
+    fields["msgid"] = parts[5]
+    fields["facility"] = str(idiv(pri, 8))
+    let sev = pri % 8
+    let level = severity_level(sev)
+    // Structured data: everything from parts[6] up to the first token
+    // that is not part of an [...] element; the rest is the message.
+    let msg = ""
+    let i = 6
+    let sd_done = false
+    while i < len(parts) && !sd_done {
+        let tok = parts[i]
+        if tok == "-" {
+            i = i + 1
+            sd_done = true
+        } elif str_starts_with(tok, "[") {
+            // One SD element may span several space-separated tokens
+            // (params contain spaces inside quotes), so re-join until
+            // the closing bracket.
+            let elem = tok
+            while !str_ends_with(elem, "]") && i + 1 < len(parts) {
+                i = i + 1
+                elem = elem + " " + parts[i]
+            }
+            parse_sd_element(elem, fields)
+            i = i + 1
+            if i >= len(parts) { sd_done = true }
+        } else {
+            sd_done = true
+        }
+    }
+    let words = []
+    while i < len(parts) {
+        words = words + [parts[i]]
+        i = i + 1
+    }
+    msg = str_join(words, " ")
+    return new_record(ts, level, msg, "syslog", fields, line)
+}
+
+// "[exampleSDID@32473 iut=\"3\" eventSource=\"x\"]" -> fields["exampleSDID@32473.iut"] = "3"
+fn parse_sd_element(elem: str, fields: map) {
+    if len(elem) < 2 { return }
+    let inner = slice(elem, 1, len(elem) - 1)
+    let sp = index_of(inner, " ")
+    if sp < 0 { return }
+    let sdid = slice(inner, 0, sp)
+    let rest = slice(inner, sp + 1, len(inner))
+    let i = 0
+    while i < len(rest) {
+        while i < len(rest) && char_at(rest, i) == " " { i = i + 1 }
+        if i >= len(rest) { return }
+        let eq = index_of(slice(rest, i, len(rest)), "=")
+        if eq < 0 { return }
+        let key = slice(rest, i, i + eq)
+        let vstart = i + eq + 1
+        let value = ""
+        if vstart < len(rest) && char_at(rest, vstart) == "\"" {
+            let vend = index_of(slice(rest, vstart + 1, len(rest)), "\"")
+            if vend < 0 { return }
+            value = slice(rest, vstart + 1, vstart + 1 + vend)
+            i = vstart + 1 + vend + 1
+        } else {
+            let sp2 = index_of(slice(rest, vstart, len(rest)), " ")
+            if sp2 < 0 {
+                value = slice(rest, vstart, len(rest))
+                i = len(rest)
+            } else {
+                value = slice(rest, vstart, vstart + sp2)
+                i = vstart + sp2
+            }
+        }
+        fields[sdid + "." + key] = value
+    }
+}
+
+// -- dispatch ------------------------------------------------------------
+
+fn detect_format(line: str) -> str {
+    if str_starts_with(line, r"{") { return "json" }
+    if str_starts_with(line, "<") { return "syslog" }
+    return "logfmt"
+}
+
+fn parse_line(line: str, forced: str) -> map {
+    let fmt = forced
+    if fmt == "auto" { fmt = detect_format(line) }
+    if fmt == "json" {
+        let r = parse_json_line(line)
+        if r != nil { return r }
+        return nil
+    }
+    if fmt == "syslog" {
+        let r = parse_syslog_line(line)
+        if r != nil { return r }
+        return nil
+    }
+    return parse_logfmt_line(line)
+}
+
+// ===================================================================
+// Filter DSL: level=error, status!=200, msg~"re", ~"re", has(a, b),
+// msg has(a, b), and / or / not / ( ... )
+// AST nodes are lists: ["and", l, r] ["or", l, r] ["not", x]
+// ["eq", field, value] ["ne", field, value] ["re", field, pattern]
+// ["reline", pattern] ["has", field, words]
+// ===================================================================
+
+fn is_word_char(c: str) -> bool {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+        || (c >= "0" && c <= "9") || c == "_" || c == "-" || c == "." || c == "@"
+}
+
+// Tokens are [kind, value]; kinds: word, str, op, lp, rp, comma, end.
+fn filter_tokens(expr: str) -> list {
+    let toks = []
+    let i = 0
+    let n = len(expr)
+    while i < n {
+        let c = char_at(expr, i)
+        if c == " " || c == "\t" { i = i + 1 }
+        elif c == "(" { toks = toks + [["lp", "("]]; i = i + 1 }
+        elif c == ")" { toks = toks + [["rp", ")"]]; i = i + 1 }
+        elif c == "," { toks = toks + [["comma", ","]]; i = i + 1 }
+        elif c == "=" { toks = toks + [["op", "="]]; i = i + 1 }
+        elif c == "!" {
+            if i + 1 < n && char_at(expr, i + 1) == "=" {
+                toks = toks + [["op", "!="]]; i = i + 2
+            } else {
+                return nil
+            }
+        }
+        elif c == "~" { toks = toks + [["op", "~"]]; i = i + 1 }
+        elif c == "\"" {
+            let j = i + 1
+            let val = ""
+            while j < n && char_at(expr, j) != "\"" {
+                if char_at(expr, j) == "\\" && j + 1 < n {
+                    j = j + 1
+                    val = val + char_at(expr, j)
+                } else {
+                    val = val + char_at(expr, j)
+                }
+                j = j + 1
+            }
+            if j >= n { return nil }
+            toks = toks + [["str", val]]
+            i = j + 1
+        }
+        elif is_word_char(c) {
+            let j = i
+            let w = ""
+            while j < n && is_word_char(char_at(expr, j)) {
+                w = w + char_at(expr, j)
+                j = j + 1
+            }
+            toks = toks + [["word", w]]
+            i = j
+        }
+        else { return nil }
+    }
+    toks = toks + [["end", ""]]
+    return toks
+}
+
+// Recursive-descent parser over the token list; state kept in a map.
+fn fp_peek(p: map) -> list {
+    return p["toks"][p["pos"]]
+}
+
+fn fp_next(p: map) -> list {
+    let t = p["toks"][p["pos"]]
+    p["pos"] = p["pos"] + 1
+    return t
+}
+
+fn fp_expect(p: map, kind: str) -> bool {
+    let t = fp_peek(p)
+    if t[0] != kind { return false }
+    p["pos"] = p["pos"] + 1
+    return true
+}
+
+fn fp_parse_expr(p: map) -> list {
+    return fp_parse_or(p)
+}
+
+fn fp_parse_or(p: map) -> list {
+    let left = fp_parse_and(p)
+    if left == nil { return nil }
+    while true {
+        let t = fp_peek(p)
+        if t[0] == "word" && str_lower(t[1]) == "or" {
+            p["pos"] = p["pos"] + 1
+            let right = fp_parse_and(p)
+            if right == nil { return nil }
+            left = ["or", left, right]
+        } else {
+            return left
+        }
+    }
+}
+
+fn fp_parse_and(p: map) -> list {
+    let left = fp_parse_not(p)
+    if left == nil { return nil }
+    while true {
+        let t = fp_peek(p)
+        if t[0] == "word" && str_lower(t[1]) == "and" {
+            p["pos"] = p["pos"] + 1
+            let right = fp_parse_not(p)
+            if right == nil { return nil }
+            left = ["and", left, right]
+        } else {
+            return left
+        }
+    }
+}
+
+fn fp_parse_not(p: map) -> list {
+    let t = fp_peek(p)
+    if t[0] == "word" && str_lower(t[1]) == "not" {
+        p["pos"] = p["pos"] + 1
+        let inner = fp_parse_not(p)
+        if inner == nil { return nil }
+        return ["not", inner]
+    }
+    return fp_parse_atom(p)
+}
+
+fn fp_parse_value(p: map) -> str {
+    let t = fp_next(p)
+    if t[0] == "str" || t[0] == "word" { return t[1] }
+    return nil
+}
+
+fn fp_parse_words(p: map) -> list {
+    // Parses "(w1, w2, ...)" after `has`; returns the word list or nil.
+    if !fp_expect(p, "lp") { return nil }
+    let words = []
+    while true {
+        let t = fp_next(p)
+        if t[0] != "str" && t[0] != "word" { return nil }
+        words = words + [t[1]]
+        let nx = fp_peek(p)
+        if nx[0] == "comma" {
+            p["pos"] = p["pos"] + 1
+        } elif nx[0] == "rp" {
+            p["pos"] = p["pos"] + 1
+            return words
+        } else {
+            return nil
+        }
+    }
+}
+
+fn fp_parse_atom(p: map) -> list {
+    let t = fp_peek(p)
+    if t[0] == "lp" {
+        p["pos"] = p["pos"] + 1
+        let inner = fp_parse_expr(p)
+        if inner == nil { return nil }
+        if !fp_expect(p, "rp") { return nil }
+        return inner
+    }
+    if t[0] == "op" && t[1] == "~" {
+        p["pos"] = p["pos"] + 1
+        let pat = fp_parse_value(p)
+        if pat == nil { return nil }
+        return ["reline", pat]
+    }
+    if t[0] == "word" && str_lower(t[1]) == "has" {
+        p["pos"] = p["pos"] + 1
+        let words = fp_parse_words(p)
+        if words == nil { return nil }
+        return ["has", "", words]
+    }
+    if t[0] != "word" { return nil }
+    let field = t[1]
+    p["pos"] = p["pos"] + 1
+    let nx = fp_peek(p)
+    if nx[0] == "word" && str_lower(nx[1]) == "has" {
+        p["pos"] = p["pos"] + 1
+        let words = fp_parse_words(p)
+        if words == nil { return nil }
+        return ["has", field, words]
+    }
+    if nx[0] != "op" { return nil }
+    let op = nx[1]
+    p["pos"] = p["pos"] + 1
+    let val = fp_parse_value(p)
+    if val == nil { return nil }
+    if op == "=" { return ["eq", field, val] }
+    if op == "!=" { return ["ne", field, val] }
+    if op == "~" { return ["re", field, val] }
+    return nil
+}
+
+fn parse_filter(expr: str) -> list {
+    let toks = filter_tokens(expr)
+    if toks == nil { return nil }
+    let p = {}
+    p["toks"] = toks
+    p["pos"] = 0
+    let node = fp_parse_expr(p)
+    if node == nil { return nil }
+    if fp_peek(p)[0] != "end" { return nil }
+    return node
+}
+
+// -- evaluation ----------------------------------------------------------
+
+fn record_field(r: map, field: str) -> str {
+    if field == "level" { return r["level"] }
+    if field == "msg" { return r["msg"] }
+    if field == "format" { return r["format"] }
+    if field == "ts" { return format_iso_ms(r["ts"]) }
+    let fields = r["fields"]
+    if contains(fields, field) {
+        let v = fields[field]
+        if v == nil { return "" }
+        return str(v)
+    }
+    return ""
+}
+
+fn eval_filter(node: list, r: map) -> bool {
+    let op = node[0]
+    if op == "and" { return eval_filter(node[1], r) && eval_filter(node[2], r) }
+    if op == "or" { return eval_filter(node[1], r) || eval_filter(node[2], r) }
+    if op == "not" { return !eval_filter(node[1], r) }
+    if op == "eq" { return record_field(r, node[1]) == node[2] }
+    if op == "ne" { return record_field(r, node[1]) != node[2] }
+    if op == "re" { return regex.is_match(node[2], record_field(r, node[1])) }
+    if op == "reline" { return regex.is_match(node[1], r["raw"]) }
+    if op == "has" {
+        let auto = node[3]
+        if node[1] == "" { return aho_corasick.contains_any(auto, r["raw"]) }
+        return aho_corasick.contains_any(auto, record_field(r, node[1]))
+    }
+    return false
+}
+
+// `has(...)` needs its Aho-Corasick automaton built once: walk the AST
+// and replace each ["has", field, words] with ["has", field, words, auto].
+fn prepare_filter(node: list) -> list {
+    let op = node[0]
+    if op == "and" || op == "or" {
+        return [op, prepare_filter(node[1]), prepare_filter(node[2])]
+    }
+    if op == "not" { return ["not", prepare_filter(node[1])] }
+    if op == "has" {
+        return ["has", node[1], node[2], aho_corasick.build(node[2])]
+    }
+    return node
+}
+
+// ===================================================================
+// ChaCha20-Poly1305 AEAD (RFC 8439 section 2.8)
+// Sealed file layout: "LTLE" 0x01 | nonce(12) | ciphertext | tag(16),
+// with the 5-byte header as associated data.
+// ===================================================================
+
+fn pad16(n: int) -> list {
+    return zeros((16 - n % 16) % 16)
+}
+
+fn aead_tag(key: list, nonce: list, aad: list, ct: list) -> list {
+    let otk = slice(chacha20.block(key, nonce, 0), 0, 32)
+    let mac_data = aad + pad16(len(aad)) + ct + pad16(len(ct))
+                 + le64(len(aad)) + le64(len(ct))
+    return poly1305.mac(otk, mac_data)
+}
+
+// ciphertext ‖ 16-byte tag
+fn aead_seal(key: list, nonce: list, aad: list, pt: list) -> list {
+    let ct = chacha20.xor(key, nonce, 1, pt)
+    return ct + aead_tag(key, nonce, aad, ct)
+}
+
+// plaintext, or nil if the tag does not verify
+fn aead_open(key: list, nonce: list, aad: list, sealed: list) -> list {
+    if len(sealed) < 16 { return nil }
+    let ct = slice(sealed, 0, len(sealed) - 16)
+    let tag = slice(sealed, len(sealed) - 16, len(sealed))
+    if !poly1305.verify(aead_tag(key, nonce, aad, ct), tag) { return nil }
+    return chacha20.xor(key, nonce, 1, ct)
+}
+
+let SEAL_MAGIC = [0x4C, 0x54, 0x4C, 0x45, 0x01]   // "LTLE" v1
+
+fn seal_bytes(key: list, payload: list) -> list {
+    let nonce = bytes_of(random_bytes(12))
+    return SEAL_MAGIC + nonce + aead_seal(key, nonce, SEAL_MAGIC, payload)
+}
+
+fn open_sealed(key: list, b: list) -> list {
+    if len(b) < 5 + 12 + 16 || slice(b, 0, 5) != SEAL_MAGIC { return nil }
+    return aead_open(key, slice(b, 5, 17), SEAL_MAGIC, slice(b, 17, len(b)))
+}
+
+// ===================================================================
+// Parquet writer (Thrift compact protocol, via stdlib/parquet.ltl)
+// One row group, five columns, PLAIN encoding, UNCOMPRESSED:
+//   ts      INT64   converted TIMESTAMP_MILLIS
+//   level   BYTE_ARRAY UTF8
+//   msg     BYTE_ARRAY UTF8
+//   format  BYTE_ARRAY UTF8
+//   fields  BYTE_ARRAY UTF8 (the fields map as JSON)
+// ===================================================================
+
+let TC_I32 = 5
+let TC_I64 = 6
+let TC_BINARY = 8
+let TC_LIST = 9
+let TC_STRUCT = 12
+
+let CONVERTED_UTF8 = 0
+let CONVERTED_TIMESTAMP_MILLIS = 9
+
+// Thrift compact struct writer: {"b": bytes, "last": last field id}.
+fn tw_new() -> map {
+    let w = {}
+    w["b"] = []
+    w["last"] = 0
+    return w
+}
+
+fn tw_field(w: map, id: int, ttype: int) {
+    let delta = id - w["last"]
+    if delta > 0 && delta <= 15 {
+        w["b"] = w["b"] + [(delta << 4) | ttype]
+    } else {
+        w["b"] = w["b"] + [ttype] + parquet.thrift_varint_i32(id)
+    }
+    w["last"] = id
+}
+
+fn tw_i32(w: map, id: int, v: int) {
+    tw_field(w, id, TC_I32)
+    w["b"] = w["b"] + parquet.thrift_varint_i32(v)
+}
+
+fn tw_i64(w: map, id: int, v: int) {
+    tw_field(w, id, TC_I64)
+    w["b"] = w["b"] + parquet.thrift_varint_i64(v)
+}
+
+fn tw_string(w: map, id: int, s: str) {
+    tw_field(w, id, TC_BINARY)
+    w["b"] = w["b"] + parquet.thrift_string(s)
+}
+
+fn tw_struct(w: map, id: int, encoded: list) {
+    tw_field(w, id, TC_STRUCT)
+    w["b"] = w["b"] + encoded
+}
+
+fn tc_list_header(size: int, elem_type: int) -> list {
+    if size < 15 { return [(size << 4) | elem_type] }
+    return [0xF0 | elem_type] + parquet.thrift_uvarint(size)
+}
+
+// `encoded` is the already-encoded elements, concatenated.
+fn tw_list(w: map, id: int, elem_type: int, size: int, encoded: list) {
+    tw_field(w, id, TC_LIST)
+    w["b"] = w["b"] + tc_list_header(size, elem_type) + encoded
+}
+
+fn tw_end(w: map) -> list {
+    return w["b"] + [0]
+}
+
+fn pq_schema_leaf(name: str, ptype: int, converted: int) -> list {
+    let w = tw_new()
+    tw_i32(w, 1, ptype)        // type
+    tw_i32(w, 3, 0)            // repetition_type = REQUIRED
+    tw_string(w, 4, name)      // name
+    tw_i32(w, 6, converted)    // converted_type
+    return tw_end(w)
+}
+
+// PLAIN encoding of one column's values.
+fn pq_plain(values: list, ptype: int) -> list {
+    let out = buf_new()
+    let i = 0
+    while i < len(values) {
+        if ptype == parquet.type_int64() {
+            buf_extend(out, le64(values[i]))
+        } else {
+            let b = bytes_of(values[i])
+            buf_extend(out, le32(len(b)))
+            buf_extend(out, b)
+        }
+        i = i + 1
+    }
+    return buf_bytes(out)
+}
+
+fn pq_page_header(num_values: int, size: int) -> list {
+    let dph = tw_new()
+    tw_i32(dph, 1, num_values)
+    tw_i32(dph, 2, parquet.enc_plain())
+    tw_i32(dph, 3, parquet.enc_rle())    // definition levels (none: REQUIRED)
+    tw_i32(dph, 4, parquet.enc_rle())    // repetition levels (none)
+    let w = tw_new()
+    tw_i32(w, 1, 0)                      // PageType DATA_PAGE
+    tw_i32(w, 2, size)                   // uncompressed_page_size
+    tw_i32(w, 3, size)                   // compressed_page_size
+    tw_struct(w, 5, tw_end(dph))         // data_page_header
+    return tw_end(w)
+}
+
+fn parquet_rollup(records: list) -> list {
+    let names = ["ts", "level", "msg", "format", "fields"]
+    let ptypes = [parquet.type_int64(), parquet.type_byte_array(), parquet.type_byte_array(),
+                  parquet.type_byte_array(), parquet.type_byte_array()]
+    let converted = [CONVERTED_TIMESTAMP_MILLIS, CONVERTED_UTF8, CONVERTED_UTF8,
+                     CONVERTED_UTF8, CONVERTED_UTF8]
+    let nrows = len(records)
+    let body = buf_new()
+    let chunks = []
+    let total = 0
+    let c = 0
+    while c < len(names) {
+        let vals = []
+        let i = 0
+        while i < nrows {
+            let r = records[i]
+            if c == 0 { vals = vals + [r["ts"]] }
+            elif c == 4 { vals = vals + [json_encode(r["fields"])] }
+            else { vals = vals + [r[names[c]]] }
+            i = i + 1
+        }
+        let data = pq_plain(vals, ptypes[c])
+        let ph = pq_page_header(nrows, len(data))
+        let offset = 4 + body["n"]          // 4 = leading "PAR1"
+        buf_extend(body, ph)
+        buf_extend(body, data)
+        let chunk_size = len(ph) + len(data)
+        total = total + chunk_size
+
+        let md = tw_new()
+        tw_i32(md, 1, ptypes[c])
+        tw_list(md, 2, TC_I32, 2, parquet.thrift_varint_i32(parquet.enc_plain())
+                                 + parquet.thrift_varint_i32(parquet.enc_rle()))
+        tw_list(md, 3, TC_BINARY, 1, parquet.thrift_string(names[c]))
+        tw_i32(md, 4, parquet.comp_uncompressed())
+        tw_i64(md, 5, nrows)
+        tw_i64(md, 6, chunk_size)
+        tw_i64(md, 7, chunk_size)
+        tw_i64(md, 9, offset)               // data_page_offset
+        let cc = tw_new()
+        tw_i64(cc, 2, offset)               // file_offset
+        tw_struct(cc, 3, tw_end(md))
+        chunks = chunks + tw_end(cc)
+        c = c + 1
+    }
+
+    let rg = tw_new()
+    tw_list(rg, 1, TC_STRUCT, len(names), chunks)
+    tw_i64(rg, 2, total)
+    tw_i64(rg, 3, nrows)
+
+    let root = tw_new()
+    tw_string(root, 4, "schema")
+    tw_i32(root, 5, len(names))
+    let schema = tw_end(root)
+    let k = 0
+    while k < len(names) {
+        schema = schema + pq_schema_leaf(names[k], ptypes[k], converted[k])
+        k = k + 1
+    }
+
+    let fm = tw_new()
+    tw_i32(fm, 1, 1)                                   // version
+    tw_list(fm, 2, TC_STRUCT, len(names) + 1, schema)  // schema
+    tw_i64(fm, 3, nrows)                               // num_rows
+    tw_list(fm, 4, TC_STRUCT, 1, tw_end(rg))           // row_groups
+    tw_string(fm, 6, "lt-logs " + VERSION + " (Lateralus)")
+    return parquet.assemble_file(buf_bytes(body), tw_end(fm))
+}
+
+// ===================================================================
+// Rollups
+// ===================================================================
+
+fn record_json(r: map) -> str {
+    let o = {}
+    o["ts"] = format_iso_ms(r["ts"])
+    o["level"] = r["level"]
+    o["msg"] = r["msg"]
+    o["format"] = r["format"]
+    o["fields"] = r["fields"]
+    return json_encode(o)
+}
+
+fn window_start(ts: int, width_ms: int) -> int {
+    return ts - (ts % width_ms)
+}
+
+fn new_shipper(cfg: map) -> map {
+    let s = {}
+    s["cfg"] = cfg
+    s["windows"] = {}      // window start ms -> list of records
+    s["keys"] = []         // window starts, in arrival order
+    s["lines"] = 0
+    s["matched"] = 0
+    s["skipped"] = 0
+    s["rollups"] = 0
+    s["seq"] = 0
+    return s
+}
+
+fn ship_record(s: map, r: map) {
+    let cfg = s["cfg"]
+    let width = cfg["window_ms"]
+    let start = window_start(r["ts"], width)
+    let windows = s["windows"]
+    if !contains(windows, start) {
+        windows[start] = []
+        s["keys"] = s["keys"] + [start]
+    }
+    windows[start] = windows[start] + [r]
+}
+
+fn emit_rollup(s: map, start: int, records: list) {
+    let cfg = s["cfg"]
+    let width = cfg["window_ms"]
+    let levels = {}
+    let i = 0
+    while i < len(records) {
+        let lv = records[i]["level"]
+        if lv == "" { lv = "none" }
+        if contains(levels, lv) { levels[lv] = levels[lv] + 1 }
+        else { levels[lv] = 1 }
+        i = i + 1
+    }
+    let summary = {}
+    summary["window_start"] = format_iso_ms(start)
+    summary["window_end"] = format_iso_ms(start + width)
+    summary["records"] = len(records)
+    summary["levels"] = levels
+
+    if cfg["out"] == "-" {
+        let j = 0
+        while j < len(records) {
+            stdout_write(record_json(records[j]) + "\n")
+            j = j + 1
+        }
+        eprintln(json_encode(summary))
+        s["rollups"] = s["rollups"] + 1
+        return
+    }
+
+    let payload = []
+    let ext = ""
+    if cfg["format"] == "parquet" {
+        payload = parquet_rollup(records)
+        ext = ".parquet"
+    } else {
+        let lines = buf_new()
+        let j = 0
+        while j < len(records) {
+            buf_extend(lines, bytes_of(record_json(records[j]) + "\n"))
+            j = j + 1
+        }
+        payload = lz4.compress(buf_bytes(lines))
+        ext = ".jsonl.lz4"
+    }
+    if cfg["key"] != nil {
+        payload = seal_bytes(cfg["key"], payload)
+        ext = ext + ".enc"
+    }
+    let name = "lt-logs-" + format_compact(start) + "-" + str(s["seq"]) + ext
+    s["seq"] = s["seq"] + 1
+    let path = cfg["out"] + "/" + name
+    if cfg["out"] == "." { path = name }
+    write_bytes(path, payload)
+    summary["file"] = name
+    println(json_encode(summary))
+    s["rollups"] = s["rollups"] + 1
+}
+
+fn flush_all(s: map) {
+    let starts = sort(s["keys"])
+    let i = 0
+    while i < len(starts) {
+        emit_rollup(s, starts[i], s["windows"][starts[i]])
+        i = i + 1
+    }
+}
+
+// ===================================================================
+// CLI
+// ===================================================================
+
+fn die(msg: str) {
+    eprintln("lt-logs: " + msg)
+    process_exit(2)
+}
+
+fn read_key(spec: str) -> list {
+    let text = spec
+    if str_starts_with(spec, "@") {
+        let path = slice(spec, 1, len(spec))
+        let raw = read_bytes(path)
+        text = str_trim(str_of_bytes(raw))
+    }
+    if len(text) != 64 { die("--key must be 64 hex chars (32 bytes) or @PATH") }
+    let key = hex_to_bytes(text)
+    if key == nil { die("--key is not valid hex") }
+    return key
+}
+
+fn default_cfg() -> map {
+    let cfg = {}
+    cfg["filters"] = []
+    cfg["format"] = "jsonl"
+    cfg["out"] = "."
+    cfg["key"] = nil
+    cfg["input"] = "auto"
+    cfg["window_ms"] = 60000
+    return cfg
+}
+
+fn parse_cli(a: list) -> map {
+    let cfg = default_cfg()
+    let i = 0
+    let positional = []
+    while i < len(a) {
+        let arg = a[i]
+        if arg == "--help" || arg == "-h" {
+            println(USAGE)
+            process_exit(0)
+        } elif arg == "--filter" {
+            if i + 1 >= len(a) { die("--filter needs a value") }
+            i = i + 1
+            let node = parse_filter(a[i])
+            if node == nil { die("bad --filter expression: " + a[i]) }
+            cfg["filters"] = cfg["filters"] + [prepare_filter(node)]
+        } elif str_starts_with(arg, "--filter=") {
+            let expr = slice(arg, 9, len(arg))
+            let node = parse_filter(expr)
+            if node == nil { die("bad --filter expression: " + expr) }
+            cfg["filters"] = cfg["filters"] + [prepare_filter(node)]
+        } elif arg == "--format" {
+            if i + 1 >= len(a) { die("--format needs a value") }
+            i = i + 1
+            cfg["format"] = a[i]
+        } elif str_starts_with(arg, "--format=") {
+            cfg["format"] = slice(arg, 9, len(arg))
+        } elif arg == "--out" {
+            if i + 1 >= len(a) { die("--out needs a value") }
+            i = i + 1
+            cfg["out"] = a[i]
+        } elif str_starts_with(arg, "--out=") {
+            cfg["out"] = slice(arg, 6, len(arg))
+        } elif arg == "--key" {
+            if i + 1 >= len(a) { die("--key needs a value") }
+            i = i + 1
+            cfg["key"] = read_key(a[i])
+        } elif str_starts_with(arg, "--key=") {
+            cfg["key"] = read_key(slice(arg, 6, len(arg)))
+        } elif arg == "--input" {
+            if i + 1 >= len(a) { die("--input needs a value") }
+            i = i + 1
+            cfg["input"] = a[i]
+        } elif str_starts_with(arg, "--input=") {
+            cfg["input"] = slice(arg, 8, len(arg))
+        } elif arg == "--window" {
+            if i + 1 >= len(a) { die("--window needs a value") }
+            i = i + 1
+            cfg["window_ms"] = (a[i] as int) * 1000
+        } elif str_starts_with(arg, "--window=") {
+            cfg["window_ms"] = (slice(arg, 9, len(arg)) as int) * 1000
+        } elif str_starts_with(arg, "--") {
+            die("unknown option: " + arg)
+        } else {
+            positional = positional + [arg]
+        }
+        i = i + 1
+    }
+    cfg["positional"] = positional
+    if cfg["format"] != "jsonl" && cfg["format"] != "parquet" {
+        die("--format must be jsonl or parquet")
+    }
+    if cfg["input"] != "auto" && cfg["input"] != "logfmt"
+       && cfg["input"] != "json" && cfg["input"] != "syslog" {
+        die("--input must be auto, logfmt, json or syslog")
+    }
+    if cfg["window_ms"] <= 0 { die("--window must be a positive number of seconds") }
+    if cfg["out"] == "-" && (cfg["format"] != "jsonl" || cfg["key"] != nil) {
+        die("--out - writes plain JSON lines; it cannot be combined with --format parquet or --key")
+    }
+    return cfg
+}
+
+fn run_ship(cfg: map) {
+    let s = new_shipper(cfg)
+    let filters = cfg["filters"]
+    while true {
+        let line = stdin_read_line()
+        if line == nil { break }
+        s["lines"] = s["lines"] + 1
+        if len(str_trim(line)) == 0 { continue }
+        let r = parse_line(line, cfg["input"])
+        if r == nil {
+            s["skipped"] = s["skipped"] + 1
+            continue
+        }
+        let keep = true
+        let f = 0
+        while f < len(filters) {
+            if !eval_filter(filters[f], r) { keep = false }
+            f = f + 1
+        }
+        if !keep { continue }
+        s["matched"] = s["matched"] + 1
+        ship_record(s, r)
+    }
+    flush_all(s)
+    eprintln("lt-logs: " + str(s["lines"]) + " lines read, "
+           + str(s["matched"]) + " matched, "
+           + str(s["skipped"]) + " skipped, "
+           + str(s["rollups"]) + " rollups written")
+}
+
+// cat: read a rollup file and print its plain JSON lines.
+fn run_cat(cfg: map) {
+    let pos = cfg["positional"]
+    if len(pos) != 1 { die("usage: lt-logs cat [--key KEY] FILE") }
+    let b = read_bytes(pos[0])
+    if len(b) >= 5 && slice(b, 0, 5) == SEAL_MAGIC {
+        if cfg["key"] == nil { die("file is sealed; pass --key") }
+        let opened = open_sealed(cfg["key"], b)
+        if opened == nil { die("sealed file failed to open (wrong key?)") }
+        b = opened
+    }
+    let plain = lz4.decompress(b)
+    stdout_write(str_of_bytes(plain))
+}
+
+fn run_decrypt(cfg: map) {
+    let pos = cfg["positional"]
+    if len(pos) != 1 { die("usage: lt-logs decrypt --key KEY FILE") }
+    if cfg["key"] == nil { die("decrypt needs --key") }
+    let b = read_bytes(pos[0])
+    let opened = open_sealed(cfg["key"], b)
+    if opened == nil { die("file failed to open (wrong key or not sealed?)") }
+    stdout_write_bytes(opened)
+}
+
+// ===================================================================
+// Self-test
+// ===================================================================
+
+let TESTS = {}
+TESTS["pass"] = 0
+TESTS["fail"] = 0
+
+fn check(name: str, cond: bool) {
+    if cond {
+        TESTS["pass"] = TESTS["pass"] + 1
+        println("  ok  " + name)
+    } else {
+        TESTS["fail"] = TESTS["fail"] + 1
+        println("  FAIL " + name)
+    }
+}
+
+fn selftest() -> int {
+    println("lt-logs selftest")
+    println("-- time --")
+    check("rfc3339 -> ms", parse_rfc3339("2026-11-30T10:00:01Z") == 1796032801000)
+    check("rfc3339 fraction", parse_rfc3339("2026-11-30T10:00:01.250Z") == 1796032801250)
+    check("rfc3339 offset", parse_rfc3339("2026-11-30T12:00:01+02:00") == 1796032801000)
+    check("rfc3339 bad", parse_rfc3339("not a date") == -1)
+    check("iso round-trip", format_iso_ms(1796032801250) == "2026-11-30T10:00:01.250Z")
+    check("compact", format_compact(1796032801000) == "20261130T100001Z")
+    check("window start on boundary", window_start(1796032800000, 60000) == 1796032800000)
+    check("window start inside", window_start(1796032801000, 60000) == 1796032800000)
+
+    println("-- logfmt --")
+    let r1 = parse_logfmt_line("ts=2026-11-30T10:00:01Z level=error service=api msg=\"db timeout\" dur_ms=5000")
+    check("logfmt level", r1["level"] == "error")
+    check("logfmt msg", r1["msg"] == "db timeout")
+    check("logfmt ts", r1["ts"] == 1796032801000)
+    check("logfmt field", r1["fields"]["service"] == "api")
+
+    println("-- json --")
+    let r2 = parse_json_line(chr(123) + "\"ts\":\"2026-11-30T10:00:03Z\",\"level\":\"ERROR\",\"service\":\"api\",\"msg\":\"boom\"}")
+    check("json level lowered", r2["level"] == "error")
+    check("json msg", r2["msg"] == "boom")
+    check("json bad line", parse_json_line(chr(123) + "not json") == nil)
+    check("json array", parse_json_line("[1, 2]") == nil)
+
+    println("-- syslog --")
+    let r3 = parse_syslog_line("<34>1 2026-11-30T10:00:04Z myhost myapp 123 msg1 [exampleSDID@32473 iut=\"3\"] hello syslog")
+    check("syslog level", r3["level"] == "crit")
+    check("syslog host", r3["fields"]["host"] == "myhost")
+    check("syslog app", r3["fields"]["app"] == "myapp")
+    check("syslog sd", r3["fields"]["exampleSDID@32473.iut"] == "3")
+    check("syslog msg", r3["msg"] == "hello syslog")
+    check("syslog bad", parse_syslog_line("no priority here") == nil)
+
+    println("-- filters --")
+    let r_err = parse_logfmt_line("ts=2026-11-30T10:00:01Z level=info service=web msg=\"ok\"")
+    let f1 = prepare_filter(parse_filter("level=error"))
+    check("filter eq hit", eval_filter(f1, r1))
+    check("filter eq hit json", eval_filter(f1, r2))
+    check("filter eq miss", !eval_filter(f1, r_err))
+    let f2 = prepare_filter(parse_filter("msg~\"time(d)?out\""))
+    check("filter regex", eval_filter(f2, r1))
+    check("filter regex miss", !eval_filter(f2, r_err))
+    let f3 = prepare_filter(parse_filter("has(panic, \"out of memory\")"))
+    let r_panic = parse_logfmt_line("level=error msg=\"panic: out of memory\"")
+    check("filter has", eval_filter(f3, r_panic))
+    check("filter has miss", !eval_filter(f3, r1))
+    let f4 = prepare_filter(parse_filter("level=error and msg has(timeout)"))
+    check("filter and+has", eval_filter(f4, r1))
+    let f5 = prepare_filter(parse_filter("level=error or level=warn"))
+    check("filter or hit", eval_filter(f5, r1))
+    check("filter or miss", !eval_filter(f5, r_err))
+    let f6 = prepare_filter(parse_filter("not level=error"))
+    check("filter not", eval_filter(f6, r_err) && !eval_filter(f6, r1))
+    check("filter bad", parse_filter("level==") == nil)
+
+    println("-- helpers --")
+    check("hex roundtrip", bytes_to_hex(hex_to_bytes("001122ff")) == "001122ff")
+    check("hex rejects junk", hex_to_bytes("zz") == nil)
+    check("level err", normalize_level("ERR") == "error")
+    check("level warning", normalize_level("warning") == "warn")
+
+    println("-- lz4 --")
+    let payload = bytes_of("hello hello hello, this is a log line.\nhello again.\n")
+    let z = lz4.compress(payload)
+    check("lz4 roundtrip", lz4.decompress(z) == payload)
+
+    println("-- aead --")
+    let key = hex_to_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let sealed = seal_bytes(key, bytes_of("secret rollup"))
+    check("seal magic", slice(sealed, 0, 5) == SEAL_MAGIC)
+    let opened = open_sealed(key, sealed)
+    check("aead roundtrip", opened != nil && str_of_bytes(opened) == "secret rollup")
+    let tampered = sealed + []
+    tampered[10] = tampered[10] ^ 1
+    check("aead tamper rejected", open_sealed(key, tampered) == nil)
+    let wrong_key = hex_to_bytes("ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    check("aead wrong key rejected", open_sealed(wrong_key, sealed) == nil)
+
+    println("-- parquet --")
+    let pb = parquet_rollup([r1, r2])
+    check("parquet magic head", slice(pb, 0, 4) == parquet.magic())
+    let fp = parquet.parse_footer_pointer(pb)
+    check("parquet footer pointer", fp != nil && fp["footer_len"] > 0)
+
+    println("")
+    println("pass=" + str(TESTS["pass"]) + " fail=" + str(TESTS["fail"]))
+    if TESTS["fail"] > 0 { return 1 }
+    return 0
+}
+
+// ===================================================================
+// Entry point
+// ===================================================================
+
+fn main() {
+    let a = args()
+    if len(a) > 0 && a[0] == "selftest" {
+        process_exit(selftest())
+    }
+    if len(a) > 0 && (a[0] == "--help" || a[0] == "-h") {
+        println(USAGE)
+        return
+    }
+    if len(a) > 0 && a[0] == "cat" {
+        let cfg = parse_cli(slice(a, 1, len(a)))
+        run_cat(cfg)
+        return
+    }
+    if len(a) > 0 && a[0] == "decrypt" {
+        let cfg = parse_cli(slice(a, 1, len(a)))
+        run_decrypt(cfg)
+        return
+    }
+    let cfg = parse_cli(a)
+    run_ship(cfg)
+}
