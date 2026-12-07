@@ -234,6 +234,37 @@ class TestDistributions:
     def test_normal_pdf_symmetric(self):
         assert abs(normal_pdf(1) - normal_pdf(-1)) < 1e-15
 
+    @pytest.mark.parametrize("sigma", [1e308, 1.5e308])
+    @pytest.mark.parametrize("z", [-1.0, 0.0, 1.0])
+    def test_normal_pdf_large_scale(self, z, sigma):
+        expected = normal_pdf(z) / sigma
+        density = normal_pdf(z * sigma, sigma=sigma)
+
+        assert math.isfinite(density)
+        assert density > 0.0
+        # Default absolute tolerance would accept zero for these subnormal values.
+        assert density == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+    def test_normal_pdf_narrow_peak(self):
+        sigma = 3e-309
+        expected = (1.0 / math.sqrt(2 * math.pi)) / sigma
+        density = normal_pdf(0.0, sigma=sigma)
+
+        assert math.isfinite(density)
+        assert density == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+    def test_normal_pdf_narrow_tail(self):
+        sigma = 1e-308
+        x = 38.6 * sigma
+        z = x / sigma
+        # Preserve the existing result when the exponential is subnormal.
+        expected = math.exp(-0.5 * z * z) / (sigma * math.sqrt(2 * math.pi))
+        density = normal_pdf(x, sigma=sigma)
+
+        assert math.isfinite(density)
+        assert density > 0.0
+        assert density == pytest.approx(expected, rel=1e-12, abs=0.0)
+
     def test_normal_cdf_half(self):
         assert abs(normal_cdf(0) - 0.5) < 1e-10
 
