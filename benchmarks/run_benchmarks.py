@@ -22,6 +22,7 @@ RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
 BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+STDLIB_BENCHMARKS = ["xxhash64", "lz4", "chacha20", "aho_corasick", "radix_sort_u32"]
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -91,11 +92,13 @@ def main() -> int:
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--filter", default=None, help="comma-separated bench names")
     ap.add_argument("--backends", default="lateralus,lateralus-c99,python,node")
+    ap.add_argument("--stdlib", action="store_true", help="Run stdlib micro-benchmarks")
     ap.add_argument("--json", default=str(RESULTS / "results.json"))
     args = ap.parse_args()
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    selected = args.filter.split(",") if args.filter else BENCHMARKS
+    default_benchmarks = STDLIB_BENCHMARKS if args.stdlib else BENCHMARKS
+    selected = args.filter.split(",") if args.filter else default_benchmarks
     backends = args.backends.split(",")
 
     # Sanity
@@ -162,7 +165,9 @@ def main() -> int:
         print(f"  {bench:14s} {status}  {outs}")
 
     # Markdown table
-    md_lines = ["# Lateralus Benchmark Results\n"]
+    md_filename = "stdlib_results.md" if args.stdlib else "results.md"
+    title = "# Lateralus Standard Library Benchmark Results\n" if args.stdlib else "# Lateralus Benchmark Results\n"
+    md_lines = [title]
     md_lines.append(f"Python {results['meta']['python']} · Node {results['meta']['node']} · gcc -O2 · {args.iters} iters + {args.warmup} warmup\n")
     md_lines.append("| Benchmark | Lateralus C99 (s) | Lateralus interp (s) | Python (s) | Node (s) | Output |")
     md_lines.append("|-----------|-------------------|----------------------|------------|----------|--------|")
@@ -179,8 +184,8 @@ def main() -> int:
         )
 
     Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
-    print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+    (RESULTS / md_filename).write_text("\n".join(md_lines) + "\n")
+    print(f"\nWrote {args.json} and {RESULTS / md_filename}")
     return 0
 
 
