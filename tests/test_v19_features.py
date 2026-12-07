@@ -165,6 +165,10 @@ class TestFFI:
         assert ptr is not None
         ffi_free(ptr)
 
+    def test_ffi_libm_loads(self):
+        from lateralus_lang.ffi import _get_libm
+        assert _get_libm().sin is not None
+
     def test_ffi_write_read_string(self):
         from lateralus_lang.ffi import ffi_free, ffi_read_string, ffi_write_string
         ptr = ffi_write_string("hello")

@@ -153,16 +153,22 @@ _libm: Optional[ctypes.CDLL] = None
 def _get_libc() -> ctypes.CDLL:
     global _libc
     if _libc is None:
-        found = ctypes.util.find_library("c")
-        _libc = ctypes.CDLL(found or "libc.so.6")
+        if os.name == "nt":
+            _libc = ctypes.CDLL("msvcrt")
+        else:
+            found = ctypes.util.find_library("c")
+            _libc = ctypes.CDLL(found or "libc.so.6")
     return _libc
 
 
 def _get_libm() -> ctypes.CDLL:
     global _libm
     if _libm is None:
-        found = ctypes.util.find_library("m")
-        _libm = ctypes.CDLL(found or "libm.so.6")
+        if os.name == "nt":
+            _libm = _get_libc()
+        else:
+            found = ctypes.util.find_library("m")
+            _libm = ctypes.CDLL(found or "libm.so.6")
     return _libm
 
 
