@@ -14,6 +14,8 @@ the repo before you start so we can mark it taken.
 
 ## 🟢 Currently open
 
+- **[bounty] Port a downtime interval-union CLI from Python to native Lateralus (#1727)** — TAKEN / COMPLETED
+
 ### `[bounty] benchmark-ingest` — $250
 Extend `benchmarks/run_benchmarks.py` to drop `import xxhash` / `import
 lz4` / `import chacha20` / `import aho_corasick` modules into a combined
