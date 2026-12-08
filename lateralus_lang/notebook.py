@@ -236,7 +236,7 @@ class Notebook:
         now = datetime.now(_tz.utc).isoformat()
         if not self.created_at:
             self.created_at = now
-        self.modified_at = now
+        if not self.modified_at: self.modified_at = now
         # Populate metadata so callers can retrieve title/author via metadata.get()
         if self.title and self.title != "Untitled Notebook":
             if "title" not in self.metadata:
