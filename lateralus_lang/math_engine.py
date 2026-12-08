@@ -559,6 +559,13 @@ class Dual:
         o = _as_dual(other)
         if o.val == 0:
             raise ZeroDivisionError("Dual division by zero")
+        if o.dot == 0:
+            # Constant denominator: the quotient-rule derivative reduces to
+            # self.dot / o.val. Using that directly avoids squaring o.val
+            # (o.val * o.val), which overflows to inf or underflows to 0 for
+            # extreme finite scales and would otherwise collapse the
+            # derivative to 0.0 or raise ZeroDivisionError.
+            return Dual(self.val / o.val, self.dot / o.val)
         return Dual(self.val / o.val,
                     (self.dot * o.val - self.val * o.dot) / (o.val * o.val))
 
