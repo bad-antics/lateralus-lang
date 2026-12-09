@@ -369,6 +369,7 @@ static int64_t ltl_len(ltl_value_t v) {
 }
 static ltl_list_t* ltl_sorted_ints(int64_t *xs, int64_t n);
 static ltl_list_t* ltl_sorted_list(ltl_list_t *src);
+static ltl_list_t* ltl_unbox_list(ltl_value_t v);
 static int ltl_cmp_int(const void *a, const void *b) {
     int64_t x = *(const int64_t*)a, y = *(const int64_t*)b;
     return (x > y) - (x < y);
@@ -398,6 +399,10 @@ static ltl_list_t* ltl_sorted_list(ltl_list_t *src) {
     for (int64_t k = 0; k < src->len; k++) ltl_list_push(out, src->items[k]);
     qsort(out->items, (size_t)out->len, sizeof(ltl_value_t), ltl_cmp_value_num);
     return out;
+}
+static ltl_string_t* ltl_value_to_str(ltl_value_t v);
+static ltl_list_t* ltl_unbox_list(ltl_value_t v) {
+    return v.tag == LTL_LIST && v.ptr ? (ltl_list_t*)v.ptr : ltl_list_new(4);
 }
 static int64_t ltl_str_to_int(ltl_string_t *s) {
     if (!s || !s->data) return 0;
@@ -1523,7 +1528,10 @@ class CTranspiler(ASTVisitor):
                 if (isinstance(arg_node, Ident)
                         and self._mangle(arg_node.name) in self._list_elem_types):
                     return f"ltl_sorted_ints({self._mangle(arg_node.name)}, {self._array_lens.get(self._mangle(arg_node.name), 0)})"
-                return f"ltl_sorted_list({self._visit_expr(arg_node)})"
+                arg = self._visit_expr(arg_node)
+                if self._infer_ctype_from_expr(arg_node) == "ltl_value_t":
+                    arg = f"ltl_unbox_list({arg})"
+                return f"ltl_sorted_list({arg})"
 
 
             if name == "push" and len(node.args) == 2:
