@@ -296,3 +296,24 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+    def test_trapezoidal_rejects_zero_subdivisions(self):
+        with pytest.raises(ValueError):
+            trapezoidal_integrate(lambda x: 1.0, 0, 1, 0)
+
+    def test_trapezoidal_rejects_negative_subdivisions(self):
+        with pytest.raises(ValueError):
+            trapezoidal_integrate(lambda x: 1.0, 0, 1, -2)
+
+    def test_simpson_rejects_zero_subdivisions(self):
+        with pytest.raises(ValueError):
+            simpson_integrate(lambda x: 1.0, 0, 1, 0)
+
+    def test_simpson_rejects_negative_subdivisions(self):
+        with pytest.raises(ValueError):
+            simpson_integrate(lambda x: 1.0, 0, 1, -2)
+
+    def test_integration_positive_counts_unchanged(self):
+        # ∫₀¹ 1 dx = 1
+        assert trapezoidal_integrate(lambda x: 1.0, 0, 1, 2) == pytest.approx(1.0)
+        assert simpson_integrate(lambda x: 1.0, 0, 1, 2) == pytest.approx(1.0)
