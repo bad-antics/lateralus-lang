@@ -25,7 +25,7 @@ v1.5.0 — 2026-03-30
 from __future__ import annotations
 
 from enum import Enum, auto
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from ..ast_nodes import (
     # v1.6 — low-level / OS-dev
