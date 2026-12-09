@@ -103,7 +103,7 @@ class LateralusProfiler:
 
         self.profiler.enable()
         try:
-            result = compiler.run(source, target=Target.PYTHON)
+            result = compiler.run_source(source, filename=path.name, target=Target.PYTHON)
         finally:
             self.profiler.disable()
 
