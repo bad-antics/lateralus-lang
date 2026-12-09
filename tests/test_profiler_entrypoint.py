@@ -6,7 +6,6 @@ program ran because profile_file called `compiler.run(...)`, which does not
 exist on Compiler (the method is `run_source`). profile_file raised
 AttributeError instead of returning a profile.
 """
-import textwrap
 
 import pytest
 
