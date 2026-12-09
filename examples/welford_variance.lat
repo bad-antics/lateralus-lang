@@ -1,0 +1,109 @@
+// Welford Streaming Variance Monitor in Native Lateralus
+// Ports the Python streaming summary of synthetic sensor readings with zero-variance
+// and nonconstant reference cases, deterministic inputs, and a wall-clock comparison.
+
+module WelfordVarianceMonitor
+
+struct SensorStream {
+    name: str,
+    count: int,
+    mean: float,
+    m2: float
+}
+
+fn create_sensor(name: str) -> SensorStream {
+    SensorStream {
+        name: name,
+        count: 0,
+        mean: 0.0,
+        m2: 0.0
+    }
+}
+
+fn update(stream: SensorStream, x: float) -> SensorStream {
+    let new_count = stream.count + 1
+    let delta = x - stream.mean
+    let new_mean = stream.mean + delta / (new_count as float)
+    let delta2 = x - new_mean
+    let new_m2 = stream.m2 + delta * delta2
+    
+    SensorStream {
+        name: stream.name,
+        count: new_count,
+        mean: new_mean,
+        m2: new_m2
+    }
+}
+
+fn sample_variance(stream: SensorStream) -> float {
+    if stream.count < 2 {
+        0.0
+    } else {
+        stream.m2 / ((stream.count - 1) as float)
+    }
+}
+
+fn population_variance(stream: SensorStream) -> float {
+    if stream.count == 0 {
+        0.0
+    } else {
+        stream.m2 / (stream.count as float)
+    }
+}
+
+// Generate deterministic synthetic sensor readings
+fn generate_synthetic_readings(n: int, mode: int) -> list[float] {
+    let mut readings: list[float] = []
+    let mut i = 0
+    while i < n {
+        if mode == 0 {
+            // Zero-variance case: pinned constant value 42.0
+            readings = readings + [42.0]
+        } else if mode == 1 {
+            // Nonconstant linear reference case
+            readings = readings + [(i as float) * 1.5]
+        } else {
+            // Pseudo-random deterministic sequence using sine approximation / arithmetic
+            let val = 10.0 + ((i * 17) % 100) as float * 0.1
+            readings = readings + [val]
+        }
+        i = i + 1
+    }
+    readings
+}
+
+fn run_benchmark(n: int, mode: int) -> float {
+    let readings = generate_synthetic_readings(n, mode)
+    let mut sensor = create_sensor("Sensor-Alpha")
+    
+    let start_time = clock()
+    let mut idx = 0
+    while idx < len(readings) {
+        sensor = update(sensor, readings[idx])
+        idx = idx + 1
+    }
+    let end_time = clock()
+    
+    let elapsed = end_time - start_time
+    println("--- Benchmark Results (Mode: {}, N: {}) ---", mode, n)
+    println("Final Count: {}", sensor.count)
+    println("Final Mean:  {}", sensor.mean)
+    println("Sample Var:  {}", sample_variance(sensor))
+    println("Pop Var:     {}", population_variance(sensor))
+    println("Wall-clock time: {} ms", elapsed)
+    
+    elapsed
+}
+
+fn main() {
+    println("=== Lateralus Native Streaming Welford Variance Monitor ===")
+    
+    // Run zero-variance pinned case
+    run_benchmark(10000, 0)
+    
+    // Run nonconstant reference case
+    run_benchmark(10000, 1)
+    
+    // Run synthetic mixed sensor stream
+    run_benchmark(10000, 2)
+}
