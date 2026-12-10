@@ -535,3 +535,15 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+    def test_signature_help_with_string_commas(self):
+        doc = self._doc('split("a,b", "x")')
+        sig = get_signature_help(doc, 0, 14) # inside "x"
+        assert sig is not None
+        assert sig["activeParameter"] == 1
+
+    def test_signature_help_with_string_parens(self):
+        doc = self._doc('split("a(b", "x")')
+        sig = get_signature_help(doc, 0, 14) # inside "x"
+        assert sig is not None
+        assert sig["activeParameter"] == 1
