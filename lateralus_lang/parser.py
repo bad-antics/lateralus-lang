@@ -251,12 +251,18 @@ class Parser:
 
         return prog
 
+    def _parse_module_path_segment(self, message: str) -> str:
+        """Parse a module-path segment, including reserved stdlib names."""
+        if self._check(TK.KW_ASYNC):
+            return self._advance().value
+        return self._expect(TK.IDENT, message).value
+
     def _parse_import(self) -> ImportStmt:
         t = self._expect(TK.KW_IMPORT)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_path_segment("expected module name")]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_path_segment("expected identifier"))
         path = ".".join(parts)
         alias = None
         if self._match(TK.KW_AS):
@@ -1310,9 +1316,9 @@ class Parser:
         """from stdlib.math import sqrt, PI"""
         t = self._expect(TK.KW_FROM)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_path_segment("expected module name")]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_path_segment("expected identifier"))
         path = ".".join(parts)
         self._expect(TK.KW_IMPORT, "expected 'import'")
         items: list = []
