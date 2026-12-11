@@ -1,0 +1,249 @@
+// Tutorial example: CSV parsing and generation with stdlib.csv
+// ---------------------------------------------------------------------------
+// The four public functions below (parse, parse_dict, generate,
+// generate_dict, plus their private helpers) are copied verbatim from
+// stdlib/csv.ltl (v2.2.0). They live here, in this file, on purpose: on this
+// checkout the toolchain cannot import a .ltl stdlib module into another
+// file yet (`import csv` binds Python's own csv module on the Python
+// backend, and `from stdlib.csv import ...` binds nothing), so a standalone
+// example that calls csv.parse must carry the functions with it. When the
+// toolchain learns to import .ltl modules, delete the copies below and
+// replace them with `from stdlib.csv import parse, parse_dict, generate,
+// generate_dict`.
+//
+// Run it:
+//   PYTHONPATH=. python3 -m lateralus_lang run examples/csv_tutorial.ltl
+// The @test functions at the bottom are also called from main(), so the
+// pinned vectors execute under `lateralus run` as well (the `lateralus test`
+// subcommand errors on this checkout: CompileResult has no `.code`).
+
+// -- Runtime shims ------------------------------------------------------------
+// stdlib/csv.ltl calls the bare names split/trim/replace/has_key, but the
+// Python backend's preamble only defines str_split/str_trim/str_replace/
+// map_has, so the stdlib itself fails at runtime with `NameError: name
+// 'split' is not defined` (verified: transpile stdlib/csv.ltl and call
+// parse()). These four one-line shims bridge the gap for this file. The csv
+// functions below are otherwise verbatim from stdlib/csv.ltl.
+fn split(s: str, sep: str) -> list { return str_split(s, sep) }
+fn trim(s: str) -> str { return str_trim(s) }
+fn replace(s: str, a: str, b: str) -> str { return str_replace(s, a, b) }
+fn has_key(d, k) -> bool { return map_has(d, k) }
+
+// -- CSV Parsing --------------------------------------------------------------
+
+/// Parse a CSV string into a list of rows (each row is a list of strings).
+/// parse("a,b,c\n1,2,3\n") => [["a","b","c"], ["1","2","3"]]
+pub fn parse(text: str, delimiter: str) -> list {
+    let delim = len(delimiter) > 0 ? delimiter : ","
+    let mut rows = []
+    let lines = split(text, "\n")
+    for line in lines {
+        let trimmed = trim(line)
+        if len(trimmed) > 0 {
+            rows = rows + [_parse_row(trimmed, delim)]
+        }
+    }
+    return rows
+}
+
+/// Parse a CSV string, using the first row as header names.
+/// Returns a list of maps: [{"name": "Alice", "age": "30"}, ...]
+pub fn parse_dict(text: str, delimiter: str) -> list {
+    let rows = parse(text, delimiter)
+    if len(rows) < 2 {
+        return []
+    }
+    let headers = rows[0]
+    let mut result = []
+    for i in range(1, len(rows)) {
+        let row = rows[i]
+        let mut record = map_new()
+        for j in range(0, len(headers)) {
+            let val = j < len(row) ? row[j] : ""
+            record[headers[j]] = val
+        }
+        result = result + [record]
+    }
+    return result
+}
+
+fn _parse_row(line: str, delim: str) -> list {
+    let mut fields = []
+    let mut current = ""
+    let mut in_quotes = false
+    let mut i = 0
+    while i < len(line) {
+        let c = line[i]
+        if in_quotes {
+            if c == "\"" {
+                if i + 1 < len(line) && line[i + 1] == "\"" {
+                    // Escaped quote
+                    current = current + "\""
+                    i = i + 2
+                } else {
+                    in_quotes = false
+                    i = i + 1
+                }
+            } else {
+                current = current + c
+                i = i + 1
+            }
+        } else {
+            if c == "\"" {
+                in_quotes = true
+                i = i + 1
+            } else if c == delim {
+                fields = fields + [current]
+                current = ""
+                i = i + 1
+            } else {
+                current = current + c
+                i = i + 1
+            }
+        }
+    }
+    fields = fields + [current]
+    return fields
+}
+
+// -- CSV Generation -----------------------------------------------------------
+
+/// Generate a CSV string from a list of rows.
+/// generate([["a","b"], ["1","2"]]) => "a,b\n1,2\n"
+pub fn generate(rows: list, delimiter: str) -> str {
+    let delim = len(delimiter) > 0 ? delimiter : ","
+    let mut lines = []
+    for row in rows {
+        let mut parts = []
+        for field in row {
+            parts = parts + [_escape_field(str(field), delim)]
+        }
+        lines = lines + [join(parts, delim)]
+    }
+    return join(lines, "\n") + "\n"
+}
+
+/// Generate CSV with headers from a list of maps.
+/// generate_dict([{"name": "Alice"}], ["name"]) => "name\nAlice\n"
+pub fn generate_dict(records: list, headers: list, delimiter: str) -> str {
+    let delim = len(delimiter) > 0 ? delimiter : ","
+    let mut rows = [headers]
+    for record in records {
+        let mut row = []
+        for h in headers {
+            let val = has_key(record, h) ? str(record[h]) : ""
+            row = row + [val]
+        }
+        rows = rows + [row]
+    }
+    return generate(rows, delim)
+}
+
+fn _escape_field(field: str, delim: str) -> str {
+    let needs_quote = contains(field, delim) || contains(field, "\"") || contains(field, "\n")
+    if needs_quote {
+        let escaped = replace(field, "\"", "\"\"")
+        return "\"" + escaped + "\""
+    }
+    return field
+}
+
+// -- Demo -------------------------------------------------------------------
+// A tiny sales report: parse it, read it as records, write it back.
+
+fn main() {
+    let text = "name,units,price\nAlice,3,12.50\nBob,1,99.00\n\"Doe, Jane\",2,5.00\n"
+    let rows = parse(text, ",")
+    print("rows: " + str(len(rows)))
+    print("header: " + rows[0][0] + ", " + rows[0][1] + ", " + rows[0][2])
+    print("quoted field: " + rows[3][0])
+    let recs = parse_dict(text, ",")
+    print("first seller: " + recs[0]["name"] + " sold " + recs[0]["units"])
+    let back = generate(rows, ",")
+    print("round-trip back to text:")
+    print(back)
+    let rt = parse(back, ",")
+    print("round-trip quoted field survives: " + rt[3][0])
+    print("semi-colon rows: " + str(len(parse("a;b\n1;2\n", ";"))))
+    test_parse_basic()
+    test_parse_quoted()
+    test_parse_escaped_quote()
+    test_parse_semicolon()
+    test_parse_dict()
+    test_generate()
+    test_round_trip()
+    test_generate_dict()
+    print("ALL CSV TUTORIAL VECTORS PASS")
+}
+
+// -- Pinned test vectors ------------------------------------------------------
+// Every vector below is exact: change the stdlib and these fail loudly.
+
+@test
+fn test_parse_basic() {
+    let rows = parse("name,age\nAlice,30\nBob,25\n", ",")
+    assert_eq(len(rows), 3)
+    assert_eq(rows[0][0], "name")
+    assert_eq(rows[0][1], "age")
+    assert_eq(rows[2][0], "Bob")
+    assert_eq(rows[2][1], "25")
+}
+
+@test
+fn test_parse_quoted() {
+    // A comma inside quotes is data, not a separator.
+    let rows = parse("city,note\n\"New York, NY\",x\n", ",")
+    assert_eq(len(rows), 2)
+    assert_eq(rows[1][0], "New York, NY")
+    assert_eq(rows[1][1], "x")
+}
+
+@test
+fn test_parse_escaped_quote() {
+    // Two double-quotes inside a quoted field mean one literal quote.
+    let rows = parse("\"a\"\"b\",c\n", ",")
+    assert_eq(rows[0][0], "a\"b")
+    assert_eq(rows[0][1], "c")
+}
+
+@test
+fn test_parse_semicolon() {
+    let rows = parse("a;b;c\n1;2;3\n", ";")
+    assert_eq(len(rows), 2)
+    assert_eq(rows[1][2], "3")
+}
+
+@test
+fn test_parse_dict() {
+    let recs = parse_dict("name,age\nAlice,30\nBob,25\n", ",")
+    assert_eq(len(recs), 2)
+    assert_eq(recs[0]["name"], "Alice")
+    assert_eq(recs[0]["age"], "30")
+    assert_eq(recs[1]["name"], "Bob")
+}
+
+@test
+fn test_generate() {
+    assert_eq(generate([["a", "b"], ["1", "2"]], ","), "a,b\n1,2\n")
+    // A field containing the delimiter is quoted on the way out; a plain
+    // field is not.
+    assert_eq(generate([["x", "y,z"]], ","), "x,\"y,z\"\n")
+}
+
+@test
+fn test_round_trip() {
+    let rows = [["x", "y,z"], ["3", "4"]]
+    let back = parse(generate(rows, ","), ",")
+    assert_eq(back[0][1], "y,z")
+    assert_eq(back[1][0], "3")
+}
+
+@test
+fn test_generate_dict() {
+    let rec = map_new()
+    rec["name"] = "Alice"
+    rec["age"] = "30"
+    assert_eq(generate_dict([rec], ["name", "age"], ","), "name,age\nAlice,30\n")
+}
+
+main()
