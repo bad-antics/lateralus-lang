@@ -582,52 +582,41 @@ def parse_lql(lql_string: str) -> LQLStatement:
         OFFSET n
     """
     s = lql_string.strip()
+    quoted = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*["]"""
+    masked = re.sub(quoted, lambda match: "_" * len(match[0]), s, flags=re.DOTALL)
 
-    # Extract LIMIT
-    limit = None
-    m = re.search(r'\bLIMIT\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        limit = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
+    def extract_clause(pattern: str) -> Optional[str]:
+        nonlocal s, masked
+        match = re.search(pattern, masked, re.IGNORECASE)
+        if not match:
+            return None
+        start, end = match.span(1)
+        value = s[start:end]
+        start, end = match.span()
+        s = s[:start] + s[end:]
+        masked = masked[:start] + masked[end:]
+        return value
 
-    # Extract OFFSET
-    offset = 0
-    m = re.search(r'\bOFFSET\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        offset = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
+    limit_text = extract_clause(r'\bLIMIT\s+(\d+)')
+    limit = int(limit_text) if limit_text is not None else None
+    offset_text = extract_clause(r'\bOFFSET\s+(\d+)')
+    offset = int(offset_text) if offset_text is not None else 0
 
     # Extract ORDER BY
     order_by: list[tuple[str, bool]] = []
-    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        for part in m.group(1).split(","):
+    order_text = extract_clause(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)')
+    if order_text:
+        for part in order_text.split(","):
             part = part.strip()
             desc = part.upper().endswith(" DESC")
             key = re.sub(r'\s+(ASC|DESC)$', '', part, flags=re.IGNORECASE).strip()
             order_by.append((key, desc))
-        s = s[:m.start()] + s[m.end():]
 
-    # Extract GROUP BY
-    group_by: list[str] = []
-    m = re.search(r'\bGROUP\s+BY\s+(.+?)(?=\bWHERE\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        group_by = [k.strip() for k in m.group(1).split(",")]
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract WHERE
-    where_clause = None
-    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        where_clause = m.group(1).strip()
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract FROM
-    source_name = ""
-    m = re.search(r'\bFROM\s+(\w+)', s, re.IGNORECASE)
-    if m:
-        source_name = m.group(1)
-        s = s[:m.start()] + s[m.end():]
+    group_text = extract_clause(r'\bGROUP\s+BY\s+(.+?)(?=\bWHERE\b|\bHAVING\b|$)')
+    group_by = [key.strip() for key in group_text.split(",")] if group_text else []
+    where_text = extract_clause(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)')
+    where_clause = where_text.strip() if where_text is not None else None
+    source_name = extract_clause(r'\bFROM\s+(\w+)') or ""
 
     # Extract SELECT [DISTINCT] columns
     distinct = False
