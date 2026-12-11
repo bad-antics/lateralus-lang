@@ -558,6 +558,7 @@ def verify_file(
 ) -> int:
     """Transpile a .ltl file to Python, append the law runner, execute.
     Returns the process exit code (0 = all laws passed)."""
+    import os
     import subprocess
     import tempfile
 
@@ -578,6 +579,9 @@ def verify_file(
     tmp.write(py_src)
     tmp.close()
     try:
-        return subprocess.run([sys.executable, tmp.name]).returncode
+        env = dict(os.environ)
+        _root = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = (_root + os.pathsep + env["PYTHONPATH"]) if env.get("PYTHONPATH") else _root
+        return subprocess.run([sys.executable, tmp.name], env=env).returncode
     finally:
         Path(tmp.name).unlink(missing_ok=True)
