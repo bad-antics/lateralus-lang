@@ -55,12 +55,19 @@ class SourceMap:
             name=name,
         ))
 
-    def find_source(self, gen_line: int, gen_col: int = 0) -> SourceMapping | None:
-        """Find the source mapping for a generated position."""
+    def find_source(self, gen_line: int, gen_col: int | None = None) -> SourceMapping | None:
+        """Find the source mapping for a generated position.
+
+        When ``gen_col`` is ``None`` (omitted), the whole generated line is
+        considered and the rightmost mapping on that line is returned, preserving
+        the previous line-only behaviour. An explicit column (including 0) is
+        treated as an exact position, so mappings whose generated column is
+        greater than ``gen_col`` are excluded.
+        """
         best = None
         for m in self.mappings:
             if m.gen_line == gen_line:
-                if gen_col == 0 or m.gen_col <= gen_col:
+                if gen_col is None or m.gen_col <= gen_col:
                     if best is None or m.gen_col > best.gen_col:
                         best = m
         return best
