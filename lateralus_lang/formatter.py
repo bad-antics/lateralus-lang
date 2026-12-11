@@ -302,8 +302,15 @@ class LateralusFormatter:
 def format_file(path: Path, config: Optional[FormatConfig] = None,
                 check: bool = False, diff: bool = False) -> bool:
     """Format a single file. Returns True if file was already formatted."""
-    formatter = LateralusFormatter(config)
+    from .compiler import compile_file, Target
+
     original = path.read_text()
+    result = compile_file(str(path), target=Target.CHECK)
+    if not result.ok:
+        print(f"Skipped (does not parse): {path}", file=sys.stderr)
+        return False
+
+    formatter = LateralusFormatter(config)
     formatted = formatter.format(original)
 
     if original == formatted:
@@ -356,7 +363,15 @@ def main():
         return
 
     all_formatted = True
+    any_unparseable = False
     for f in files:
+        from .compiler import compile_file, Target
+        _chk = compile_file(str(f), target=Target.CHECK)
+        if not _chk.ok:
+            any_unparseable = True
+            all_formatted = False
+            print(f"Skipped (does not parse): {f}", file=sys.stderr)
+            continue
         if not format_file(f, config, check=args.check, diff=args.diff):
             all_formatted = False
 
@@ -365,6 +380,8 @@ def main():
             print("All files are properly formatted.")
         else:
             sys.exit(1)
+    if any_unparseable:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
