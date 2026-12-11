@@ -25,7 +25,7 @@ v1.5.0 — 2026-03-30
 from __future__ import annotations
 
 from enum import Enum, auto
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from ..ast_nodes import (
     # v1.6 — low-level / OS-dev
@@ -181,6 +181,7 @@ _TYPE_MAP: Dict[str, str] = {
     "float":  "double",
     "str":    "ltl_string_t*",
     "bool":   "bool",
+    "list":   "ltl_list_t*",
     "byte":   "uint8_t",
     "none":   "void",
     "nil":    "void",
@@ -276,6 +277,23 @@ typedef struct {
     ltl_value_t value;
 } ltl_option_t;
 
+/* ── Map (insertion-ordered key/value pairs) ─ */
+
+typedef struct {
+    ltl_value_t *keys;
+    ltl_value_t *vals;
+    int64_t      len;
+    int64_t      cap;
+} ltl_map_t;
+
+/* ── List forward declaration ─ */
+
+typedef struct {
+    ltl_value_t *items;
+    int64_t      len;
+    int64_t      cap;
+} ltl_list_t;
+
 /* ── String helpers ──────────────────────────────────────────────────── */
 
 static ltl_string_t* ltl_str_new(const char *s) {
@@ -297,6 +315,79 @@ static ltl_string_t* ltl_str_concat(ltl_string_t *a, ltl_string_t *b) {
     return r;
 }
 
+static ltl_list_t* ltl_list_new(int64_t cap);
+static void ltl_list_push(ltl_list_t *l, ltl_value_t v);
+static ltl_list_t* ltl_list_append_v(ltl_list_t *l, ltl_value_t v);
+static inline ltl_value_t ltl_box_str(ltl_string_t *v);
+static inline ltl_value_t ltl_box_list(ltl_list_t *v);
+static inline ltl_value_t ltl_box_int(int64_t v);
+
+static int64_t ltl_str_len(ltl_string_t *s) { return s ? s->len : 0; }
+
+static bool ltl_str_eq(ltl_string_t *a, ltl_string_t *b) {
+    if (a == b) return true;
+    if (!a || !b || a->len != b->len) return false;
+    return memcmp(a->data, b->data, (size_t)a->len) == 0;
+}
+
+static int ltl_str_order(ltl_string_t *a, ltl_string_t *b) {
+    int64_t n = a->len < b->len ? a->len : b->len;
+    int c = n > 0 ? memcmp(a->data, b->data, (size_t)n) : 0;
+    if (c) return c;
+    return (a->len > b->len) - (a->len < b->len);
+}
+
+static bool ltl_value_eq(ltl_value_t a, ltl_value_t b) {
+    if (a.tag != b.tag) {
+        if ((a.tag == LTL_INT && b.tag == LTL_FLOAT) ||
+            (a.tag == LTL_FLOAT && b.tag == LTL_INT)) {
+            double x = a.tag == LTL_FLOAT ? a.f : (double)a.i;
+            double y = b.tag == LTL_FLOAT ? b.f : (double)b.i;
+            return x == y;
+        }
+        return false;
+    }
+    switch (a.tag) {
+        case LTL_STRING: return ltl_str_eq(a.s, b.s);
+        case LTL_INT:    return a.i == b.i;
+        case LTL_FLOAT:  return a.f == b.f;
+        case LTL_BOOL:   return a.b == b.b;
+        case LTL_NIL:    return true;
+        default:         return a.ptr == b.ptr;
+    }
+}
+
+static ltl_string_t* ltl_str_trim(ltl_string_t *s) {
+    if (!s) return ltl_str_new("");
+    int64_t i = 0, j = s->len;
+    while (i < j && (s->data[i]==' '||s->data[i]=='\\t'||s->data[i]=='\\r'||s->data[i]=='\\n')) i++;
+    while (j > i && (s->data[j-1]==' '||s->data[j-1]=='\\t'||s->data[j-1]=='\\r'||s->data[j-1]=='\\n')) j--;
+    ltl_string_t *r = (ltl_string_t*)malloc(sizeof(ltl_string_t) + (j - i) + 1);
+    r->len = j - i; r->cap = r->len + 1;
+    memcpy(r->data, s->data + i, r->len); r->data[r->len] = '\\0';
+    return r;
+}
+
+static ltl_list_t* ltl_str_split(ltl_string_t *s, ltl_string_t *sep) {
+    ltl_list_t *out = ltl_list_new(4);
+    if (!s || !sep || sep->len == 0) { ltl_list_push(out, ltl_box_str(ltl_str_new(s ? s->data : ""))); return out; }
+    int64_t start = 0, i = 0;
+    while (i + sep->len <= s->len) {
+        if (memcmp(s->data + i, sep->data, sep->len) == 0) {
+            ltl_string_t *part = (ltl_string_t*)malloc(sizeof(ltl_string_t) + (i - start) + 1);
+            part->len = i - start; part->cap = part->len + 1;
+            memcpy(part->data, s->data + start, part->len); part->data[part->len] = '\\0';
+            ltl_list_push(out, ltl_box_str(part));
+            i += sep->len; start = i;
+        } else i++;
+    }
+    ltl_string_t *tail = (ltl_string_t*)malloc(sizeof(ltl_string_t) + (s->len - start) + 1);
+    tail->len = s->len - start; tail->cap = tail->len + 1;
+    memcpy(tail->data, s->data + start, tail->len); tail->data[tail->len] = '\\0';
+    ltl_list_push(out, ltl_box_str(tail));
+    return out;
+}
+
 /* ── I/O & Lateralus stdlib bindings ────────────────────────────────── */
 
 static void println(const char *s)         { puts(s ? s : ""); }
@@ -307,6 +398,109 @@ static void print_float(double v)          { printf("%.17g", v); }
 static void ltl_io_println(ltl_string_t *s)  { puts(s && s->len ? s->data : ""); }
 static void ltl_io_print(ltl_string_t *s)    { if (s) fputs(s->data, stdout); }
 static void ltl_io_eprintln(ltl_string_t *s) { if (s) { fputs(s->data, stderr); fputc('\\n', stderr); } else fputs("\\n", stderr); }
+
+/* ── Test assertions ─────────────────────────────────────────────────── */
+
+static inline bool ltl_unbox_bool(ltl_value_t v);
+static int  ltl_assert_failures = 0;
+static void ltl_assert_msg(ltl_value_t msg, const char *fallback) {
+    fputs("assert failed: ", stderr);
+    if (msg.tag == LTL_STRING && msg.s) fputs(msg.s->data, stderr);
+    else fputs(fallback, stderr);
+    fputc('\\n', stderr);
+}
+static void ltl_assert_eq(ltl_value_t a, ltl_value_t b, ltl_value_t msg) {
+    if (!ltl_value_eq(a, b)) { ltl_assert_failures++; ltl_assert_msg(msg, "assert_eq"); }
+}
+static void ltl_assert_ne(ltl_value_t a, ltl_value_t b, ltl_value_t msg) {
+    if (ltl_value_eq(a, b)) { ltl_assert_failures++; ltl_assert_msg(msg, "assert_ne"); }
+}
+static void ltl_assert_true(ltl_value_t v, ltl_value_t msg) {
+    if (!ltl_unbox_bool(v)) { ltl_assert_failures++; ltl_assert_msg(msg, "assert_true"); }
+}
+static void ltl_assert_false(ltl_value_t v, ltl_value_t msg) {
+    if (ltl_unbox_bool(v)) { ltl_assert_failures++; ltl_assert_msg(msg, "assert_false"); }
+}
+static int64_t ltl_len(ltl_value_t v) {
+    if (v.tag == LTL_STRING) return (int64_t)(v.s ? v.s->len : 0);
+    if (v.tag == LTL_LIST) return ((ltl_list_t*)v.ptr)->len;
+    return 0;
+}
+static ltl_list_t* ltl_sorted_ints(int64_t *xs, int64_t n);
+static ltl_list_t* ltl_sorted_list(ltl_list_t *src);
+static ltl_list_t* ltl_unbox_list(ltl_value_t v);
+static int ltl_cmp_int(const void *a, const void *b) {
+    int64_t x = *(const int64_t*)a, y = *(const int64_t*)b;
+    return (x > y) - (x < y);
+}
+static int ltl_cmp_value_int(const void *a, const void *b) {
+    int64_t x = ((const ltl_value_t*)a)->i, y = ((const ltl_value_t*)b)->i;
+    return (x > y) - (x < y);
+}
+static void ltl_sort_ints(int64_t *xs, int64_t n) {
+    if (n > 1) qsort(xs, (size_t)n, sizeof(int64_t), ltl_cmp_int);
+}
+static ltl_list_t* ltl_sorted_ints(int64_t *xs, int64_t n) {
+    ltl_list_t *out = ltl_list_new(n > 0 ? n : 1);
+    for (int64_t k = 0; k < n; k++) ltl_list_push(out, ltl_box_int(xs[k]));
+    qsort(out->items, (size_t)out->len, sizeof(ltl_value_t), ltl_cmp_value_int);
+    return out;
+}
+static ltl_value_t ltl_unbox_list_v(ltl_value_t v) { return v; }
+static int ltl_cmp_value_num(const void *a, const void *b) {
+    const ltl_value_t *x = (const ltl_value_t*)a, *y = (const ltl_value_t*)b;
+    double dx = x->tag == LTL_FLOAT ? x->f : (double)(x->tag == LTL_INT ? x->i : 0);
+    double dy = y->tag == LTL_FLOAT ? y->f : (double)(y->tag == LTL_INT ? y->i : 0);
+    return (dx > dy) - (dx < dy);
+}
+static ltl_list_t* ltl_sorted_list(ltl_list_t *src) {
+    ltl_list_t *out = ltl_list_new(src->len > 0 ? src->len : 1);
+    for (int64_t k = 0; k < src->len; k++) ltl_list_push(out, src->items[k]);
+    qsort(out->items, (size_t)out->len, sizeof(ltl_value_t), ltl_cmp_value_num);
+    return out;
+}
+static ltl_string_t* ltl_value_to_str(ltl_value_t v);
+static ltl_list_t* ltl_unbox_list(ltl_value_t v) {
+    return v.tag == LTL_LIST && v.ptr ? (ltl_list_t*)v.ptr : ltl_list_new(4);
+}
+static int64_t ltl_str_to_int(ltl_string_t *s) {
+    if (!s || !s->data) return 0;
+    return (int64_t)strtoll(s->data, NULL, 10);
+}
+
+static ltl_string_t* ltl_str_slice(ltl_string_t *s, int64_t start, int64_t end) {
+    if (!s) return ltl_str_new("");
+    if (start < 0) start = 0;
+    if (end > s->len) end = s->len;
+    if (end < start) end = start;
+    int64_t n = end - start;
+    ltl_string_t *r = (ltl_string_t*)malloc(sizeof(ltl_string_t) + (size_t)n + 1);
+    r->len = n; r->cap = n + 1;
+    memcpy(r->data, s->data + start, (size_t)n); r->data[n] = '\\0';
+    return r;
+}
+
+static ltl_list_t* ltl_list_slice(ltl_list_t *l, int64_t start, int64_t end) {
+    if (!l) return ltl_list_new(0);
+    if (start < 0) start = 0;
+    if (end > l->len) end = l->len;
+    ltl_list_t *r = ltl_list_new(end > start ? end - start : 0);
+    for (int64_t i = start; i < end; i++) ltl_list_push(r, l->items[i]);
+    return r;
+}
+static ltl_string_t* ltl_unbox_str(ltl_value_t v) {
+    return v.tag == LTL_STRING && v.s ? v.s : ltl_str_new("");
+}
+static void ltl_value_print(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_STRING: if (v.s) fputs(v.s->data, stdout); break;
+        case LTL_INT:    printf("%lld", (long long)v.i); break;
+        case LTL_FLOAT:  printf("%.17g", v.f); break;
+        case LTL_BOOL:   fputs(v.b ? "true" : "false", stdout); break;
+        default:         fputs("nil", stdout); break;
+    }
+}
+static void ltl_value_println(ltl_value_t v) { ltl_value_print(v); fputc('\\n', stdout); }
 static ltl_string_t* ltl_io_readline(void) {
     char buf[4096]; if (!fgets(buf, sizeof(buf), stdin)) return ltl_str_new("");
     size_t n = strlen(buf); if (n && buf[n-1] == '\\n') buf[n-1] = '\\0';
@@ -329,27 +523,39 @@ static ltl_string_t* ltl_value_to_str(ltl_value_t v) {
         case LTL_INT:    return ltl_int_to_str(v.i);
         case LTL_FLOAT:  return ltl_float_to_str(v.f);
         case LTL_BOOL:   return ltl_bool_to_str(v.b);
+        case LTL_LIST: {
+            ltl_list_t *l = (ltl_list_t*)v.ptr;
+            ltl_string_t *out = ltl_str_new("[");
+            for (int64_t i = 0; i < l->len; i++) {
+                if (i) out = ltl_str_concat(out, ltl_str_new(", "));
+                out = ltl_str_concat(out, ltl_value_to_str(l->items[i]));
+            }
+            return ltl_str_concat(out, ltl_str_new("]"));
+        }
+        case LTL_MAP: {
+            ltl_map_t *m = (ltl_map_t*)v.ptr;
+            ltl_string_t *out = ltl_str_new("{");
+            for (int64_t i = 0; i < m->len; i++) {
+                if (i) out = ltl_str_concat(out, ltl_str_new(", "));
+                out = ltl_str_concat(out, ltl_value_to_str(m->keys[i]));
+                out = ltl_str_concat(out, ltl_str_new(": "));
+                out = ltl_str_concat(out, ltl_value_to_str(m->vals[i]));
+            }
+            return ltl_str_concat(out, ltl_str_new("}"));
+        }
         default:         return ltl_str_new("nil");
     }
 }
 /* Generic println for any value */
 static void ltl_println_any(ltl_value_t v) {
-    switch (v.tag) {
-        case LTL_STRING: puts(v.s ? v.s->data : ""); break;
-        case LTL_INT:    printf("%lld\\n", (long long)v.i); break;
-        case LTL_FLOAT:  printf("%.17g\\n", v.f); break;
-        case LTL_BOOL:   puts(v.b ? "true" : "false"); break;
-        default:         puts("nil"); break;
-    }
+    if (v.tag == LTL_STRING) { puts(v.s ? v.s->data : ""); return; }
+    if (v.tag == LTL_INT)    { printf("%lld\\n", (long long)v.i); return; }
+    if (v.tag == LTL_FLOAT)  { printf("%.17g\\n", v.f); return; }
+    if (v.tag == LTL_BOOL)   { puts(v.b ? "true" : "false"); return; }
+    puts(ltl_value_to_str(v)->data);
 }
 
 /* ── Dynamic list (growable array) ───────────────────────────────────── */
-
-typedef struct {
-    ltl_value_t *items;
-    int64_t      len;
-    int64_t      cap;
-} ltl_list_t;
 
 static ltl_list_t* ltl_list_new(int64_t cap) {
     ltl_list_t *l = (ltl_list_t*)malloc(sizeof(ltl_list_t));
@@ -367,6 +573,13 @@ static void ltl_list_push(ltl_list_t *l, ltl_value_t v) {
     l->items[l->len++] = v;
 }
 
+/* Mutating append that also returns the list, so `xs.push(v)` works both as
+ * a statement and as an expression. */
+static ltl_list_t* ltl_list_append_v(ltl_list_t *l, ltl_value_t v) {
+    ltl_list_push(l, v);
+    return l;
+}
+
 /* Boxing helpers for typed → ltl_value_t */
 static inline ltl_value_t ltl_box_int(int64_t v) {
     ltl_value_t r; r.tag = LTL_INT;    r.i = v; return r;
@@ -379,6 +592,108 @@ static inline ltl_value_t ltl_box_bool(bool v) {
 }
 static inline ltl_value_t ltl_box_str(ltl_string_t *v) {
     ltl_value_t r; r.tag = LTL_STRING; r.s = v; return r;
+}
+static inline ltl_value_t ltl_box_list(ltl_list_t *v) {
+    ltl_value_t r; r.tag = LTL_LIST; r.ptr = v; return r;
+}
+static inline ltl_value_t ltl_box_map(ltl_map_t *v) {
+    ltl_value_t r; r.tag = LTL_MAP; r.ptr = v; return r;
+}
+static inline ltl_value_t ltl_box_nil(void) {
+    ltl_value_t r; r.tag = LTL_NIL; r.ptr = 0; return r;
+}
+static ltl_map_t* ltl_unbox_map(ltl_value_t v) {
+    return v.tag == LTL_MAP && v.ptr ? (ltl_map_t*)v.ptr : NULL;
+}
+
+/* ── Map operations ──────────────────────────────────────────────────── */
+
+static ltl_map_t* ltl_map_new(int64_t cap) {
+    ltl_map_t *m = (ltl_map_t*)malloc(sizeof(ltl_map_t));
+    int64_t c = cap > 4 ? cap : 4;
+    m->keys = (ltl_value_t*)malloc((size_t)c * sizeof(ltl_value_t));
+    m->vals = (ltl_value_t*)malloc((size_t)c * sizeof(ltl_value_t));
+    m->len = 0;
+    m->cap = c;
+    return m;
+}
+
+static int64_t ltl_map_find(ltl_map_t *m, ltl_value_t k) {
+    for (int64_t i = 0; i < m->len; i++)
+        if (ltl_value_eq(m->keys[i], k)) return i;
+    return -1;
+}
+
+static void ltl_map_put(ltl_map_t *m, ltl_value_t k, ltl_value_t v) {
+    int64_t at = ltl_map_find(m, k);
+    if (at >= 0) { m->vals[at] = v; return; }
+    if (m->len == m->cap) {
+        m->cap *= 2;
+        m->keys = (ltl_value_t*)realloc(m->keys, (size_t)m->cap * sizeof(ltl_value_t));
+        m->vals = (ltl_value_t*)realloc(m->vals, (size_t)m->cap * sizeof(ltl_value_t));
+    }
+    m->keys[m->len] = k;
+    m->vals[m->len] = v;
+    m->len++;
+}
+
+static ltl_value_t ltl_map_get(ltl_map_t *m, ltl_value_t k) {
+    if (!m) return ltl_box_nil();
+    int64_t at = ltl_map_find(m, k);
+    return at >= 0 ? m->vals[at] : ltl_box_nil();
+}
+
+/* Generic index for an ltl_value_t that may hold a list or a map. */
+static ltl_value_t ltl_value_index(ltl_value_t v, ltl_value_t k) {
+    if (v.tag == LTL_MAP) {
+        return ltl_map_get((ltl_map_t*)v.ptr, k);
+    }
+    if (v.tag == LTL_LIST) {
+        ltl_list_t *l = (ltl_list_t*)v.ptr;
+        int64_t i = k.tag == LTL_INT ? k.i : 0;
+        if (i < 0 || i >= l->len) return ltl_box_nil();
+        return l->items[i];
+    }
+    return ltl_box_nil();
+}
+
+static void ltl_value_setindex(ltl_value_t v, ltl_value_t k, ltl_value_t val) {
+    if (v.tag == LTL_MAP) {
+        ltl_map_put((ltl_map_t*)v.ptr, k, val);
+    } else if (v.tag == LTL_LIST) {
+        ltl_list_t *l = (ltl_list_t*)v.ptr;
+        int64_t i = k.tag == LTL_INT ? k.i : 0;
+        if (i >= 0 && i < l->len) l->items[i] = val;
+    }
+}
+
+static int64_t ltl_map_len(ltl_map_t *m) { return m ? m->len : 0; }
+
+static ltl_list_t* ltl_map_keys(ltl_map_t *m) {
+    ltl_list_t *out = ltl_list_new(m ? m->len : 0);
+    for (int64_t i = 0; m && i < m->len; i++) ltl_list_push(out, m->keys[i]);
+    return out;
+}
+
+static bool ltl_contains(ltl_map_t *m, ltl_value_t k) {
+    return m && ltl_map_find(m, k) >= 0;
+}
+
+static bool ltl_contains_list(ltl_list_t *l, ltl_value_t k) {
+    if (!l) return false;
+    for (int64_t i = 0; i < l->len; i++)
+        if (ltl_value_eq(l->items[i], k)) return true;
+    return false;
+}
+
+static bool ltl_contains_str(ltl_string_t *hay, ltl_string_t *needle) {
+    if (!hay || !needle) return false;
+    if (needle->len == 0) return true;
+    if (needle->len > hay->len) return false;
+    for (int64_t i = 0; i + needle->len <= hay->len; i++)
+        if (memcmp(hay->data + i, needle->data, (size_t)needle->len) == 0)
+            return true;
+    return false;
 }
 
 /* Truthy extraction from ltl_value_t (used by list-item bool/int contexts) */
@@ -547,6 +862,26 @@ static void println(const char *s) {
 # C Transpiler
 # ─────────────────────────────────────────────────────────────────────────────
 
+_C_ESCAPES = {
+    "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t",
+    "\0": "\\0", "\f": "\\f", "\v": "\\v",
+}
+
+
+def _c_escape(s: str) -> str:
+    """Escape a string literal for C, including control characters."""
+    out = []
+    for ch in s:
+        rep = _C_ESCAPES.get(ch)
+        if rep is not None:
+            out.append(rep)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append("\\%03o" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 class CTranspiler(ASTVisitor):
     """
     Walk a Lateralus AST and emit C99 source code.
@@ -562,13 +897,18 @@ class CTranspiler(ASTVisitor):
         self._structs: List[str] = []        # forward declarations
         self._functions: List[str] = []      # forward declarations
         self._globals: Dict[str, str] = {}
+        self._global_types: Dict[str, str] = {}
+        self._global_inits: "List[Tuple[str, str, Node]]" = []
         self._local_vars: Set[str] = set()
         self._indent = 0
         self._temp_counter = 0
         self._in_fn = False
         self._local_types: Dict[str, str] = {}    # name → C type for current fn
-        self._fn_return_types: Dict[str, str] = {}  # fn name → C return type
-        self._list_elem_types: Dict[str, str] = {}  # name → elem C type (typed C arrays)
+        self._fn_return_types: Dict[str, str] = {}
+        self._cur_ret_type: Optional[str] = None  # fn name → C return type
+        self._fn_param_types: Dict[str, List[str]] = {}
+        self._list_elem_types: Dict[str, str] = {}
+        self._array_lens: Dict[str, int] = {}  # name → elem C type (typed C arrays)
 
     # ── helpers ───────────────────────────────────────────────────────────
 
@@ -605,6 +945,12 @@ class CTranspiler(ASTVisitor):
         w.comment("═══ Forward Declarations ═══")
         w.line()
 
+        # The user's main() is emitted last but called from the wrapper, so it
+        # needs its prototype up front (once structs and globals are in scope).
+        for node in ast.body:
+            if isinstance(node, FnDecl) and node.name == "main":
+                self._emit_fn_forward(node)
+
         # First pass: collect enum/struct/fn forward declarations
         for node in ast.body:
             if isinstance(node, EnumDecl):
@@ -613,7 +959,8 @@ class CTranspiler(ASTVisitor):
             elif isinstance(node, StructDecl):
                 self._emit_struct_forward(node)
             elif isinstance(node, FnDecl):
-                self._emit_fn_forward(node)
+                if node.name != "main":
+                    self._emit_fn_forward(node)
 
         w.line()
         w.comment("═══ Struct Definitions ═══")
@@ -623,6 +970,11 @@ class CTranspiler(ASTVisitor):
         for node in ast.body:
             if isinstance(node, StructDecl):
                 self._emit_struct(node)
+
+        w.line()
+        w.comment("═══ Globals ═══")
+        w.line()
+        self._emit_globals(ast)
 
         w.line()
         w.comment("═══ Function Definitions ═══")
@@ -635,7 +987,20 @@ class CTranspiler(ASTVisitor):
             if isinstance(node, ExprStmt):
                 # Bare expression statements at file scope are invalid C
                 # (e.g. top-level function calls). Skip them — main() handles entry.
-                w.comment("top-level expr (skipped in C — handled by main)")
+                inner = node.expr
+                if (isinstance(inner, CallExpr) and isinstance(inner.callee, Ident)
+                        and inner.callee.name == "main" and not inner.args):
+                    w.comment("explicit main() call (wrapper handles entry)")
+                else:
+                    w.comment("top-level expr (skipped in C — handled by main)")
+                continue
+            if isinstance(node, AssignStmt):
+                w.comment("global assignment (handled by _init_globals)")
+                continue
+            if isinstance(node, LetDecl):
+                # Already declared in the Globals section and assigned from
+                # _init_globals(); re-emitting here would redefine the name.
+                w.comment(f"global {node.name} (defined above)")
                 continue
             self._visit(node)
             w.line()
@@ -647,6 +1012,41 @@ class CTranspiler(ASTVisitor):
             self._emit_kernel_entry()
 
         return w.result()
+
+    def _emit_globals(self, ast: Program) -> None:
+        """Emit module-level lets in static storage, initialised in main.
+
+        A module-level initialiser cannot be a compile-time constant once it
+        calls a runtime helper such as ltl_str_new(), so the declaration is
+        zero-initialised here and the assignment is deferred to _init_globals,
+        which the main wrapper calls first.
+        """
+        for node in ast.body:
+            if isinstance(node, ExprStmt):
+                node = node.expr
+            if isinstance(node, AssignStmt):
+                self._global_inits.append(("", None, node))
+                continue
+            if not isinstance(node, LetDecl) or node.value is None:
+                continue
+            name = self._mangle(node.name)
+            ctype = (_c_type(getattr(node, "type_", None), None)
+                     or self._infer_ctype_from_expr(node.value))
+            self._globals[name] = ctype
+            self._global_types[name] = ctype
+            self._global_inits.append((name, ctype, node.value))
+            w = self._w
+            w.line(f"static {ctype} {name};")
+        if self._global_inits:
+            self._w.line()
+            self._w.block_open("static void _init_globals(void)")
+            for name, ctype, value in self._global_inits:
+                if name == "" and ctype is None:
+                    self._visit(value)
+                else:
+                    self._w.line(f"{name} = {self._visit_expr(value)};")
+            self._w.block_close()
+            self._w.line()
 
     # ── visit dispatch ────────────────────────────────────────────────────
 
@@ -666,6 +1066,8 @@ class CTranspiler(ASTVisitor):
             return "ltl_string_t*"
         if isinstance(node, ListExpr):
             return "ltl_list_t*"
+        if isinstance(node, MapExpr):
+            return "ltl_map_t*"
         if isinstance(node, IndexExpr):
             # Typed C array? Return its element type.
             if isinstance(node.obj, Ident):
@@ -678,6 +1080,8 @@ class CTranspiler(ASTVisitor):
             nm = self._mangle(node.name)
             if nm in self._local_types:
                 return self._local_types[nm]
+            if nm in getattr(self, "_global_types", {}):
+                return self._global_types[nm]
             # Look up known function return types
             if nm in self._fn_return_types:
                 return self._fn_return_types[nm]
@@ -690,9 +1094,14 @@ class CTranspiler(ASTVisitor):
                     return "ltl_list_t*"
                 if "ltl_string_t*" in (lt, rt): return "ltl_string_t*"
                 if "double" in (lt, rt):         return "double"
+                if "ltl_value_t" in (lt, rt):    return "int64_t"
                 if lt == "int64_t" and rt == "int64_t": return "int64_t"
-            if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "not"):
+            if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "&&", "||", "not"):
                 return "bool"
+        if isinstance(node, UnaryOp):
+            if getattr(node, "op", "-") == "not":
+                return "bool"
+            return self._infer_ctype_from_expr(node.operand)
         if isinstance(node, CastExpr):
             tname = getattr(node.target, "name", None) if node.target else None
             if tname == "str":   return "ltl_string_t*"
@@ -703,6 +1112,33 @@ class CTranspiler(ASTVisitor):
         if isinstance(node, CallExpr):
             if isinstance(node.callee, Ident):
                 nm = self._mangle(node.callee.name)
+                if node.callee.name == "len":
+                    return "int64_t"
+                if node.callee.name == "str":
+                    return "ltl_string_t*"
+                if node.callee.name in ("int", "bool"):
+                    return "int64_t"
+                if node.callee.name == "float":
+                    return "double"
+                if node.callee.name == "str_split":
+                    return "ltl_list_t*"
+                if node.callee.name == "str_trim":
+                    return "ltl_string_t*"
+                if node.callee.name == "sorted":
+                    return "ltl_list_t*"
+                if node.callee.name in ("push", "reverse", "flatten", "unique",
+                                        "zip", "range_ltl"):
+                    return "ltl_list_t*"
+                if node.callee.name == "map" and not node.args:
+                    return "ltl_map_t*"
+                if node.callee.name in ("keys", "keys_of"):
+                    return "ltl_list_t*"
+                if node.callee.name == "contains":
+                    return "bool"
+                if node.callee.name in ("assert_eq", "assert_ne", "assert_true", "assert_false"):
+                    return "ltl_void"
+                if node.callee.name == "slice":
+                    return "ltl_string_t*"
                 if nm in ("ltl_int_to_str", "ltl_float_to_str",
                           "ltl_bool_to_str", "ltl_str_new", "ltl_str_concat"):
                     return "ltl_string_t*"
@@ -716,9 +1152,16 @@ class CTranspiler(ASTVisitor):
                 # math.sqrt(...) etc.
                 if node.callee.obj.name == "math" and node.callee.field in self._IO_MATH:
                     return "double"
+                if node.callee.obj.name == "io" and node.callee.field in ("readline", "input"):
+                    return "ltl_string_t*"
         return "ltl_value_t"
 
     # ── stdlib module call mapping ─────────────────────────────────────────
+
+    _STR_BUILTINS = {
+        "str_len": "ltl_str_len", "str_concat": "ltl_str_concat",
+        "str_split": "ltl_str_split", "str_trim": "ltl_str_trim",
+    }
 
     _IO_MATH = {
         "sqrt": "sqrt", "cbrt": "cbrt", "abs": "fabs", "fabs": "fabs",
@@ -738,7 +1181,7 @@ class CTranspiler(ASTVisitor):
             if method == "println":  return f"ltl_io_println({a0})"
             if method == "print":    return f"ltl_io_print({a0})"
             if method == "eprintln": return f"ltl_io_eprintln({a0})"
-            if method == "readline": return "ltl_io_readline()"
+            if method in ("readline", "input"): return "ltl_io_readline()"
             if method in ("println_int",):
                 return f"printf(\"%%lld\\n\", (long long){a0})"
         # fmt module
@@ -814,6 +1257,9 @@ class CTranspiler(ASTVisitor):
         ret = _c_type(node.ret_type, "ltl_value_t")
         name = self._mangle(node.name)
         params = self._format_params(node.params)
+        self._fn_param_types[name] = [
+            _c_type(getattr(p, "type_", None), "ltl_value_t") for p in node.params
+        ]
         self._w.line(f"static {ret} {name}({params});")
         self._functions.append(name)
         self._fn_return_types[name] = ret  # track for type inference
@@ -848,11 +1294,14 @@ class CTranspiler(ASTVisitor):
             self._local_types[pname] = ptype
             self._local_vars.add(pname)
 
+        prev_ret = self._cur_ret_type
+        self._cur_ret_type = ret
         w.block_open(f"static {ret} {name}({params})")
         if node.body:
             self._visit_block(node.body)
         w.block_close()
         w.line()
+        self._cur_ret_type = prev_ret
         self._in_fn = False
 
     def _visit_block(self, block):
@@ -871,6 +1320,8 @@ class CTranspiler(ASTVisitor):
         explicit = _c_type(getattr(node, "type_", None), None)
         if explicit is not None:
             ctype = explicit
+        elif isinstance(node.value, MapExpr):
+            ctype = "ltl_map_t*"
         elif node.value is not None:
             ctype = self._infer_ctype_from_expr(node.value)
         else:
@@ -890,6 +1341,7 @@ class CTranspiler(ASTVisitor):
                 self._w.line(f"{elem_ct} {name}[{n}] = {{ {elems} }};")
                 self._local_types[name] = f"{elem_ct}*"  # decays to pointer for ctype purposes
                 self._list_elem_types[name] = elem_ct
+                self._array_lens[name] = n
                 self._local_vars.add(name)
                 return
 
@@ -926,6 +1378,17 @@ class CTranspiler(ASTVisitor):
         op     = getattr(node, "op", "=") or "="
         # If target is a list index (list->items[i]), box the RHS into ltl_value_t
         if isinstance(node.target, IndexExpr) and op == "=":
+            obj_ct = self._infer_ctype_from_expr(node.target.obj)
+            if obj_ct == "ltl_value_t":
+                store = self._visit_expr(node.target.obj)
+                key = self._boxed(node.target.index)
+                self._w.line(f"ltl_value_setindex({store}, {key}, {self._boxed(node.value)});")
+                return
+            if obj_ct == "ltl_map_t*":
+                store = self._visit_expr(node.target.obj)
+                key = self._boxed(node.target.index)
+                self._w.line(f"ltl_map_put({store}, {key}, {self._boxed(node.value)});")
+                return
             # Typed C arrays: native assignment, no boxing.
             is_typed_array = (
                 isinstance(node.target.obj, Ident)
@@ -952,11 +1415,41 @@ class CTranspiler(ASTVisitor):
         if op in compound_map:
             self._w.line(f"{target} {compound_map[op]} {value};")
         else:
+            dst = None
+            if isinstance(node.target, Ident):
+                dst = self._local_types.get(self._mangle(node.target.name))
+                if dst is None:
+                    dst = getattr(self, "_global_types", {}).get(self._mangle(node.target.name))
+            if dst is not None and dst not in ("ltl_value_t", "ltl_void"):
+                value = self._unbox_to(value, self._infer_ctype_from_expr(node.value), dst)
+            if dst == "ltl_value_t":
+                vc = self._infer_ctype_from_expr(node.value)
+                if vc == "int64_t":   value = f"ltl_box_int({value})"
+                elif vc == "double":  value = f"ltl_box_float({value})"
+                elif vc == "bool":    value = f"ltl_box_bool({value})"
+                elif vc == "ltl_string_t*": value = f"ltl_box_str({value})"
+                elif vc == "ltl_list_t*":   value = f"ltl_box_list({value})"
+                elif vc == "ltl_map_t*":    value = f"ltl_box_map({value})"
             self._w.line(f"{target} = {value};")
+
+    def _unbox_to(self, val: str, from_ctype: str, to_ctype: "Optional[str]") -> str:
+        """Unbox `val` (of from_ctype) so it can be used where to_ctype is wanted."""
+        if from_ctype != "ltl_value_t" or to_ctype is None or to_ctype == "ltl_value_t":
+            return val
+        return {
+            "ltl_list_t*": f"ltl_unbox_list({val})",
+            "ltl_map_t*": f"ltl_unbox_map({val})",
+            "ltl_string_t*": f"ltl_unbox_str({val})",
+            "int64_t": f"ltl_unbox_int({val})",
+            "double": f"ltl_unbox_float({val})",
+            "bool": f"ltl_unbox_bool({val})",
+        }.get(to_ctype, val)
 
     def _visit_ReturnStmt(self, node: ReturnStmt):
         if node.value:
             val = self._visit_expr(node.value)
+            val = self._unbox_to(val, self._infer_ctype_from_expr(node.value),
+                                 self._cur_ret_type)
             self._w.line(f"return {val};")
         else:
             self._w.line("return;")
@@ -1173,7 +1666,7 @@ class CTranspiler(ASTVisitor):
 
     def _expr_Literal(self, node: Literal) -> str:
         if isinstance(node.value, str):
-            escaped = node.value.replace("\\", "\\\\").replace('"', '\\"')
+            escaped = _c_escape(node.value)
             if self.mode == CMode.FREESTANDING:
                 return f'"{escaped}"'
             return f'ltl_str_new("{escaped}")'
@@ -1239,6 +1732,31 @@ class CTranspiler(ASTVisitor):
                 return f"ltl_str_concat({left}, {right})"
         left  = self._visit_expr(node.left)
         right = self._visit_expr(node.right)
+        if op in ("+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",
+                  "and", "or", "&&", "||"):
+            lt = self._infer_ctype_from_expr(node.left)
+            rt = self._infer_ctype_from_expr(node.right)
+            mapop = op in ("==", "!=") and lt == "ltl_map_t*" and rt == "ltl_map_t*"
+            if op in ("and", "or", "&&", "||"):
+                if lt == "ltl_value_t":
+                    left = f"ltl_unbox_bool({left})"; lt = "bool"
+                if rt == "ltl_value_t":
+                    right = f"ltl_unbox_bool({right})"; rt = "bool"
+            elif not mapop:
+                if lt == "ltl_value_t":
+                    left = f"ltl_unbox_int({left})"; lt = "int64_t"
+                if rt == "ltl_value_t":
+                    right = f"ltl_unbox_int({right})"; rt = "int64_t"
+            if (op in ("==", "!=")
+                    and lt == "ltl_string_t*" and rt == "ltl_string_t*"):
+                neg = "" if op == "==" else "!"
+                return f"({neg}ltl_str_eq({left}, {right}))"
+            if (op in ("==", "!=") and lt in ("ltl_map_t*", "ltl_value_t")
+                    and rt in ("ltl_map_t*", "ltl_value_t")):
+                ll = left if lt == "ltl_map_t*" else f"ltl_box_map(ltl_unbox_map({left}))"
+                rr = right if rt == "ltl_map_t*" else right
+                neg = "" if op == "==" else "!"
+                return f"({neg}ltl_value_eq({ll}, {rr}))"
         op_map = {
             "+": "+", "-": "-", "*": "*", "/": "/", "%": "%",
             "==": "==", "!=": "!=",
@@ -1253,7 +1771,9 @@ class CTranspiler(ASTVisitor):
         operand = self._visit_expr(node.operand)
         op = getattr(node, "op", "-")
         if op == "not":
+            operand = self._unbox_to(operand, self._infer_ctype_from_expr(node.operand), "bool")
             return f"(!{operand})"
+        operand = self._unbox_to(operand, self._infer_ctype_from_expr(node.operand), "int64_t")
         return f"({op}{operand})"
 
     def _expr_CallExpr(self, node: CallExpr) -> str:
@@ -1262,14 +1782,19 @@ class CTranspiler(ASTVisitor):
             mod    = node.callee.obj.name
             method = node.callee.field
             args   = [self._visit_expr(a) for a in node.args]
+            if (mod == "io" and method in ("println", "print")
+                    and node.args
+                    and self._infer_ctype_from_expr(node.args[0]) == "ltl_value_t"):
+                fn = "ltl_value_println" if method == "println" else "ltl_value_print"
+                return f"{fn}({args[0]})"
             mapped = self._map_stdlib_call(mod, method, args)
             if mapped is not None:
                 return mapped
         # Intercept bare builtin calls: println(x) / print(x) — type-dispatch
         # so numeric and boolean arguments don't hit the string-only println.
-        if isinstance(node.callee, Ident) and node.args:
+        if isinstance(node.callee, Ident):
             name = node.callee.name
-            if name in ("println", "print"):
+            if name in ("println", "print") and node.args:
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
                 ctype = self._infer_ctype_from_expr(arg_node)
@@ -1283,11 +1808,108 @@ class CTranspiler(ASTVisitor):
                 if ctype == "ltl_string_t*":
                     helper = "ltl_io_println" if name == "println" else "ltl_io_print"
                     return f"{helper}({arg})"
+                if ctype == "ltl_value_t":
+                    helper = "ltl_value_println" if name == "println" else "ltl_value_print"
+                    return f"{helper}({arg})"
+            if name == "sorted" and len(node.args) == 1:
+                arg_node = node.args[0]
+                if (isinstance(arg_node, Ident)
+                        and self._mangle(arg_node.name) in self._list_elem_types):
+                    return f"ltl_sorted_ints({self._mangle(arg_node.name)}, {self._array_lens.get(self._mangle(arg_node.name), 0)})"
+                arg = self._visit_expr(arg_node)
+                if self._infer_ctype_from_expr(arg_node) == "ltl_value_t":
+                    arg = f"ltl_unbox_list({arg})"
+                return f"ltl_sorted_list({arg})"
+
+            if name == "contains" and len(node.args) == 2:
+                coll_node, key_node = node.args
+                coll = self._visit_expr(coll_node)
+                key = self._boxed(key_node)
+                ct = self._infer_ctype_from_expr(coll_node)
+                arg = coll
+                if ct == "ltl_map_t*":
+                    return f"ltl_contains({arg}, {key})"
+                if ct == "ltl_list_t*":
+                    return f"ltl_contains_list({arg}, {key})"
+                if ct == "ltl_string_t*":
+                    return f"ltl_contains_str({arg}, {self._visit_expr(key_node)})"
+                if ct == "ltl_value_t":
+                    inner = self._visit_expr(coll_node)
+                    return (f"(({inner}).tag == LTL_MAP ? ltl_contains((ltl_map_t*)({inner}).ptr, {key})"
+                            f" : (({inner}).tag == LTL_LIST ? ltl_contains_list((ltl_list_t*)({inner}).ptr, {key})"
+                            f" : ltl_contains_str(ltl_unbox_str({inner}), {self._visit_expr(key_node)})))")
+                return f"ltl_contains_list(ltl_unbox_list({arg}), {key})"
+            if name in ("keys", "keys_of") and len(node.args) == 1:
+                arg_node = node.args[0]
+                arg = self._visit_expr(arg_node)
+                if self._infer_ctype_from_expr(arg_node) == "ltl_value_t":
+                    arg = f"ltl_unbox_map({arg})"
+                return f"ltl_map_keys({arg})"
+            if name == "map" and not node.args:
+                return "ltl_map_new(4)"
+            if name == "slice" and len(node.args) == 3:
+                s = self._visit_expr(node.args[0])
+                a = self._visit_expr(node.args[1])
+                b = self._visit_expr(node.args[2])
+                st = self._infer_ctype_from_expr(node.args[0])
+                if st == "ltl_list_t*":
+                    return f"ltl_list_slice({s}, {a}, {b})"
+                if st == "ltl_value_t":
+                    s = f"ltl_unbox_str({s})"
+                return f"ltl_str_slice({s}, {a}, {b})"
+            if name in ("assert_eq", "assert_ne") and len(node.args) >= 2:
+                a, b = self._boxed(node.args[0]), self._boxed(node.args[1])
+                msg = self._boxed(node.args[2]) if len(node.args) > 2 else "ltl_box_nil()"
+                return f"ltl_{name}({a}, {b}, {msg})"
+            if name in ("assert_true", "assert_false") and node.args:
+                v = self._boxed(node.args[0])
+                msg = self._boxed(node.args[1]) if len(node.args) > 1 else "ltl_box_nil()"
+                return f"ltl_{name}({v}, {msg})"
+            if name == "push" and len(node.args) == 2:
+                lst_node, val_node = node.args
+                lst = self._unbox_to(self._visit_expr(lst_node),
+                                     self._infer_ctype_from_expr(lst_node), "ltl_list_t*")
+                val = self._visit_expr(val_node)
+                vt = self._infer_ctype_from_expr(val_node)
+                if vt == "int64_t":        val = f"ltl_box_int({val})"
+                elif vt == "double":       val = f"ltl_box_float({val})"
+                elif vt == "bool":         val = f"ltl_box_bool({val})"
+                elif vt == "ltl_string_t*": val = f"ltl_box_str({val})"
+                elif vt == "ltl_list_t*":  val = f"ltl_box_list({val})"
+                return f"ltl_list_append_v({lst}, {val})"
+            if name == "len" and len(node.args) == 1:
+                arg_node = node.args[0]
+                arg = self._visit_expr(arg_node)
+                w = self._infer_ctype_from_expr(arg_node)
+                if w == "ltl_string_t*": arg = f"ltl_box_str({arg})"
+                elif w == "ltl_list_t*": arg = f"ltl_box_list({arg})"
+                elif w == "ltl_map_t*":  return f"ltl_map_len({arg})"
+                elif w == "int64_t" and self._infer_ctype_from_expr(arg_node) == "int64_t":
+                    arg = f"ltl_box_int({arg})"
+                return f"ltl_len({arg})"
+            # String helpers that stdlib exposes without qualification.
+            if name in self._STR_BUILTINS and len(node.args) >= 1:
+                mapped = self._STR_BUILTINS[name]
+                passed = []
+                for a in node.args:
+                    asp = self._visit_expr(a)
+                    if self._infer_ctype_from_expr(a) == "ltl_value_t":
+                        asp = f"ltl_unbox_str({asp})"
+                    passed.append(asp)
+                return f"{mapped}({', '.join(passed)})"
+
             # Builtin type-coercion calls: int(x), float(x), bool(x), str(x).
             if name in ("int", "float", "bool", "str") and len(node.args) == 1:
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
                 src = self._infer_ctype_from_expr(arg_node)
+                if src == "ltl_string_t*" and name == "int":
+                    return f"ltl_str_to_int({arg})"
+                if src == "ltl_value_t":
+                    if name == "int":   return f"ltl_str_to_int(ltl_unbox_str({arg}))"
+                    if name == "float": return f"ltl_unbox_float({arg})"
+                    if name == "bool":  return f"ltl_unbox_bool({arg})"
+                    return f"ltl_value_to_str({arg})"
                 if name == "int":   return f"((int64_t)({arg}))"
                 if name == "float": return f"((double)({arg}))"
                 if name == "bool":  return f"((bool)({arg}))"
@@ -1296,10 +1918,35 @@ class CTranspiler(ASTVisitor):
                 if src == "double":     return f"ltl_float_to_str({arg})"
                 if src == "bool":       return f"ltl_bool_to_str({arg})"
                 if src == "ltl_string_t*": return arg
+                if src in ("ltl_list_t*", "ltl_map_t*"):
+                    return f"ltl_value_to_str({self._boxed(arg_node)})"
                 return f"ltl_value_to_str({arg})"
+        if isinstance(node.callee, FieldExpr) and isinstance(node.callee.obj, Ident):
+            method = node.callee.field
+            recv = self._mangle(node.callee.obj.name)
+            rtype = self._infer_ctype_from_expr(node.callee.obj)
+            if method == "push" and len(node.args) == 1 and rtype == "ltl_list_t*":
+                val = self._visit_expr(node.args[0])
+                vt = self._infer_ctype_from_expr(node.args[0])
+                if vt == "int64_t":        val = f"ltl_box_int({val})"
+                elif vt == "double":       val = f"ltl_box_float({val})"
+                elif vt == "bool":         val = f"ltl_box_bool({val})"
+                elif vt == "ltl_string_t*": val = f"ltl_box_str({val})"
+                elif vt == "ltl_list_t*":  val = f"ltl_box_list({val})"
+                return f"ltl_list_append_v({recv}, {val})"
         func = self._visit_expr(node.callee)
-        args = ", ".join(self._visit_expr(a) for a in node.args)
+        ptypes = None
+        if isinstance(node.callee, Ident):
+            ptypes = self._fn_param_types.get(self._mangle(node.callee.name))
+        args = ", ".join(
+            self._arg_for_param(a, ptypes[i] if ptypes and i < len(ptypes) else None)
+            for i, a in enumerate(node.args)
+        )
         return f"{func}({args})"
+
+    def _arg_for_param(self, node, ptype) -> str:
+        """Unbox a boxed argument when the callee expects a concrete type."""
+        return self._unbox_to(self._visit_expr(node), self._infer_ctype_from_expr(node), ptype)
 
     def _expr_IndexExpr(self, node: IndexExpr) -> str:
         idx = self._visit_expr(node.index)
@@ -1309,6 +1956,11 @@ class CTranspiler(ASTVisitor):
             if nm in self._list_elem_types:
                 return f"{nm}[{idx}]"
         obj = self._visit_expr(node.obj)
+        ctype = self._infer_ctype_from_expr(node.obj)
+        if ctype == "ltl_map_t*":
+            return f"ltl_map_get({obj}, {self._boxed(node.index)})"
+        if ctype == "ltl_value_t":
+            return f"ltl_value_index({obj}, {self._boxed(node.index)})"
         return f"{obj}->items[{idx}]"
 
     def _expr_FieldExpr(self, node: FieldExpr) -> str:
@@ -1342,6 +1994,8 @@ class CTranspiler(ASTVisitor):
                 boxed = f"ltl_box_bool({val})"
             elif ctype == "ltl_string_t*":
                 boxed = f"ltl_box_str({val})"
+            elif ctype == "ltl_list_t*":
+                boxed = f"ltl_box_list({val})"
             else:
                 boxed = val  # already ltl_value_t
             pushes.append(f"ltl_list_push(__l, {boxed});")
@@ -1441,12 +2095,28 @@ class CTranspiler(ASTVisitor):
         return f"/* tuple({n}) */ (struct {{ {'; '.join(f'ltl_value_t _{i}' for i in range(n))}; }}){{{fields}}}"
 
     def _expr_MapExpr(self, node: MapExpr) -> str:
-        # Maps → placeholder (would need hash table runtime)
         n = len(node.pairs)
-        self._w.comment(f"Map literal with {n} entries")
-        if self.mode == CMode.HOSTED:
-            return f"/* map[{n}] */ NULL"
-        return f"/* map[{n}] (freestanding) */ NULL"
+        m = self._temp()
+        puts = [f"ltl_map_t *{m} = ltl_map_new({max(n, 1)});"]
+        for k, v in node.pairs:
+            kv = self._boxed(k)
+            vv = self._boxed(v)
+            puts.append(f"ltl_map_put({m}, {kv}, {vv});")
+        puts.append(f"{m};")
+        return "({ " + " ".join(puts) + " })"
+
+    def _boxed(self, node) -> str:
+        """Visit an expression and box it into ltl_value_t if it is typed."""
+        val = self._visit_expr(node)
+        t = self._infer_ctype_from_expr(node)
+        if t == "int64_t":         return f"ltl_box_int({val})"
+        if t == "double":          return f"ltl_box_float({val})"
+        if t == "bool":            return f"ltl_box_bool({val})"
+        if t == "ltl_string_t*":   return f"ltl_box_str({val})"
+        if t == "ltl_list_t*":     return f"ltl_box_list({val})"
+        if t == "ltl_map_t*":      return f"ltl_box_map({val})"
+        if t == "void":            return "ltl_box_nil()"
+        return val
 
     def _expr_SpawnExpr(self, node: SpawnExpr) -> str:
         inner = self._visit_expr(node.expr) if hasattr(node, "expr") and node.expr else "0"
@@ -1734,9 +2404,11 @@ class CTranspiler(ASTVisitor):
         w.line()
         w.comment("═══ Entry Point ═══")
         w.block_open("int main(int argc, char *argv[])")
-        if "main" in self._functions or "ltl_main" in [
-                self._mangle("main")]:
-            w.line("ltl_main();")
+        if self._global_inits:
+            w.line("_init_globals();")
+        mname = self._mangle("main")
+        if mname in self._functions:
+            w.line(f"{mname}();")
         else:
             w.comment("No main() found — nothing to run")
         w.line("return 0;")
@@ -1749,6 +2421,8 @@ class CTranspiler(ASTVisitor):
         w.block_open("void _start(void)")
         w.comment("Clear BSS")
         w.line("ltl_heap_reset();")
+        if self._global_inits:
+            w.line("_init_globals();")
         w.line()
         if "kernel_main" in self._functions:
             w.line("kernel_main();")

@@ -217,6 +217,10 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    @staticmethod"
         self._w += "    def input(prompt=''): return _builtins.input(prompt)"
         self._w += "    @staticmethod"
+        self._w += "    def readline():"
+        self._w += "        try: return _builtins.input()"
+        self._w += "        except EOFError: return ''"
+        self._w += "    @staticmethod"
         self._w += "    def read_file(path): return open(path).read()"
         self._w += "    @staticmethod"
         self._w += "    def write_file(path, data): open(path, 'w').write(data)"
@@ -249,7 +253,10 @@ class PythonTranspiler(ASTVisitor):
         self._w += ""
         # Pipeline-friendly value-first builtins
         self._w += "# ── Pipeline-friendly & core builtins ───────────────────"
-        self._w += "def map(iterable, fn):    return list(_map_orig(fn, iterable))"
+        self._w += "def map(*a):"
+        self._w += "    if not a: return _LtlDict()"
+        self._w += "    if len(a) == 1: return lambda xs: list(_map_orig(a[0], xs))"
+        self._w += "    return list(_map_orig(a[1], a[0]))"
         self._w += "def filter(iterable, fn): return list(_filter_orig(fn, iterable))"
         self._w += "def reduce(lst, init, fn):"
         self._w += "    acc = init"
@@ -299,6 +306,10 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def range_ltl(s, e, step=1): return list(_builtins.range(s, e, step))"
         self._w += "def sort(lst, key=None, rev=False): return sorted(lst, key=key, reverse=rev)"
         self._w += "def sort_by(lst, key):            return sorted(lst, key=key)"
+        self._w += "class _LtlDict(dict):"
+        self._w += "    __slots__ = ()"
+        self._w += "    def __missing__(self, k): return None"
+        self._w += "def _ltl_map(d): return _LtlDict(d) if isinstance(d, dict) else d"
         self._w += "def reverse(lst):         return list(reversed(lst))"
         self._w += "def flatten(lst):         return [x for sub in lst for x in (sub if isinstance(sub, list) else [sub])]"
         self._w += "def unique(lst):          seen=set(); return [x for x in lst if not (x in seen or seen.add(x))]"
@@ -1550,7 +1561,7 @@ class PythonTranspiler(ASTVisitor):
         if isinstance(node, MapExpr):
             pairs = ", ".join(f"{self._expr(k)}: {self._expr(v)}"
                               for k, v in node.pairs)
-            return "{" + pairs + "}"
+            return "_ltl_map({" + pairs + "})"
         if isinstance(node, TupleExpr):
             return f"({', '.join(self._expr(e) for e in node.elements)},)"
         if isinstance(node, AwaitExpr):

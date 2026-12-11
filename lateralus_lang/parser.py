@@ -1153,8 +1153,9 @@ class Parser:
         # Map / block — { key: val, … }
         if self._check(TK.LBRACE):
             # Peek to decide: is it a block or a map literal?
-            # Map literal starts with  { expr : expr
-            if self._peek().kind == TK.IDENT and self._peek(2).kind == TK.COLON:
+            # A map is `{}`, or the key is followed by ':' where a block
+            # would allow another statement token instead.
+            if self._is_map_ahead():
                 return self._parse_map(span)
             return self._parse_inline_block(span)
 
@@ -1549,6 +1550,8 @@ class Parser:
         self._expect(TK.LBRACE)
         pairs = []
         while not self._check(TK.RBRACE, TK.EOF):
+            if self._check(TK.COMMA):
+                self._advance(); continue
             k = self._parse_expr()
             self._expect(TK.COLON)
             v = self._parse_expr()
@@ -1557,6 +1560,35 @@ class Parser:
                 break
         self._expect(TK.RBRACE)
         return MapExpr(span=span, pairs=pairs)
+
+    def _is_map_ahead(self) -> bool:
+        """True when the current '{' opens a map literal, not a block."""
+        nxt = self._peek()
+        if nxt.kind == TK.RBRACE:
+            return True
+        if nxt.kind in (TK.STRING, TK.INT):
+            return True
+        # An identifier that is immediately followed by ':' (and is not a
+        # label-ish statement start) means a map pair.
+        depth = 0
+        i = 1
+        while True:
+            k = self._peek(i).kind
+            if k in (TK.EOF,):
+                return False
+            if k in (TK.LPAREN, TK.LBRACKET, TK.LBRACE):
+                depth += 1
+            elif k in (TK.RPAREN, TK.RBRACKET, TK.RBRACE):
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif k == TK.COLON and depth == 0:
+                return True
+            elif k in (TK.SEMICOLON, TK.ASSIGN) and depth == 0:
+                return False
+            elif k == TK.KW_LET and depth == 0:
+                return False
+            i += 1
 
     def _parse_inline_block(self, span):
         """Used when a '{' appears in expression position — return the last expr."""
