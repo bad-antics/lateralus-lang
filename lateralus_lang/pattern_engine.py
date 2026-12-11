@@ -230,9 +230,8 @@ def match_pattern(value: Any, pattern: Pattern) -> MatchResult:
         type_name = pattern.name
         # Check type name if specified and not wildcard
         if type_name and type(value).__name__ != type_name:
-            # Check for dataclass or namedtuple
-            if not (hasattr(value, '__dataclass_fields__') or
-                    hasattr(value, '_fields') or
+            # Check for namedtuple or exact class-name match (exclude dataclasses from bypassing name check)
+            if not (hasattr(value, '_fields') or
                     hasattr(value, '__class__') and type(value).__name__ == type_name):
                 return MATCH_FAILURE
 

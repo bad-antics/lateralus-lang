@@ -290,6 +290,32 @@ class TestStructPattern:
         assert r.bindings["px"] == 3.0
         assert r.bindings["py"] == 4.0
 
+    def test_dataclass_struct_name_mismatch(self):
+        @dataclass
+        class Circle:
+            x: float
+
+        @dataclass
+        class Square:
+            x: float
+
+        value = Circle(2.0)
+        wrong = Pattern.struct("Square", {"x": Pattern.binding("x")})
+        assert not match_pattern(value, wrong).matched
+
+    def test_dataclass_struct_name_mismatch(self):
+        @dataclass
+        class Circle:
+            x: float
+
+        @dataclass
+        class Square:
+            x: float
+
+        value = Circle(2.0)
+        wrong = Pattern.struct("Square", {"x": Pattern.binding("x")})
+        assert not match_pattern(value, wrong).matched
+
 
 # ---------------------------------------------------------------------------
 # Guard patterns
