@@ -207,9 +207,9 @@ def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
     step_fn = rk4_step if method == "rk4" else euler_step
 
     t, y = t0, y0
-    for _ in range(n_steps):
+    for step in range(1, n_steps + 1):
         y = step_fn(f, t, y, h)
-        t += h
+        t = t1 if step == n_steps else t0 + step * h
         ts.append(t)
         ys.append(y)
 
@@ -233,14 +233,14 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
     t = t0
     y = list(y0)
 
-    for _ in range(n_steps):
+    for step in range(1, n_steps + 1):
         k1 = f(t, y)
         k2 = f(t + h/2, [y[i] + h*k1[i]/2 for i in range(dim)])
         k3 = f(t + h/2, [y[i] + h*k2[i]/2 for i in range(dim)])
         k4 = f(t + h, [y[i] + h*k3[i] for i in range(dim)])
 
         y = [y[i] + (h/6) * (k1[i] + 2*k2[i] + 2*k3[i] + k4[i]) for i in range(dim)]
-        t += h
+        t = t1 if step == n_steps else t0 + step * h
 
         ts.append(t)
         ys.append(list(y))
