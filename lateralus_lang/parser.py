@@ -251,12 +251,23 @@ class Parser:
 
         return prog
 
+    def _parse_module_path_segment(self) -> str:
+        """Parse a single module-path segment.
+
+        Most segments are ordinary identifiers, but a standard-library module
+        may be named after a reserved keyword (e.g. ``stdlib.async``). Allow
+        ``async`` in that position only, without making it a general identifier.
+        """
+        if self._check(TK.KW_ASYNC):
+            return self._advance().value
+        return self._expect(TK.IDENT, "expected module name").value
+
     def _parse_import(self) -> ImportStmt:
         t = self._expect(TK.KW_IMPORT)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_path_segment()]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_path_segment())
         path = ".".join(parts)
         alias = None
         if self._match(TK.KW_AS):
@@ -1310,9 +1321,9 @@ class Parser:
         """from stdlib.math import sqrt, PI"""
         t = self._expect(TK.KW_FROM)
         span = self._span(t)
-        parts = [self._expect(TK.IDENT, "expected module name").value]
+        parts = [self._parse_module_path_segment()]
         while self._match(TK.DOT):
-            parts.append(self._expect(TK.IDENT, "expected identifier").value)
+            parts.append(self._parse_module_path_segment())
         path = ".".join(parts)
         self._expect(TK.KW_IMPORT, "expected 'import'")
         items: list = []
