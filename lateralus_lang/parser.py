@@ -14,7 +14,7 @@ Grammar overview (simplified EBNF)
   let_decl       = "let" mut? IDENT (":" type)? ("=" expr)? ";"
   if_stmt        = "if" expr block ("elif" expr block)* ("else" block)?
   match_stmt     = "match" expr "{" match_arm* "}"
-  try_stmt       = "try" block recover* ensure?
+  try_stmt       = "try" block (recover+ ensure? | ensure)
   recover        = "recover" (IDENT "(" IDENT ")" | "*" "(" IDENT ")") block
   ensure         = "ensure" block
   expr           = pipeline
@@ -672,6 +672,8 @@ class Parser:
         ensure = None
         if self._match(TK.KW_ENSURE):
             ensure = self._parse_block()
+        if not recoveries and ensure is None:
+            raise ParseError("expected recover or ensure after try block", self._cur())
         return TryStmt(span=self._span(t), body=body,
                        recoveries=recoveries, ensure=ensure)
 
