@@ -85,9 +85,11 @@ pub fn parse_frame(buf: str) -> map {
     let cmd_end = index_of(slice(buf, i, n), "\n")
     if cmd_end < 0 { return nil }
     let command = slice(buf, i, i + cmd_end)
+    if ends_with(command, "\r") { command = slice(command, 0, len(command) - 1) }
     i = i + cmd_end + 1
     // Header lines until blank line.
     let headers = []
+    let content_length = -1
     let parsing = true
     while parsing {
         if i >= n { return nil }
@@ -98,21 +100,42 @@ pub fn parse_frame(buf: str) -> map {
             parsing = false
         } else {
             let line = slice(buf, i, i + line_end)
+            if ends_with(line, "\r") { line = slice(line, 0, len(line) - 1) }
+            if line == "" {
+                i = i + line_end + 1
+                parsing = false
+                continue
+            }
             let colon = index_of(line, ":")
             if colon >= 0 {
                 let k = unescape_header(slice(line, 0, colon))
                 let v = unescape_header(slice(line, colon + 1, len(line)))
                 headers = headers + [[k, v]]
+                if k == "content-length" { content_length = int(v) }
             }
             i = i + line_end + 1
         }
     }
-    // Body terminated by NUL.
+    // A content-length counts UTF-8 bytes and takes precedence over the NUL
+    // terminator, which may legitimately occur in the body.
     let body_start = i
-    let nul_rel = index_of(slice(buf, i, n), chr(0))
-    if nul_rel < 0 { return nil }
-    let body = slice(buf, body_start, body_start + nul_rel)
-    i = body_start + nul_rel + 1
+    let body_end = body_start
+    if content_length >= 0 {
+        let body_bytes = 0
+        while body_end < n && body_bytes < content_length {
+            body_bytes = body_bytes + len(bytes_of(char_at(buf, body_end)))
+            body_end = body_end + 1
+        }
+        if body_bytes != content_length || body_end >= n || char_at(buf, body_end) != chr(0) {
+            return nil
+        }
+    } else {
+        let nul_rel = index_of(slice(buf, body_start, n), chr(0))
+        if nul_rel < 0 { return nil }
+        body_end = body_start + nul_rel
+    }
+    let body = slice(buf, body_start, body_end)
+    i = body_end + 1
     let m = {}
     m["command"]  = command
     m["headers"]  = headers
@@ -140,7 +163,7 @@ pub fn send(destination: str, content_type: str, body: str) -> str {
     if content_type != "" {
         hs = hs + [["content-type", content_type]]
     }
-    hs = hs + [["content-length", str(len(body))]]
+    hs = hs + [["content-length", str(len(bytes_of(body)))]]
     return encode_frame("SEND", hs, body)
 }
 
