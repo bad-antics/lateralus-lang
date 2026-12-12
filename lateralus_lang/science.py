@@ -15,6 +15,7 @@ from __future__ import annotations
 import cmath
 import math
 from dataclasses import dataclass
+from statistics import mean
 from typing import Callable
 
 # --- Physical Constants (CODATA 2018) ---------------------------------
@@ -302,7 +303,12 @@ def moving_average(data: list[float], window: int) -> list[float]:
     result = []
     for i in range(len(data)):
         start = max(0, i - window + 1)
-        result.append(sum(data[start:i + 1]) / (i - start + 1))
+        samples = data[start:i + 1]
+        average = sum(samples) / len(samples)
+        # A finite window can overflow before division; mean sums exact ratios.
+        if not math.isfinite(average) and all(math.isfinite(x) for x in samples):
+            average = mean(samples)
+        result.append(average)
     return result
 
 

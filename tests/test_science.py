@@ -211,6 +211,22 @@ class TestSignalProcessing:
         assert result[0] == 1.0  # Only one value
         assert abs(result[2] - 2.0) < 1e-10  # Average of 1,2,3
 
+    @pytest.mark.parametrize("value", [1e308, -1e308])
+    def test_moving_average_with_large_finite_samples(self, value):
+        assert moving_average([value, value], 2) == [value, value]
+
+    def test_moving_average_with_overflow_then_cancellation(self):
+        data = [1e308, 1e308, -1e308, -1e308, 1.0]
+        assert moving_average(data, 5)[-1] == 0.2
+        # Once the large positive samples slide out, each window stands alone.
+        assert math.isclose(moving_average(data, 3)[-1], -1e308 * (2 / 3))
+
+    def test_moving_average_preserves_nonfinite_samples(self):
+        result = moving_average([float("inf"), float("-inf"), 1.0], 2)
+        assert result[0] == math.inf
+        assert math.isnan(result[1])
+        assert result[2] == -math.inf
+
     def test_convolve_identity(self):
         signal = [1, 2, 3]
         kernel = [1]
