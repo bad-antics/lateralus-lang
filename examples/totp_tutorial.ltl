@@ -1,0 +1,70 @@
+// ===================================================================
+// examples/totp_tutorial.ltl
+//
+// Tutorial: RFC 6238 TOTP + RFC 4226 HOTP using
+// Lateralus `stdlib/totp.ltl`.
+//
+// Demonstrates:
+// 1. HOTP one-time passwords from an 8-byte counter (RFC 4226).
+// 2. TOTP time-based codes at 30-second timesteps (RFC 6238).
+// 3. Pinned RFC test vectors for SHA-1 / SHA-256 / SHA-512.
+// 4. Verification with +/-1 step clock-drift tolerance.
+// 5. otpauth:// provisioning URIs for QR-code enrollment.
+// ===================================================================
+
+import totp
+
+pub fn main() {
+    print("=== Lateralus TOTP Tutorial (RFC 6238 / RFC 4226) ===")
+
+    // RFC 4226/6238 canonical test secret: ASCII "12345678901234567890"
+    let secret = bytes_of("12345678901234567890")
+
+    // 1. HOTP — counter 0 must yield "755224" (RFC 4226 Appendix D)
+    let c0 = totp_hotp(secret, 0, 6, "sha1")
+    print("HOTP counter=0 digits=6 sha1  -> " + c0)
+
+    // Counter 1 -> "287082"
+    let c1 = totp_hotp(secret, 1, 6, "sha1")
+    print("HOTP counter=1 digits=6 sha1  -> " + c1)
+
+    // 8-digit HOTP at counter 1 -> "94287082" (RFC 6238 uses 8 digits)
+    let c1_8 = totp_hotp(secret, 1, 8, "sha1")
+    print("HOTP counter=1 digits=8 sha1  -> " + c1_8)
+
+    // 2. TOTP — Unix time 59s falls in timestep floor(59/30) = 1
+    let code = totp_totp(secret, 59, 30, 8, "sha1")
+    print("TOTP at T=59 step=30 digits=8 -> " + code)
+
+    // Same instant, SHA-256 with the RFC 6238 SHA-256 secret
+    // (ASCII "12345678901234567890123456789012")
+    let secret256 = bytes_of("12345678901234567890123456789012")
+    let code256 = totp_totp(secret256, 59, 30, 8, "sha256")
+    print("TOTP at T=59 step=30 digits=8 sha256 -> " + code256)
+
+    // 3. Verification with clock-skew tolerance.
+    //    A code generated "now" must verify when checked 30s later
+    //    with drift=1 (one full timestep of tolerance).
+    let now = 59
+    let issued = totp_totp(secret, now, 30, 6, "sha1")
+    let ok = totp_verify(secret, issued, now + 30, 30, 6, 1, "sha1")
+    if ok {
+        print("[VERIFIED] code accepted within +/-1 timestep drift")
+    } else {
+        print("[FAILED] valid code rejected")
+    }
+
+    // A wrong code must be rejected
+    let bad = totp_verify(secret, "000000", now, 30, 6, 1, "sha1")
+    if not bad {
+        print("[REJECTED] forged code correctly refused")
+    }
+
+    // 4. Provisioning URI — what gets encoded into the QR code
+    let uri = totp_otpauth_uri("alice@example.com", secret, "ExampleBank", 6, 30, "SHA1")
+    print("otpauth URI: " + uri)
+
+    // 5. Fresh random 160-bit secret for a real deployment
+    let fresh = totp_random_secret()
+    print("random_secret() length (bytes): " + str(len(fresh)))
+}
