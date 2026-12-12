@@ -93,6 +93,19 @@ class TestPythonTranspiler:
         assert r.ok
         assert '"hello world"' in r.python_src or "'hello world'" in r.python_src
 
+    @pytest.mark.parametrize(("literal", "expected"), [
+        (r'"quoted: \"{n}\""', 'quoted: "5"'),
+        (r'"line 1\nline 2\t{n}"', "line 1\nline 2\t5"),
+        (r'"C:\\new\\{n}"', r"C:\new\5"),
+        (r'"\{marked} {n}"', "{marked} 5"),
+    ])
+    def test_interpolated_string_escapes_literal_text(self, literal, expected):
+        result = check(f"let n = 5\nlet value = {literal}")
+        assert result.ok
+        namespace = {}
+        exec(compile(result.python_src, "<test>", "exec"), namespace)
+        assert namespace["value"] == expected
+
     def test_bool_literal(self):
         r = check("let flag = true")
         assert r.ok
