@@ -18,7 +18,7 @@ fn escape_ident(s: str) -> str {
     let i = 0
     while i < len(s) {
         let c = char_at(s, i)
-        if c == "," || c == "=" || c == " " {
+        if c == "\\" || c == "," || c == "=" || c == " " {
             out = out + "\\" + c
         } else {
             out = out + c
@@ -33,8 +33,8 @@ fn escape_measurement(s: str) -> str {
     let i = 0
     while i < len(s) {
         let c = char_at(s, i)
-        if c == "," || c == " " { out = out + "\\" + c }
-        else                    { out = out + c }
+        if c == "\\" || c == "," || c == " " { out = out + "\\" + c }
+        else                                { out = out + c }
         i = i + 1
     }
     return out
@@ -128,6 +128,29 @@ fn unescape_simple(s: str) -> str {
     return out
 }
 
+fn unescape_quoted(s: str) -> str {
+    let out = ""
+    let i = 0
+    let n = len(s)
+    while i < n {
+        let c = char_at(s, i)
+        if c == "\\" && i + 1 < n {
+            let next = char_at(s, i + 1)
+            if next == "\"" || next == "\\" {
+                out = out + next
+                i = i + 2
+            } else {
+                out = out + c
+                i = i + 1
+            }
+        } else {
+            out = out + c
+            i = i + 1
+        }
+    }
+    return out
+}
+
 /// Parse one line.  Returns {measurement, tags, fields, timestamp}
 /// or nil.  `tags` is a list of [k,v] strings; `fields` is a list of
 /// [k, raw_value_string] — callers interpret the trailing `i`, quotes,
@@ -167,13 +190,18 @@ pub fn parse_line(line: str) -> map {
         if i < n && char_at(line, i) == "\"" {
             // scan for unescaped closing quote
             let j = i + 1
+            let closed = false
             while j < n {
                 let c = char_at(line, j)
                 if c == "\\" && j + 1 < n { j = j + 2 }
-                else if c == "\"" { j = j + 1; break }
+                else if c == "\"" { j = j + 1; closed = true; break }
                 else { j = j + 1 }
             }
-            v = slice(line, i, j)
+            if not closed {
+                return nil
+            }
+            let inner = unescape_quoted(slice(line, i + 1, j - 1))
+            v = char_at(line, i) + inner + char_at(line, j - 1)
             i = j
         } else {
             let v_end = scan_unescaped(line, i, ", ")
