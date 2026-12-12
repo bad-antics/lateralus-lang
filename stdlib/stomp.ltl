@@ -69,6 +69,30 @@ pub fn encode_frame(command: str, headers: list, body: str) -> str {
 
 // -- Frame parser ---------------------------------------------------
 
+fn parse_content_length(s: str) -> int {
+    let n = 0
+    let i = 0
+    while i < len(s) {
+        let c = char_at(s, i)
+        if c < "0" || c > "9" { return -1 }
+        n = n * 10 + (ord(c) - ord("0"))
+        i = i + 1
+    }
+    if len(s) == 0 { return -1 }
+    return n
+}
+
+fn utf8_body_end(buf: str, start: int, want: int) -> int {
+    let i = start
+    let total = 0
+    while i < len(buf) && total < want {
+        total = total + len(bytes_of(char_at(buf, i)))
+        i = i + 1
+    }
+    if total != want { return -1 }
+    return i
+}
+
 /// Parse one STOMP frame out of `buf` (a string).  Returns a map
 /// {command, headers, body, consumed} or nil if the frame is
 /// incomplete.
@@ -85,34 +109,52 @@ pub fn parse_frame(buf: str) -> map {
     let cmd_end = index_of(slice(buf, i, n), "\n")
     if cmd_end < 0 { return nil }
     let command = slice(buf, i, i + cmd_end)
+    if cmd_end > 0 && char_at(buf, i + cmd_end - 1) == "\r" {
+        command = slice(buf, i, i + cmd_end - 1)
+    }
     i = i + cmd_end + 1
     // Header lines until blank line.
     let headers = []
+    let content_length = -1
     let parsing = true
     while parsing {
         if i >= n { return nil }
         let line_end = index_of(slice(buf, i, n), "\n")
         if line_end < 0 { return nil }
-        if line_end == 0 {
-            i = i + 1
+        if line_end == 0 || (line_end == 1 && char_at(buf, i) == "\r") {
+            i = i + line_end + 1
             parsing = false
         } else {
             let line = slice(buf, i, i + line_end)
+            if len(line) > 0 && char_at(line, len(line) - 1) == "\r" {
+                line = slice(line, 0, len(line) - 1)
+            }
             let colon = index_of(line, ":")
             if colon >= 0 {
                 let k = unescape_header(slice(line, 0, colon))
                 let v = unescape_header(slice(line, colon + 1, len(line)))
                 headers = headers + [[k, v]]
+                if k == "content-length" {
+                    content_length = parse_content_length(v)
+                }
             }
             i = i + line_end + 1
         }
     }
-    // Body terminated by NUL.
     let body_start = i
-    let nul_rel = index_of(slice(buf, i, n), chr(0))
-    if nul_rel < 0 { return nil }
-    let body = slice(buf, body_start, body_start + nul_rel)
-    i = body_start + nul_rel + 1
+    let body = ""
+    if content_length >= 0 {
+        let body_end = utf8_body_end(buf, body_start, content_length)
+        if body_end < 0 { return nil }
+        body = slice(buf, body_start, body_end)
+        i = body_end
+        if i < n && char_at(buf, i) == chr(0) { i = i + 1 }
+    } else {
+        let nul_rel = index_of(slice(buf, i, n), chr(0))
+        if nul_rel < 0 { return nil }
+        body = slice(buf, body_start, body_start + nul_rel)
+        i = body_start + nul_rel + 1
+    }
     let m = {}
     m["command"]  = command
     m["headers"]  = headers
@@ -140,7 +182,7 @@ pub fn send(destination: str, content_type: str, body: str) -> str {
     if content_type != "" {
         hs = hs + [["content-type", content_type]]
     }
-    hs = hs + [["content-length", str(len(body))]]
+    hs = hs + [["content-length", str(len(bytes_of(body)))]]
     return encode_frame("SEND", hs, body)
 }
 
