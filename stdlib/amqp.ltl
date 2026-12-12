@@ -70,10 +70,43 @@ pub fn dec_u32(buf: list, i: int) -> list {
     return [v, i + 4]
 }
 
+fn decode_utf8(buf: list, start: int, end: int) -> str {
+    let s = ""
+    let i = start
+    while i < end {
+        let b0 = buf[i]
+        if b0 < 0x80 {
+            s = s + chr(b0)
+            i = i + 1
+        } else if b0 >= 0xc2 && b0 <= 0xdf && i + 1 < end
+                  && (buf[i + 1] & 0xc0) == 0x80 {
+            s = s + chr(((b0 & 0x1f) << 6) | (buf[i + 1] & 0x3f))
+            i = i + 2
+        } else if b0 >= 0xe0 && b0 <= 0xef && i + 2 < end
+                  && (buf[i + 1] & 0xc0) == 0x80
+                  && (buf[i + 2] & 0xc0) == 0x80 {
+            s = s + chr(((b0 & 0x0f) << 12) | ((buf[i + 1] & 0x3f) << 6)
+                        | (buf[i + 2] & 0x3f))
+            i = i + 3
+        } else if b0 >= 0xf0 && b0 <= 0xf4 && i + 3 < end
+                  && (buf[i + 1] & 0xc0) == 0x80
+                  && (buf[i + 2] & 0xc0) == 0x80
+                  && (buf[i + 3] & 0xc0) == 0x80 {
+            s = s + chr(((b0 & 0x07) << 18) | ((buf[i + 1] & 0x3f) << 12)
+                        | ((buf[i + 2] & 0x3f) << 6) | (buf[i + 3] & 0x3f))
+            i = i + 4
+        } else {
+            return nil
+        }
+    }
+    return s
+}
+
 // Short string: 1-byte length + bytes.
 pub fn enc_short_str(s: str) -> list {
     let bytes = bytes_of(s)
-    return [len(bytes) & 0xff] + bytes
+    if len(bytes) > 255 { throw ValueError("short string exceeds 255 bytes") }
+    return [len(bytes)] + bytes
 }
 
 // Long string: 4-byte length + bytes.
@@ -83,27 +116,21 @@ pub fn enc_long_str(s: str) -> list {
 }
 
 pub fn dec_short_str(buf: list, i: int) -> list {
+    if i < 0 || len(buf) < i + 1 { return nil }
     let n = buf[i]
-    i = i + 1
-    let s = ""
-    let k = 0
-    while k < n {
-        s = s + chr(buf[i + k])
-        k = k + 1
-    }
-    return [s, i + n]
+    if len(buf) < i + 1 + n { return nil }
+    let s = decode_utf8(buf, i + 1, i + 1 + n)
+    if s == nil { return nil }
+    return [s, i + 1 + n]
 }
 
 pub fn dec_long_str(buf: list, i: int) -> list {
+    if i < 0 || len(buf) < i + 4 { return nil }
     let n = dec_u32(buf, i)
-    i = n[1]
-    let s = ""
-    let k = 0
-    while k < n[0] {
-        s = s + chr(buf[i + k])
-        k = k + 1
-    }
-    return [s, i + n[0]]
+    if n[0] < 0 || len(buf) < i + 4 + n[0] { return nil }
+    let s = decode_utf8(buf, i + 4, i + 4 + n[0])
+    if s == nil { return nil }
+    return [s, i + 4 + n[0]]
 }
 
 // -- Protocol header ------------------------------------------------
