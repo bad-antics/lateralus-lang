@@ -92,6 +92,9 @@ class LTLNumber:
     def __add__(self, other):
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.add))
 
+    def __radd__(self, other):
+        return self.__add__(other)
+
     def __sub__(self, other):
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.sub))
 
