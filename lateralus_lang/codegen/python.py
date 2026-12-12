@@ -221,6 +221,21 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    @staticmethod"
         self._w += "    def write_file(path, data): open(path, 'w').write(data)"
         self._w += "_io = _IoModule()"
+        # Mirror stdlib/time.ltl; ordinary `import time` retains the host module.
+        self._w += "class _TimeModule:"
+        self._w += "    @staticmethod"
+        self._w += "    def now(): return _time.time()"
+        self._w += "    @staticmethod"
+        self._w += "    def perf_counter(): return _time.perf_counter()"
+        self._w += "    @staticmethod"
+        self._w += "    def sleep(seconds): _time.sleep(seconds)"
+        self._w += "    @staticmethod"
+        self._w += "    def format_iso(ts): return _time.strftime('%Y-%m-%dT%H:%M:%S', _time.localtime(ts))"
+        self._w += "    @staticmethod"
+        self._w += "    def format_date(ts): return _time.strftime('%Y-%m-%d', _time.localtime(ts))"
+        self._w += "    @staticmethod"
+        self._w += "    def elapsed_ms(start): return (_time.perf_counter() - start) * 1000.0"
+        self._w += "_ltl_time = _TimeModule()"
         self._w += "_math = __import__('math')"
         self._w += "sqrt = _math.sqrt"
         self._w += "sin = _math.sin"
@@ -870,7 +885,7 @@ class PythonTranspiler(ASTVisitor):
             "collections":      "_builtins",
             "stdlib.collections": "_builtins",
             "time":             "_time",
-            "stdlib.time":      "_time",
+            "stdlib.time":      "_ltl_time",
             "random":           "__import__('random')",
             "stdlib.random":    "__import__('random')",
             "polyglot":         "lateralus.polyglot",
