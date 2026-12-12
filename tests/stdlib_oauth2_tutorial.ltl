@@ -1,0 +1,150 @@
+// tests/stdlib_oauth2_tutorial.ltl
+// Pinned vectors for stdlib/oauth2.ltl (RFC 6749 + RFC 7636).
+// NOTE: keys() preserves map insertion order, so form_encode and the
+// *_request_body helpers emit parameters in construction order.
+
+import oauth2
+
+// -- is_unreserved / percent_encode ---------------------------------------------
+
+pub fn test_is_unreserved() -> bool {
+    return oauth2_is_unreserved("a") && oauth2_is_unreserved("Z") &&
+           oauth2_is_unreserved("0") && oauth2_is_unreserved("-") &&
+           oauth2_is_unreserved("_") && oauth2_is_unreserved(".") &&
+           oauth2_is_unreserved("~") &&
+           !oauth2_is_unreserved(" ") && !oauth2_is_unreserved("!") &&
+           !oauth2_is_unreserved("+") && !oauth2_is_unreserved("=")
+}
+
+pub fn test_percent_encode() -> bool {
+    return oauth2_percent_encode("Hello World!") == "Hello%20World%21" &&
+           oauth2_percent_encode("a+b=c&d") == "a%2Bb%3Dc%26d" &&
+           oauth2_percent_encode("-_.~") == "-_.~" &&
+           oauth2_percent_encode("") == ""
+}
+
+pub fn test_form_encode() -> bool {
+    // insertion order is preserved: code first, then client_id
+    let pairs = {code: "a b", client_id: "x"}
+    return oauth2_form_encode(pairs) == "code=a%20b&client_id=x"
+}
+
+// -- strip_padding ---------------------------------------------------------------
+
+pub fn test_strip_padding() -> bool {
+    return oauth2_strip_padding("YQ==") == "YQ" &&
+           oauth2_strip_padding("YWI=") == "YWI" &&
+           oauth2_strip_padding("YWJj") == "YWJj" &&
+           oauth2_strip_padding("==") == ""
+}
+
+// -- new_client ------------------------------------------------------------------
+
+pub fn test_new_client() -> bool {
+    let c = oauth2_new_client("cid", "sec", "https://a.example/authorize",
+                              "https://a.example/token", "https://app.example/cb",
+                              ["read", "write"])
+    return c["client_id"] == "cid" && c["client_secret"] == "sec" &&
+           c["auth_url"] == "https://a.example/authorize" &&
+           c["token_url"] == "https://a.example/token" &&
+           c["redirect_uri"] == "https://app.example/cb" &&
+           c["scopes"] == ["read", "write"]
+}
+
+// -- authorization_url ------------------------------------------------------------
+
+pub fn test_authorization_url() -> bool {
+    let c = oauth2_new_client("my_client", "sec",
+                              "https://auth.example.com/authorize",
+                              "https://auth.example.com/token",
+                              "https://app.example.com/cb",
+                              ["read", "write"])
+    return oauth2_authorization_url(c, "xyz123", "CHALLENGE", {}) ==
+        "https://auth.example.com/authorize?response_type=code" +
+        "&client_id=my_client" +
+        "&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb" +
+        "&scope=read%20write" +
+        "&state=xyz123" +
+        "&code_challenge=CHALLENGE" +
+        "&code_challenge_method=S256"
+}
+
+pub fn test_authorization_url_no_pkce() -> bool {
+    let c = oauth2_new_client("cid", "sec", "https://a.example/authorize",
+                              "https://a.example/token", "https://r.example/cb", [])
+    let u = oauth2_authorization_url(c, "s", "", {})
+    // no code_challenge params when challenge is empty; scope joins to ""
+    return u == "https://a.example/authorize?response_type=code" +
+                "&client_id=cid" +
+                "&redirect_uri=https%3A%2F%2Fr.example%2Fcb" +
+                "&scope=" +
+                "&state=s"
+}
+
+// -- token / refresh / revoke bodies ----------------------------------------------
+
+pub fn test_token_request_body() -> bool {
+    let c = oauth2_new_client("my_client", "s3cr3t",
+                              "https://a.example/authorize", "https://a.example/token",
+                              "https://app.example.com/cb", [])
+    return oauth2_token_request_body(c, "the_code", "verifier123") ==
+        "grant_type=authorization_code&code=the_code" +
+        "&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb" +
+        "&client_id=my_client&client_secret=s3cr3t&code_verifier=verifier123"
+}
+
+pub fn test_token_request_body_public_client() -> bool {
+    // empty client_secret and empty verifier are omitted entirely
+    let c = oauth2_new_client("pub", "",
+                              "https://a.example/authorize", "https://a.example/token",
+                              "https://r.example/cb", [])
+    return oauth2_token_request_body(c, "c1", "") ==
+        "grant_type=authorization_code&code=c1" +
+        "&redirect_uri=https%3A%2F%2Fr.example%2Fcb&client_id=pub"
+}
+
+pub fn test_refresh_request_body() -> bool {
+    let c = oauth2_new_client("my_client", "s3cr3t",
+                              "https://a.example/authorize", "https://a.example/token",
+                              "https://r.example/cb", [])
+    return oauth2_refresh_request_body(c, "RT0ken") ==
+        "grant_type=refresh_token&refresh_token=RT0ken" +
+        "&client_id=my_client&client_secret=s3cr3t"
+}
+
+pub fn test_revoke_request_body() -> bool {
+    let c = oauth2_new_client("my_client", "s3cr3t",
+                              "https://a.example/authorize", "https://a.example/token",
+                              "https://r.example/cb", [])
+    return oauth2_revoke_request_body(c, "tok123", "access_token") ==
+        "token=tok123&client_id=my_client&token_type_hint=access_token" +
+        "&client_secret=s3cr3t"
+}
+
+// -- parse_token_response ------------------------------------------------------------
+
+pub fn test_parse_token_response() -> bool {
+    let resp = {access_token: "AT", refresh_token: "RT", id_token: "IT",
+                token_type: "Bearer", expires_in: 3600, scope: "read write",
+                unknown_field: "dropped"}
+    let t = oauth2_parse_token_response(resp)
+    return t["access_token"] == "AT" && t["refresh_token"] == "RT" &&
+           t["id_token"] == "IT" && t["token_type"] == "Bearer" &&
+           t["expires_in"] == 3600 && t["scope"] == "read write"
+}
+
+pub fn test_parse_token_response_defaults() -> bool {
+    let t = oauth2_parse_token_response({})
+    return t["access_token"] == "" && t["refresh_token"] == "" &&
+           t["id_token"] == "" && t["token_type"] == "Bearer" &&
+           t["expires_in"] == 0 && t["scope"] == ""
+}
+
+// -- validate_state --------------------------------------------------------------------
+
+pub fn test_validate_state() -> bool {
+    return oauth2_validate_state("abc123", "abc123") &&
+           !oauth2_validate_state("abc123", "abc124") &&
+           !oauth2_validate_state("abc", "abcd") &&
+           !oauth2_validate_state("", "x")
+}
