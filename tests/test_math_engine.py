@@ -261,6 +261,20 @@ class TestStatistics:
     def test_variance(self):
         assert variance([2, 4, 4, 4, 5, 5, 7, 9]) == pytest.approx(4.571, abs=0.01)
 
+    @pytest.mark.parametrize("value", [0.1, 1e308])
+    def test_constant_float_samples(self, value):
+        data = [value] * 3
+        assert mean(data) == value
+        assert variance(data) == 0.0
+        assert variance(data, population=True) == 0.0
+        assert std_dev(data) == 0.0
+        with pytest.raises(ValueError, match="correlation: zero standard deviation"):
+            correlation(data, data)
+
+    def test_variance_of_close_but_distinct_samples(self):
+        data = [0.1, math.nextafter(0.1, math.inf), 0.1]
+        assert variance(data) > 0.0
+
     def test_std_dev(self):
         data = [2, 4, 4, 4, 5, 5, 7, 9]
         assert std_dev(data) == pytest.approx(math.sqrt(variance(data)))
