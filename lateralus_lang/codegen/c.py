@@ -1386,31 +1386,23 @@ class CTranspiler(ASTVisitor):
         return f"(({name}){{{fields}}})"
 
     def _expr_InterpolatedStr(self, node: InterpolatedStr) -> str:
+        # Interpolation is supported by the interpreter, but the C backend
+        # cannot currently format the expression parts. Previously we emitted
+        # a printf pattern and nested comments containing placeholder values.
+        # The result was invalid C (or silently dropped values when freestanding).
+        # Fail during transpilation rather than generating a broken program.
+        if any(not isinstance(part, str) for part in node.parts):
+            raise ValueError(
+                "String interpolation is not supported by the C backend; "
+                "use explicit string concatenation and casts instead."
+            )
+
+        # Literal-only interpolated nodes can be handled as ordinary strings.
+        literal = "".join(node.parts)
+        escaped = literal.replace("\\", "\\\\").replace('"', '\\"')
         if self.mode == CMode.FREESTANDING:
-            # Freestanding: concatenate literals, skip expressions
-            parts = []
-            for p in node.parts:
-                if isinstance(p, str):
-                    parts.append(p.replace("\\", "\\\\").replace('"', '\\"'))
-            return f'"{"".join(parts)}"'
-        else:
-            # Hosted: build with snprintf pattern
-            fmt_parts = []
-            args = []
-            for p in node.parts:
-                if isinstance(p, str):
-                    fmt_parts.append(p.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"'))
-                else:
-                    expr = self._visit_expr(p)
-                    fmt_parts.append("%s")
-                    args.append(expr)
-            fmt = "".join(fmt_parts)
-            if args:
-                tmp = self._temp()
-                # Use a compound expression
-                arg_str = ", ".join(args)
-                return f'/* interpolated */ "{fmt}" /* args: {arg_str} */'
-            return f'ltl_str_new("{fmt}")'
+            return f'"{escaped}"'
+        return f'ltl_str_new("{escaped}")'
 
     def _expr_CastExpr(self, node: CastExpr) -> str:
         val = self._visit_expr(node.value)
