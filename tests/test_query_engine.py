@@ -186,6 +186,17 @@ class TestAggregation:
         assert "Alice" in eng["members"]
         assert "Bob" in eng["members"]
 
+    def test_group_by_nested_field(self):
+        # Regression for #1700: GROUP BY on a dotted field must resolve
+        # the nested path like projection does, not look the dotted
+        # string up as a single flat key (which grouped everything
+        # under None).
+        rows = [{"city": {"region": r}} for r in ("west", "east", "east")]
+        result = lql("SELECT COUNT(*) AS n FROM data GROUP BY city.region",
+                     {"data": rows})
+        got = sorted((r["city.region"], r["n"]) for r in result)
+        assert got == [("east", 2), ("west", 1)]
+
 
 # ---------------------------------------------------------------------------
 # Distinct
