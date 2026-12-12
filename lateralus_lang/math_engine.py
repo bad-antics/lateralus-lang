@@ -655,6 +655,9 @@ def gradient(fn: Callable, point: List[float]) -> List[float]:
 def mean(data: List[float]) -> float:
     if not data:
         raise ValueError("mean of empty dataset")
+    first = data[0]
+    if isinstance(first, float) and math.isfinite(first) and all(x == first for x in data):
+        return first
     return sum(data) / len(data)
 
 
