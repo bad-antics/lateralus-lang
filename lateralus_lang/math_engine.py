@@ -684,7 +684,7 @@ def covariance(x: List[float], y: List[float]) -> float:
     if len(x) != len(y):
         raise ValueError("covariance: x and y must have same length")
     n = len(x)
-    mx, my = mean(x), mean(y)
+    x_ref, y_ref = x[0], y[0]
     return sum((xi - mx) * (yi - my) for xi, yi in zip(x, y)) / (n - 1)
 
 
@@ -700,13 +700,13 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     n = len(x)
     if n != len(y):
         raise ValueError("x and y must have same length")
-    mx, my = mean(x), mean(y)
-    ss_xx = sum((xi - mx) ** 2 for xi in x)
-    ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
+    x_ref, y_ref = x[0], y[0]
+    ss_xx = sum((xi - x_ref) ** 2 for xi in x)
+    ss_xy = sum((xi - x_ref) * (yi - y_ref) for xi, yi in zip(x, y))
     if ss_xx == 0:
         raise ValueError("all x values are identical — infinite slope")
     slope = ss_xy / ss_xx
-    intercept = my - slope * mx
+    intercept = y_ref - slope * x_ref
     return (slope, intercept)
 
 
