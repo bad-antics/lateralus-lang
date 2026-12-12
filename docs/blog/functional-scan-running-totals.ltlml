@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Running Totals with stdlib.functional.scan</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Running Totals with stdlib.functional.scan"
+author: Zwk-tech
+date: 2026-11-30
+abstract: Use stdlib.functional.scan to turn a fold into a trace of every intermediate accumulator — cumulative sums, running products, and prefix maxima — with pinned outputs for nonempty and empty inputs.
+---
+
+# Running Totals with `stdlib.functional.scan`
+
+A `reduce` collapses a list into one value. Sometimes you want the whole
+trail: the balance after every deposit, the cumulative product, the peak so
+far. That is exactly what `scan` gives you. It is `reduce`'s more talkative
+cousin — instead of returning only the final accumulator, it returns the
+accumulator at *every* step, including the seed.
+
+## The signature
+
+```ltl
+fn scan(lst: list, initial: any, f: fn) -> list
+```
+
+- `lst` — the input list, walked left to right.
+- `initial` — the seed accumulator. It is the first element of the result.
+- `f` — a two-argument step function `f(acc, item) -> new_acc`.
+
+The result always has `length(lst) + 1` elements: the seed, then one value
+per input item.
+
+## Under the hood
+
+The implementation in `stdlib/functional.ltl` is short enough to read in
+full. It is a fold that appends each intermediate accumulator:
+
+```ltl
+fn scan(lst: list, initial: any, f: fn) -> list {
+    // Like reduce but keeps intermediate results
+    let result = [initial]
+    let acc = initial
+    for item in lst {
+        acc = f(acc, item)
+        push(result, acc)
+    }
+    return result
+}
+```
+
+Two details matter. First, the seed is placed in `result` *before* the loop,
+so an empty input still returns a one-element list. Second, `acc` is
+reassigned on each iteration, so every step builds on the previous one —
+that is what makes the values cumulative rather than independent.
+
+## A running sum
+
+```ltl
+fn add(acc: any, x: any) -> any {
+    return acc + x
+}
+
+fn running_total(values: list) -> list {
+    return scan(values, 0, add)
+}
+
+running_total([1, 2, 3, 4])   // => [0, 1, 3, 6, 10]
+```
+
+Read the output position by position: `0` is the seed; `1` is `0 + 1`; `3`
+is `1 + 2`; `6` is `3 + 3`; `10` is `6 + 4`. Each element is the sum of all
+inputs up to that point.
+
+The empty case is the one people get wrong:
+
+```ltl
+running_total([])             // => [0]
+```
+
+No items are visited, so the only value recorded is the seed.
+
+## It is generic
+
+Nothing in `scan` is addition-specific. Swap the step function and you get a
+different accumulator trace from the same skeleton:
+
+```ltl
+fn multiply(acc: any, x: any) -> any {
+    return acc * x
+}
+
+fn running_product(values: list) -> list {
+    return scan(values, 1, multiply)
+}
+
+running_product([1, 2, 3, 4]) // => [1, 1, 2, 6, 24]
+```
+
+Because multiplication's identity is `1`, the seed changes from `0` to `1`.
+The step function and the seed always travel together.
+
+## Runnable example
+
+A complete, self-contained example lives in
+`examples/functional_scan_running_totals.ltl`. It inlines `scan` so it runs
+on the Python backend without stdlib import inlining, and pins three output
+vectors:
+
+```bash
+./bin/ltlc run examples/functional_scan_running_totals.ltl
+```
+
+Expected output:
+
+```
+[0, 1, 3, 6, 10]
+[1, 1, 2, 6, 24]
+[0]
+```
+
+The three `@test` vectors in that file assert exactly these values — the
+nonempty cumulative sum, the empty-input seed, and the cumulative product.
+They all pass on the current `main`.
+
+## When to reach for `scan`
+
+- You want a ledger or balance column, not just a final total.
+- You are debugging a fold and want to see how the accumulator evolves.
+- You need prefix statistics (running max, running mean, cumulative count).
+
+If you only care about the last value, use `reduce`. If you care about the
+path there, use `scan`.
+
+  </script>
+</body>
+</html>
