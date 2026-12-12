@@ -30,32 +30,30 @@ pub fn new_filter(m: int, k: int) -> map {
     return f
 }
 
-/// Pick parameters that give an expected false-positive rate at `n`
-/// insertions.  Uses the standard formulae:
-///   m = -n * ln(p) / (ln 2)^2   (rounded up)
-///   k = (m / n) * ln 2          (rounded to nearest)
-/// We approximate with integer maths since `math.ltl` may or may not
-/// be in scope at call time.  Accurate enough for typical p ∈ [0.001, 0.1].
+/// Conservative integer-only sizing for a target rate at `n` insertions.
+/// Choose k = ceil(log2(1000 / fp_per_1000)), at least one, and
+/// m = ceil(3*n*k/2) + 1.  This trades some space for a simple bound
+/// without importing floating-point math.  It is not a minimal-m formula.
+/// Under the independent-uniform-hashing occupancy model, the resulting
+/// false-positive rate is at most fp_per_1000 / 1000.  This is a sizing
+/// model bound, not a guarantee for correlated double hashes or real data.
 pub fn optimal_params(n: int, fp_per_1000: int) -> list {
-    // fp_per_1000 = expected false-positives per 1000 lookups.
-    // For p = 0.01 pass 10; for p = 0.001 pass 1; for p = 0.05 pass 50.
+    // Rates are parts per thousand; preserve the lower clamp at 0.001.
     if n < 1 { n = 1 }
     if fp_per_1000 < 1 { fp_per_1000 = 1 }
-    // log2(1000 / fp_per_1000) ≈ bits-per-element for k chosen optimally.
-    let bpe = 0
-    let ratio = 1000 / fp_per_1000
-    while ratio > 1 {
-        bpe = bpe + 1
-        ratio = ratio / 2
+    if fp_per_1000 > 1000 { fp_per_1000 = 1000 }
+    let k = 1
+    let scale = 2
+    while fp_per_1000 * scale < 1000 {
+        k = k + 1
+        scale = scale * 2
     }
-    // Add a safety margin so the approximation holds at small n.
-    bpe = bpe + 2
-    let m = n * bpe
-    let k = bpe      // ≈ bits_per_element * ln 2 ≈ bpe * 0.7, round up.
-    if k < 1 { k = 1 }
+    // The extra bit also protects the finite-n occupancy model.  With
+    // t = n*k, m-1 >= 3*t/2, so (1-1/m)^t >= exp(-2/3) > 1/2.
+    // Thus (1-(1-1/m)^t)^k < 2^(-k) <= fp_per_1000/1000.
+    let m = ((3 * n * k + 1) >> 1) + 1
     return [m, k]
 }
-
 // -- Hashing --------------------------------------------------------
 
 /// Double-hashing trick (Kirsch–Mitzenmacher):
