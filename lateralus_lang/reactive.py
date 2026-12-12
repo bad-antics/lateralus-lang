@@ -551,13 +551,16 @@ class Subject(Generic[T]):
         obs = Observer(on_next or (lambda _: None),
                        on_error or (lambda e: None),
                        on_complete or (lambda: None))
+        self._subscribe_observer(obs)
+        return Subscription(obs)
+
+    def _subscribe_observer(self, obs: Observer[T]) -> None:
         if self._completed:
             obs.on_complete()
         elif self._error:
             obs.on_error(self._error)
         else:
             self._observers.append(obs)
-        return Subscription(obs)
 
     def emit(self, value: T) -> None:
         """Emit a value to all subscribers."""
@@ -577,9 +580,7 @@ class Subject(Generic[T]):
         self._observers.clear()
 
     def as_observable(self) -> Observable[T]:
-        def subscribe(obs: Observer[T]) -> None:
-            self._observers.append(obs)
-        return Observable(subscribe)
+        return Observable(self._subscribe_observer)
 
     def __repr__(self) -> str:
         return f"Subject(subscribers={len(self._observers)})"
