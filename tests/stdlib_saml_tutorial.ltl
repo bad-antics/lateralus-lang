@@ -1,0 +1,182 @@
+// tests/stdlib_saml_tutorial.ltl
+// Pinned vectors for stdlib/saml.ltl (SAML 2.0 browser-SSO envelope).
+// QUIRKS pinned below:
+//  * between_tags only matches BARE <NameID> / <saml:NameID> — a
+//    NameID carrying attributes returns "".
+//  * redirect_binding_url always appends "?" — a destination that
+//    already contains a query string yields a double-'?' URL.
+//  * post_binding keeps base64 PADDING; redirect_binding strips it and
+//    the form encoder percent-encodes '+', '/' is safe only as %2F.
+
+import saml
+
+// -- xml_escape -------------------------------------------------------------------
+
+pub fn test_xml_escape_all_entities() -> bool {
+    return saml_xml_escape("<a&\"b'>c") == "&lt;a&amp;&quot;b&apos;&gt;c"
+}
+
+pub fn test_xml_escape_plain() -> bool {
+    return saml_xml_escape("plain-text_123") == "plain-text_123"
+}
+
+// -- new_authn_request ----------------------------------------------------------------
+
+pub fn test_new_authn_request_fields() -> bool {
+    let r = saml_new_authn_request("https://sp.example.com/metadata",
+                                   "https://sp.example.com/acs",
+                                   "https://idp.example.com/sso",
+                                   "_abc123", "2026-12-04T00:00:00Z")
+    return r["sp_entity_id"] == "https://sp.example.com/metadata" &&
+           r["acs_url"] == "https://sp.example.com/acs" &&
+           r["idp_sso_url"] == "https://idp.example.com/sso" &&
+           r["id"] == "_abc123" &&
+           r["issue_instant"] == "2026-12-04T00:00:00Z"
+}
+
+// -- render_authn_request ---------------------------------------------------------------
+
+pub fn test_render_authn_request_exact() -> bool {
+    let req = saml_new_authn_request("https://sp.example.com/metadata",
+                                     "https://sp.example.com/acs",
+                                     "https://idp.example.com/sso",
+                                     "_abc123", "2026-12-04T00:00:00Z")
+    return saml_render_authn_request(req) ==
+        "<samlp:AuthnRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"" +
+        " xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"" +
+        " ID=\"_abc123\" Version=\"2.0\"" +
+        " IssueInstant=\"2026-12-04T00:00:00Z\"" +
+        " Destination=\"https://idp.example.com/sso\"" +
+        " AssertionConsumerServiceURL=\"https://sp.example.com/acs\"" +
+        " ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\">" +
+        "<saml:Issuer>https://sp.example.com/metadata</saml:Issuer>" +
+        "<samlp:NameIDPolicy Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:transient\" AllowCreate=\"true\"/>" +
+        "</samlp:AuthnRequest>"
+}
+
+pub fn test_render_authn_request_escapes_entities() -> bool {
+    let req = saml_new_authn_request("sp&co", "https://sp/acs?a=1&b=2",
+                                     "https://idp/sso", "_x", "2026-01-01T00:00:00Z")
+    let xml = saml_render_authn_request(req)
+    return contains(xml, "<saml:Issuer>sp&amp;co</saml:Issuer>") &&
+           contains(xml, "AssertionConsumerServiceURL=\"https://sp/acs?a=1&amp;b=2\"")
+}
+
+// -- render_logout_request -------------------------------------------------------------
+
+pub fn test_render_logout_request_with_session() -> bool {
+    return saml_render_logout_request("https://sp.example.com/metadata",
+                                      "https://idp.example.com/slo",
+                                      "_lo1", "2026-12-04T01:00:00Z",
+                                      "alice@example.com", "sess-42") ==
+        "<samlp:LogoutRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"" +
+        " xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\"" +
+        " ID=\"_lo1\" Version=\"2.0\"" +
+        " IssueInstant=\"2026-12-04T01:00:00Z\"" +
+        " Destination=\"https://idp.example.com/slo\">" +
+        "<saml:Issuer>https://sp.example.com/metadata</saml:Issuer>" +
+        "<saml:NameID>alice@example.com</saml:NameID>" +
+        "<samlp:SessionIndex>sess-42</samlp:SessionIndex>" +
+        "</samlp:LogoutRequest>"
+}
+
+pub fn test_render_logout_request_no_session() -> bool {
+    let xml = saml_render_logout_request("sp", "https://idp/slo",
+                                         "_lo2", "2026-01-01T00:00:00Z",
+                                         "bob@example.com", "")
+    return contains(xml, "<saml:NameID>bob@example.com</saml:NameID>") &&
+           !contains(xml, "SessionIndex")
+}
+
+// -- redirect_binding_url -----------------------------------------------------------------
+
+pub fn test_redirect_binding_url_exact() -> bool {
+    // nil deflate -> identity; base64("<x/>")="PHgvPg==" -> nopad "PHgvPg"
+    // all base64url-safe chars here, so form encoding leaves it intact.
+    return saml_redirect_binding_url("<x/>", nil, "relay-1",
+                                     "https://idp.example.com/sso") ==
+        "https://idp.example.com/sso?SAMLRequest=PHgvPg&RelayState=relay-1"
+}
+
+pub fn test_redirect_binding_url_percent_encodes_base64() -> bool {
+    // base64 of "<samlp:AuthnRequest/>" ends in '+' -> %2B after form encode
+    return saml_redirect_binding_url("<samlp:AuthnRequest/>", nil, "",
+                                     "https://idp.example.com/sso") ==
+        "https://idp.example.com/sso?SAMLRequest=PHNhbWxwOkF1dGhuUmVxdWVzdC8%2B"
+}
+
+pub fn test_redirect_binding_url_double_question_quirk() -> bool {
+    // QUIRK: destination is concatenated with "?" unconditionally —
+    // a destination that already has a query yields "??"-style URL.
+    return saml_redirect_binding_url("<x/>", nil, "",
+                                     "https://idp.example.com/sso?foo=bar") ==
+        "https://idp.example.com/sso?foo=bar?SAMLRequest=PHgvPg"
+}
+
+// -- post_binding ----------------------------------------------------------------------------
+
+pub fn test_post_binding_exact() -> bool {
+    let res = saml_post_binding("<x/>", "https://sp.example.com/acs", "rs1")
+    return res[0] == "PHgvPg==" &&
+           res[1] == "<form method=\"POST\" action=\"https://sp.example.com/acs\">" +
+                     "<input type=\"hidden\" name=\"SAMLRequest\" value=\"PHgvPg==\"/>" +
+                     "<input type=\"hidden\" name=\"RelayState\" value=\"rs1\"/>" +
+                     "<noscript><input type=\"submit\" value=\"Submit\"/></noscript>" +
+                     "</form>"
+}
+
+pub fn test_post_binding_no_relay_state() -> bool {
+    let res = saml_post_binding("<x/>", "https://sp/acs", "")
+    return res[0] == "PHgvPg==" &&
+           !contains(res[1], "RelayState")
+}
+
+// -- parse_response / is_success -------------------------------------------------------------
+
+pub fn test_parse_response_fields() -> bool {
+    let xml = "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\"" +
+              " ID=\"r-1\" InResponseTo=\"_req-9\" Destination=\"https://sp/acs\"" +
+              " IssueInstant=\"2026-12-04T02:00:00Z\">" +
+              "<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status>" +
+              "<saml:Assertion xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_a1\">" +
+              "<saml:NameID>carol@example.com</saml:NameID>" +
+              "</saml:Assertion></samlp:Response>"
+    let p = saml_parse_response(xml)
+    return p["id"] == "r-1" && p["in_response_to"] == "_req-9" &&
+           p["destination"] == "https://sp/acs" &&
+           p["issue_instant"] == "2026-12-04T02:00:00Z" &&
+           p["status_code"] == "urn:oasis:names:tc:SAML:2.0:status:Success" &&
+           p["name_id"] == "carol@example.com" &&
+           starts_with(p["assertion"], "<saml:Assertion") &&
+           ends_with(p["assertion"], "</saml:Assertion>")
+}
+
+pub fn test_is_success_true_false() -> bool {
+    let ok = {status_code: "urn:oasis:names:tc:SAML:2.0:status:Success"}
+    let bad = {status_code: "urn:oasis:names:tc:SAML:2.0:status:Responder"}
+    return saml_is_success(ok) && !saml_is_success(bad)
+}
+
+// -- between_tags / attr_of quirks ---------------------------------------------------------
+
+pub fn test_between_tags_ignores_attributes() -> bool {
+    // QUIRK: between_tags only matches bare <NameID>/<saml:NameID> —
+    // a NameID with attributes is invisible to the scanner.
+    let xml = "<saml:NameID Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:emailAddress\">dave@example.com</saml:NameID>"
+    return saml_between_tags(xml, "NameID") == ""
+}
+
+pub fn test_between_tags_bare() -> bool {
+    return saml_between_tags("<saml:NameID>erin@example.com</saml:NameID>",
+                             "NameID") == "erin@example.com"
+}
+
+pub fn test_attr_of_status_code() -> bool {
+    let xml = "<samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Requester\"/>"
+    return saml_attr_of(xml, "StatusCode", "Value") ==
+        "urn:oasis:names:tc:SAML:2.0:status:Requester"
+}
+
+pub fn test_attr_of_missing_returns_empty() -> bool {
+    return saml_attr_of("<samlp:Foo/>", "Foo", "Bar") == ""
+}
