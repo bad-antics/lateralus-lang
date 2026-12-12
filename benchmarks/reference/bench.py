@@ -102,3 +102,48 @@ BENCHMARKS = {
 if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "fib"
     print(BENCHMARKS[name]())
+def city_block_distance(bitmap):
+    """Compute city-block distance transform using two-pass algorithm."""
+    rows, cols = len(bitmap), len(bitmap[0])
+    dist = [[0 if bitmap[i][j] else float('inf') for j in range(cols)] for i in range(rows)]
+    
+    # First pass: left to right, top to bottom
+    for i in range(rows):
+        for j in range(cols):
+            if dist[i][j] != float('inf'):
+                if i > 0:
+                    dist[i][j] = min(dist[i][j], dist[i-1][j] + 1)
+                if j > 0:
+                    dist[i][j] = min(dist[i][j], dist[i][j-1] + 1)
+    
+    # Second pass: right to left, bottom to top
+    for i in range(rows-1, -1, -1):
+        for j in range(cols-1, -1, -1):
+            if dist[i][j] != float('inf'):
+                if i < rows - 1:
+                    dist[i][j] = min(dist[i][j], dist[i+1][j] + 1)
+                if j < cols - 1:
+                    dist[i][j] = min(dist[i][j], dist[i][j+1] + 1)
+    return dist
+
+def test_oracle():
+    """Test against known cases."""
+    # Single marked cell in 3x3 grid
+    assert city_block_distance([[0,0,0],
+                               [0,1,0],
+                               [0,0,0]]) == [[2,1,2],
+                                            [1,0,1],
+                                            [2,1,2]]
+    
+    # Single row with two sources
+    assert city_block_distance([[1,0,0,1]]) == [[0,1,2,0]]
+    
+    # Source in last corner
+    assert city_block_distance([[0,0],
+                               [0,1]]) == [[2,1],
+                                            [1,0]]
+    
+    print("All oracle tests passed")
+
+if __name__ == "__main__":
+    test_oracle()
