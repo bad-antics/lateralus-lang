@@ -163,6 +163,20 @@ class TestODESolvers:
         assert len(ts) == 51
         assert len(ys) == 51
 
+    @pytest.mark.parametrize("interval", [(1e16, 1e16 + 8), (1e16 + 8, 1e16)])
+    @pytest.mark.parametrize("method", ["euler", "rk4"])
+    def test_scalar_grid_reaches_end_at_large_times(self, interval, method):
+        start, end = interval
+        times, values = solve_ode(lambda t, y: 1.0, 0.0, interval, 8, method)
+        assert times == [start + i * ((end - start) / 8) for i in range(9)]
+        assert values[-1] == pytest.approx(end - start)
+
+    def test_system_grid_reaches_end_at_large_times(self):
+        start, end = 1e16, 1e16 + 8
+        times, values = solve_ode_system(lambda t, y: [1.0], [0.0], (start, end), 8)
+        assert times == [start + i for i in range(9)]
+        assert values[-1] == pytest.approx([8.0])
+
 
 class TestFFT:
     def test_identity(self):
