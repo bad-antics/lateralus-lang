@@ -299,14 +299,21 @@ class Matrix:
         # LU decomposition for n >= 3
         return float(self._lu_det())
 
-    def _lu_det(self) -> float:
+    def _elimination_rows(self):
+        values = [[_unwrap(value) for value in row] for row in self._data]
+        exact = all(isinstance(value, (int, Fraction)) for row in values for value in row)
+        convert = Fraction if exact else float
+        return [[convert(value) for value in row] for row in values], exact
+
+    def _lu_det(self) -> float | Fraction:
         n = self.rows
-        lu = [[float(self._data[r][c]) for c in range(n)] for r in range(n)]
+        lu, exact = self._elimination_rows()
         sign = 1
         for col in range(n):
             # Partial pivoting
             max_row = max(range(col, n), key=lambda r: abs(lu[r][col]))
-            if abs(lu[max_row][col]) < 1e-15:
+            pivot = abs(lu[max_row][col])
+            if not pivot or (not exact and pivot < 1e-15):
                 return 0.0
             if max_row != col:
                 lu[col], lu[max_row] = lu[max_row], lu[col]
@@ -326,12 +333,13 @@ class Matrix:
         if self.rows != self.cols:
             raise ValueError("inverse requires a square matrix")
         n = self.rows
-        aug = [[float(self._data[r][c]) for c in range(n)] +
-               [1.0 if r == c else 0.0 for c in range(n)]
-               for r in range(n)]
+        rows, exact = self._elimination_rows()
+        one = Fraction(1) if exact else 1.0
+        aug = [row + [one * (r == c) for c in range(n)] for r, row in enumerate(rows)]
         for col in range(n):
             max_row = max(range(col, n), key=lambda r: abs(aug[r][col]))
-            if abs(aug[max_row][col]) < 1e-15:
+            magnitude = abs(aug[max_row][col])
+            if not magnitude or (not exact and magnitude < 1e-15):
                 raise ValueError("Matrix is singular — no inverse exists")
             aug[col], aug[max_row] = aug[max_row], aug[col]
             pivot = aug[col][col]
