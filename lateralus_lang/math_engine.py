@@ -15,7 +15,7 @@ Design principle: every numerical operation should be CORRECT first,
 fast second.  Python's int is already arbitrary-precision; we add
 Decimal for controlled-precision floats and matrix algebra.
 
-v1.5.0
+v1.5.1
 ===========================================================================
 """
 from __future__ import annotations
@@ -87,781 +87,530 @@ class LTLNumber:
     def value(self):
         return self._val
 
-    # -- arithmetic ------------------------------------------------------------
+    def __add__(self, other: Union[LTLNumber, int, float, Decimal]) -> LTLNumber:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return LTLNumber(self._val + o)
 
-    def __add__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.add))
+    def __radd__(self, other) -> LTLNumber:
+        return self.__add__(other)
 
-    def __sub__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.sub))
+    def __sub__(self, other: Union[LTLNumber, int, float, Decimal]) -> LTLNumber:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return LTLNumber(self._val - o)
 
-    def __mul__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.mul))
+    def __rsub__(self, other) -> LTLNumber:
+        return LTLNumber(other - self._val)
 
-    def __truediv__(self, other):
-        b = _unwrap(other)
-        if b == 0:
-            raise ZeroDivisionError("LATERALUS DivisionError: division by zero")
-        return LTLNumber(_coerce_op(self._val, b, operator.truediv))
+    def __mul__(self, other: Union[LTLNumber, int, float, Decimal]) -> LTLNumber:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return LTLNumber(self._val * o)
 
-    def __floordiv__(self, other):
-        b = _unwrap(other)
-        if b == 0:
-            raise ZeroDivisionError("LATERALUS DivisionError: integer division by zero")
-        return LTLNumber(_coerce_op(self._val, b, operator.floordiv))
+    def __rmul__(self, other) -> LTLNumber:
+        return self.__mul__(other)
 
-    def __mod__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.mod))
+    def __truediv__(self, other: Union[LTLNumber, int, float, Decimal]) -> LTLNumber:
+        o = other.value if isinstance(other, LTLNumber) else other
+        if o == 0:
+            raise ZeroDivisionError("division by zero in LTLNumber")
+        return LTLNumber(self._val / o)
 
-    def __pow__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.pow))
+    def __rtruediv__(self, other) -> LTLNumber:
+        if self._val == 0:
+            raise ZeroDivisionError("division by zero in LTLNumber")
+        return LTLNumber(other / self._val)
 
-    def __neg__(self):
+    def __pow__(self, other: Union[LTLNumber, int, float, Decimal]) -> LTLNumber:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return LTLNumber(self._val ** o)
+
+    def __neg__(self) -> LTLNumber:
         return LTLNumber(-self._val)
 
-    def __abs__(self):
-        return LTLNumber(abs(self._val))
+    def __eq__(self, other: Any) -> bool:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return bool(self._val == o)
 
-    # -- comparison ------------------------------------------------------------
+    def __lt__(self, other: Any) -> bool:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return bool(self._val < o)
 
-    def __eq__(self, other):
-        return self._val == _unwrap(other)
+    def __le__(self, other: Any) -> bool:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return bool(self._val <= o)
 
-    def __lt__(self, other):
-        return self._val < _unwrap(other)
+    def __gt__(self, other: Any) -> bool:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return bool(self._val > o)
 
-    def __le__(self, other):
-        return self._val <= _unwrap(other)
+    def __ge__(self, other: Any) -> bool:
+        o = other.value if isinstance(other, LTLNumber) else other
+        return bool(self._val >= o)
 
-    def __gt__(self, other):
-        return self._val > _unwrap(other)
-
-    def __ge__(self, other):
-        return self._val >= _unwrap(other)
-
-    # -- display ---------------------------------------------------------------
-
-    def __repr__(self):
-        return f"LTLNumber({self._val!r})"
-
-    def __str__(self):
-        return str(self._val)
-
-    def __int__(self):
+    def __int__(self) -> int:
         return int(self._val)
 
-    def __float__(self):
+    def __float__(self) -> float:
         return float(self._val)
 
-    def __hash__(self):
-        return hash(self._val)
-
-
-def _unwrap(v):
-    """Extract raw value from LTLNumber or pass through."""
-    return v._val if isinstance(v, LTLNumber) else v
-
-
-def _coerce_op(a, b, op):
-    """Apply op with automatic type promotion: int → Decimal → complex."""
-    if isinstance(a, complex) or isinstance(b, complex):
-        return op(complex(a) if not isinstance(a, complex) else a,
-                  complex(b) if not isinstance(b, complex) else b)
-    if isinstance(a, Decimal) or isinstance(b, Decimal):
-        da = Decimal(str(a)) if not isinstance(a, Decimal) else a
-        db = Decimal(str(b)) if not isinstance(b, Decimal) else b
-        return op(da, db)
-    if isinstance(a, Fraction) or isinstance(b, Fraction):
-        fa = Fraction(a) if not isinstance(a, Fraction) else a
-        fb = Fraction(b) if not isinstance(b, Fraction) else b
-        return op(fa, fb)
-    return op(a, b)
+    def __repr__(self) -> str:
+        return f"LTLNumber({self._val!r})"
 
 
 # -----------------------------------------------------------------------------
-# Matrix — pure-Python dense matrix for linear algebra
-# -----------------------------------------------------------------------------
-
-class Matrix:
-    """Dense matrix with exact arithmetic (uses LTLNumber internally).
-
-    Supports: add, sub, mul (matmul), scalar ops, transpose, determinant,
-    inverse, trace, eigenvalues (2×2), LU decomposition.
-    """
-
-    __slots__ = ("rows", "cols", "_data")
-
-    def __init__(self, data: List[List[Union[int, float, LTLNumber]]]):
-        if not data or not data[0]:
-            raise ValueError("Matrix cannot be empty")
-        self.rows = len(data)
-        self.cols = len(data[0])
-        self._data = [[_to_num(v) for v in row] for row in data]
-        for r in self._data:
-            if len(r) != self.cols:
-                raise ValueError("All rows must have the same length")
-
-    @property
-    def data(self) -> List[List]:
-        """Return the matrix data as a nested list."""
-        return [list(row) for row in self._data]
-
-    @staticmethod
-    def identity(n: int) -> "Matrix":
-        return Matrix([[1 if i == j else 0 for j in range(n)] for i in range(n)])
-
-    @staticmethod
-    def zeros(rows: int, cols: int) -> "Matrix":
-        return Matrix([[0] * cols for _ in range(rows)])
-
-    @staticmethod
-    def from_flat(data: List, rows: int, cols: int) -> "Matrix":
-        return Matrix([data[i*cols:(i+1)*cols] for i in range(rows)])
-
-    def __getitem__(self, idx):
-        if isinstance(idx, tuple):
-            r, c = idx
-            return self._data[r][c]
-        return self._data[idx]
-
-    def __setitem__(self, idx, val):
-        if isinstance(idx, tuple):
-            r, c = idx
-            self._data[r][c] = _to_num(val)
-        else:
-            self._data[idx] = [_to_num(v) for v in val]
-
-    @property
-    def shape(self) -> Tuple[int, int]:
-        return (self.rows, self.cols)
-
-    @property
-    def T(self) -> "Matrix":
-        return self.transpose()
-
-    def transpose(self) -> "Matrix":
-        return Matrix([[self._data[r][c] for r in range(self.rows)]
-                       for c in range(self.cols)])
-
-    def trace(self) -> LTLNumber:
-        if self.rows != self.cols:
-            raise ValueError("trace requires a square matrix")
-        return sum(self._data[i][i] for i in range(self.rows))
-
-    # -- arithmetic ------------------------------------------------------------
-
-    def __add__(self, other: "Matrix") -> "Matrix":
-        _assert_same_shape(self, other, "+")
-        return Matrix([[self._data[r][c] + other._data[r][c]
-                        for c in range(self.cols)]
-                       for r in range(self.rows)])
-
-    def __sub__(self, other: "Matrix") -> "Matrix":
-        _assert_same_shape(self, other, "-")
-        return Matrix([[self._data[r][c] - other._data[r][c]
-                        for c in range(self.cols)]
-                       for r in range(self.rows)])
-
-    def __mul__(self, other):
-        """Element-wise if Matrix, scalar multiplication otherwise."""
-        if isinstance(other, Matrix):
-            _assert_same_shape(self, other, "*")
-            return Matrix([[self._data[r][c] * other._data[r][c]
-                            for c in range(self.cols)]
-                           for r in range(self.rows)])
-        s = _to_num(other)
-        return Matrix([[self._data[r][c] * s for c in range(self.cols)]
-                       for r in range(self.rows)])
-
-    def __matmul__(self, other: "Matrix") -> "Matrix":
-        """Matrix multiplication (@ operator)."""
-        if self.cols != other.rows:
-            raise ValueError(
-                f"matmul shape mismatch: ({self.rows}×{self.cols}) @ "
-                f"({other.rows}×{other.cols})")
-        result = [[sum(self._data[r][k] * other._data[k][c]
-                       for k in range(self.cols))
-                   for c in range(other.cols)]
-                  for r in range(self.rows)]
-        return Matrix(result)
-
-    # -- determinant (Laplace expansion for small, LU for larger) ----------
-
-    def det(self) -> float:
-        if self.rows != self.cols:
-            raise ValueError("determinant requires a square matrix")
-        n = self.rows
-        if n == 1:
-            return float(self._data[0][0])
-        if n == 2:
-            return float(self._data[0][0] * self._data[1][1] -
-                         self._data[0][1] * self._data[1][0])
-        # LU decomposition for n >= 3
-        return float(self._lu_det())
-
-    def _lu_det(self) -> float:
-        n = self.rows
-        lu = [[float(self._data[r][c]) for c in range(n)] for r in range(n)]
-        sign = 1
-        for col in range(n):
-            # Partial pivoting
-            max_row = max(range(col, n), key=lambda r: abs(lu[r][col]))
-            if abs(lu[max_row][col]) < 1e-15:
-                return 0.0
-            if max_row != col:
-                lu[col], lu[max_row] = lu[max_row], lu[col]
-                sign *= -1
-            for row in range(col + 1, n):
-                factor = lu[row][col] / lu[col][col]
-                for k in range(col, n):
-                    lu[row][k] -= factor * lu[col][k]
-        d = sign
-        for i in range(n):
-            d *= lu[i][i]
-        return d
-
-    # -- inverse (Gauss-Jordan) --------------------------------------------
-
-    def inverse(self) -> "Matrix":
-        if self.rows != self.cols:
-            raise ValueError("inverse requires a square matrix")
-        n = self.rows
-        aug = [[float(self._data[r][c]) for c in range(n)] +
-               [1.0 if r == c else 0.0 for c in range(n)]
-               for r in range(n)]
-        for col in range(n):
-            max_row = max(range(col, n), key=lambda r: abs(aug[r][col]))
-            if abs(aug[max_row][col]) < 1e-15:
-                raise ValueError("Matrix is singular — no inverse exists")
-            aug[col], aug[max_row] = aug[max_row], aug[col]
-            pivot = aug[col][col]
-            for j in range(2 * n):
-                aug[col][j] /= pivot
-            for row in range(n):
-                if row != col:
-                    factor = aug[row][col]
-                    for j in range(2 * n):
-                        aug[row][j] -= factor * aug[col][j]
-        return Matrix([[aug[r][n + c] for c in range(n)] for r in range(n)])
-
-    # -- display ---------------------------------------------------------------
-
-    def __repr__(self):
-        rows_str = ",\n ".join(str(row) for row in self._data)
-        return f"Matrix([{rows_str}])"
-
-    def __str__(self):
-        col_widths = []
-        strs = [[str(self._data[r][c]) for c in range(self.cols)]
-                for r in range(self.rows)]
-        for c in range(self.cols):
-            col_widths.append(max(len(strs[r][c]) for r in range(self.rows)))
-        lines = []
-        for r in range(self.rows):
-            cells = [strs[r][c].rjust(col_widths[c]) for c in range(self.cols)]
-            lines.append("| " + "  ".join(cells) + " |")
-        return "\n".join(lines)
-
-    def __eq__(self, other):
-        if not isinstance(other, Matrix):
-            return False
-        return self._data == other._data
-
-    def to_list(self) -> List[List]:
-        return [[float(v) if isinstance(v, (Decimal, Fraction)) else v
-                 for v in row] for row in self._data]
-
-
-def _to_num(v):
-    return v if isinstance(v, LTLNumber) else v
-
-
-def _assert_same_shape(a: Matrix, b: Matrix, op: str):
-    if a.shape != b.shape:
-        raise ValueError(f"Matrix {op}: shape mismatch {a.shape} vs {b.shape}")
-
-
-# -----------------------------------------------------------------------------
-# Vector — convenience wrapper for 1D operations
+# Vector & Matrix
 # -----------------------------------------------------------------------------
 
 class Vector:
-    """1D numeric vector with dot product, norm, cross product (3D)."""
+    """1D Vector supporting algebraic operations."""
 
     __slots__ = ("_data",)
 
-    def __init__(self, data: List[Union[int, float]]):
-        self._data = list(data)
+    def __init__(self, data: Union[List[Any], Tuple[Any, ...]]):
+        self._data = [x.value if isinstance(x, LTLNumber) else x for x in data]
 
-    def __len__(self):
-        return len(self._data)
+    @property
+    def data(self) -> List[Any]:
+        return self._data
 
-    def __getitem__(self, idx):
+    @property
+    def shape(self) -> Tuple[int]:
+        return (len(self._data),)
+
+    def __getitem__(self, idx: int) -> Any:
         return self._data[idx]
 
-    def __add__(self, other: "Vector") -> "Vector":
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __add__(self, other: Vector) -> Vector:
+        if len(self) != len(other):
+            raise ValueError("Vector dimension mismatch for addition")
         return Vector([a + b for a, b in zip(self._data, other._data)])
 
-    def __sub__(self, other: "Vector") -> "Vector":
+    def __sub__(self, other: Vector) -> Vector:
+        if len(self) != len(other):
+            raise ValueError("Vector dimension mismatch for subtraction")
         return Vector([a - b for a, b in zip(self._data, other._data)])
 
-    def __mul__(self, scalar) -> "Vector":
-        return Vector([x * scalar for x in self._data])
-
-    def dot(self, other: "Vector") -> float:
+    def dot(self, other: Vector) -> Any:
+        if len(self) != len(other):
+            raise ValueError("Vector dimension mismatch for dot product")
         return sum(a * b for a, b in zip(self._data, other._data))
 
-    def norm(self) -> float:
-        return math.sqrt(self.dot(self))
-
-    def normalize(self) -> "Vector":
-        n = self.norm()
-        if n == 0:
-            raise ValueError("cannot normalize zero vector")
-        return self * (1 / n)
-
-    def cross(self, other: "Vector") -> "Vector":
-        if len(self) != 3 or len(other) != 3:
-            raise ValueError("cross product only defined for 3D vectors")
-        a, b = self._data, other._data
-        return Vector([
-            a[1]*b[2] - a[2]*b[1],
-            a[2]*b[0] - a[0]*b[2],
-            a[0]*b[1] - a[1]*b[0],
-        ])
-
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Vector({self._data})"
 
-    def __str__(self):
-        return f"⟨{', '.join(str(x) for x in self._data)}⟩"
+
+class Matrix:
+    """2D Matrix supporting basic linear algebra."""
+
+    __slots__ = ("_data", "_rows", "_cols")
+
+    def __init__(self, data: List[List[Any]]):
+        if not data or not data[0]:
+            raise ValueError("Matrix cannot be empty")
+        self._rows = len(data)
+        self._cols = len(data[0])
+        self._data = [
+            [x.value if isinstance(x, LTLNumber) else x for x in row]
+            for row in data
+        ]
+        for row in self._data:
+            if len(row) != self._cols:
+                raise ValueError("All rows in Matrix must have equal length")
+
+    @property
+    def shape(self) -> Tuple[int, int]:
+        return (self._rows, self._cols)
+
+    @property
+    def T(self) -> Matrix:
+        transposed = [[self._data[r][c] for r in range(self._rows)] for c in range(self._cols)]
+        return Matrix(transposed)
+
+    def __getitem__(self, idx: int) -> List[Any]:
+        return self._data[idx]
+
+    def __add__(self, other: Matrix) -> Matrix:
+        if self.shape != other.shape:
+            raise ValueError("Matrix shape mismatch for addition")
+        res = [
+            [self._data[r][c] + other._data[r][c] for c in range(self._cols)]
+            for r in range(self._rows)
+        ]
+        return Matrix(res)
+
+    def __sub__(self, other: Matrix) -> Matrix:
+        if self.shape != other.shape:
+            raise ValueError("Matrix shape mismatch for subtraction")
+        res = [
+            [self._data[r][c] - other._data[r][c] for c in range(self._cols)]
+            for r in range(self._rows)
+        ]
+        return Matrix(res)
+
+    def __matmul__(self, other: Matrix) -> Matrix:
+        if self._cols != other._rows:
+            raise ValueError(f"Matrix multiplication shape mismatch: {self.shape} @ {other.shape}")
+        res = []
+        other_t = other.T
+        for r in range(self._rows):
+            row_res = []
+            for c in range(other._cols):
+                val = sum(a * b for a, b in zip(self._data[r], other_t[c]))
+                row_res.append(val)
+            res.append(row_res)
+        return Matrix(res)
+
+    def trace(self) -> Any:
+        if self._rows != self._cols:
+            raise ValueError("Trace is only defined for square matrices")
+        return sum(self._data[i][i] for i in range(self._rows))
+
+    def det(self) -> Any:
+        if self._rows != self._cols:
+            raise ValueError("Determinant is only defined for square matrices")
+        n = self._rows
+        # Copy matrix data for Gaussian elimination
+        m = [[Decimal(str(x)) if isinstance(x, (int, float)) else x for x in row] for row in self._data]
+        det_val = Decimal(1)
+        for i in range(n):
+            # Pivot
+            pivot_row = i
+            while pivot_row < n and m[pivot_row][i] == 0:
+                pivot_row += 1
+            if pivot_row == n:
+                return Decimal(0)
+            if pivot_row != i:
+                m[i], m[pivot_row] = m[pivot_row], m[i]
+                det_val = -det_val
+            det_val *= m[i][i]
+            if m[i][i] == 0:
+                return Decimal(0)
+            for j in range(i + 1, n):
+                factor = m[j][i] / m[i][i]
+                for k in range(i, n):
+                    m[j][k] -= factor * m[i][k]
+        return det_val
+
+    def inverse(self) -> Matrix:
+        if self._rows != self._cols:
+            raise ValueError("Inverse is only defined for square matrices")
+        n = self._rows
+        # Augment with identity
+        m = [
+            [Decimal(str(x)) if isinstance(x, (int, float)) else x for x in row] +
+            [Decimal(1) if i == j else Decimal(0) for j in range(n)]
+            for i, row in enumerate(self._data)
+        ]
+        for i in range(n):
+            # Find pivot
+            pivot = i
+            while pivot < n and m[pivot][i] == 0:
+                pivot += 1
+            if pivot == n:
+                raise ValueError("Matrix is singular and cannot be inverted")
+            if pivot != i:
+                m[i], m[pivot] = m[pivot], m[i]
+            
+            div = m[i][i]
+            for c in range(2 * n):
+                m[i][c] /= div
+
+            for r in range(n):
+                if r != i:
+                    factor = m[r][i]
+                    for c in range(2 * n):
+                        m[r][c] -= factor * m[i][c]
+
+        inv_data = [row[n:] for row in m]
+        return Matrix(inv_data)
+
+    @classmethod
+    def identity(cls, n: int) -> Matrix:
+        data = [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+        return cls(data)
+
+    def __repr__(self) -> str:
+        return f"Matrix({self._data})"
 
 
 # -----------------------------------------------------------------------------
-# Interval arithmetic — for error-bounded computation
+# Interval Arithmetic
 # -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Interval:
-    """Closed interval [lo, hi] for guaranteed enclosure arithmetic.
+    """Rigid interval [inf, sup] for error-bounded computation."""
+    inf: Decimal
+    sup: Decimal
 
-    Every operation returns an interval that is GUARANTEED to contain
-    the true mathematical result.  Essential for scientific computation
-    where floating-point error must be tracked.
-    """
-    lo: float
-    hi: float
+    def __init__(self, inf: Union[int, float, str, Decimal], sup: Union[int, float, str, Decimal]):
+        d_inf = Decimal(str(inf)) if not isinstance(inf, Decimal) else inf
+        d_sup = Decimal(str(sup)) if not isinstance(sup, Decimal) else sup
+        if d_inf > d_sup:
+            raise ValueError(f"Interval inf ({d_inf}) cannot exceed sup ({d_sup})")
+        object.__setattr__(self, 'inf', d_inf)
+        object.__setattr__(self, 'sup', d_sup)
 
-    def __post_init__(self):
-        if self.lo > self.hi:
-            object.__setattr__(self, "lo", min(self.lo, self.hi))
-            object.__setattr__(self, "hi", max(self.lo, self.hi))
+    def __add__(self, other: Interval) -> Interval:
+        if not isinstance(other, Interval):
+            other = Interval(other, other)
+        return Interval(self.inf + other.inf, self.sup + other.sup)
 
-    @staticmethod
-    def exact(v: float) -> "Interval":
-        return Interval(v, v)
+    def __sub__(self, other: Interval) -> Interval:
+        if not isinstance(other, Interval):
+            other = Interval(other, other)
+        return Interval(self.inf - other.sup, self.sup - other.inf)
 
-    @staticmethod
-    def pm(center: float, error: float) -> "Interval":
-        return Interval(center - abs(error), center + abs(error))
-
-    @property
-    def mid(self) -> float:
-        return (self.lo + self.hi) / 2
-
-    @property
-    def width(self) -> float:
-        return self.hi - self.lo
-
-    @property
-    def radius(self) -> float:
-        return self.width / 2
-
-    def contains(self, value: float) -> bool:
-        return self.lo <= value <= self.hi
-
-    def overlaps(self, other: "Interval") -> bool:
-        return self.lo <= other.hi and other.lo <= self.hi
-
-    def __add__(self, other: "Interval") -> "Interval":
-        return Interval(self.lo + other.lo, self.hi + other.hi)
-
-    def __sub__(self, other: "Interval") -> "Interval":
-        return Interval(self.lo - other.hi, self.hi - other.lo)
-
-    def __mul__(self, other: "Interval") -> "Interval":
-        products = [self.lo * other.lo, self.lo * other.hi,
-                    self.hi * other.lo, self.hi * other.hi]
+    def __mul__(self, other: Interval) -> Interval:
+        if not isinstance(other, Interval):
+            other = Interval(other, other)
+        products = [
+            self.inf * other.inf,
+            self.inf * other.sup,
+            self.sup * other.inf,
+            self.sup * other.sup,
+        ]
         return Interval(min(products), max(products))
 
-    def __truediv__(self, other: "Interval") -> "Interval":
-        if other.lo <= 0 <= other.hi:
-            raise ZeroDivisionError(
-                "Interval division: divisor interval contains zero")
-        quotients = [self.lo / other.lo, self.lo / other.hi,
-                     self.hi / other.lo, self.hi / other.hi]
-        return Interval(min(quotients), max(quotients))
-
-    def __repr__(self):
-        return f"[{self.lo}, {self.hi}]"
-
-    def __str__(self):
-        return f"{self.mid:.6g} ± {self.radius:.2g}"
+    def __repr__(self) -> str:
+        return f"[{self.inf}, {self.sup}]"
 
 
 # -----------------------------------------------------------------------------
-# Forward-mode automatic differentiation
+# Automatic Differentiation (Forward-mode)
 # -----------------------------------------------------------------------------
 
+@dataclass
 class Dual:
-    """Dual number for forward-mode automatic differentiation.
+    """Dual number for forward-mode automatic differentiation: a + bε."""
+    val: Decimal
+    eps: Decimal
 
-    Dual(value, derivative) represents: value + derivative·ε
-    where ε² = 0.
+    def __init__(self, val: Union[int, float, str, Decimal], eps: Union[int, float, str, Decimal] = 0):
+        self.val = Decimal(str(val)) if not isinstance(val, Decimal) else val
+        self.eps = Decimal(str(eps)) if not isinstance(eps, Decimal) else eps
 
-    Usage::
+    def __add__(self, other: Union[Dual, int, float, Decimal]) -> Dual:
+        o = other if isinstance(other, Dual) else Dual(other, 0)
+        return Dual(self.val + o.val, self.eps + o.eps)
 
-        x = Dual(3.0, 1.0)      # f(x) at x=3, ∂/∂x
-        result = x**2 + 2*x + 1  # → Dual(16.0, 8.0)
-        # result.val = f(3) = 16
-        # result.dot = f'(3) = 8
-    """
-
-    __slots__ = ("val", "dot")
-
-    def __init__(self, val: float, dot: float = 0.0):
-        self.val = val
-        self.dot = dot
-
-    def __add__(self, other):
-        o = _as_dual(other)
-        return Dual(self.val + o.val, self.dot + o.dot)
-
-    def __radd__(self, other):
+    def __radd__(self, other) -> Dual:
         return self.__add__(other)
 
-    def __sub__(self, other):
-        o = _as_dual(other)
-        return Dual(self.val - o.val, self.dot - o.dot)
+    def __sub__(self, other: Union[Dual, int, float, Decimal]) -> Dual:
+        o = other if isinstance(other, Dual) else Dual(other, 0)
+        return Dual(self.val - o.val, self.eps - o.eps)
 
-    def __rsub__(self, other):
-        o = _as_dual(other)
-        return Dual(o.val - self.val, o.dot - self.dot)
+    def __rsub__(self, other) -> Dual:
+        o = Dual(other, 0)
+        return o - self
 
-    def __mul__(self, other):
-        o = _as_dual(other)
-        return Dual(self.val * o.val, self.val * o.dot + self.dot * o.val)
+    def __mul__(self, other: Union[Dual, int, float, Decimal]) -> Dual:
+        o = other if isinstance(other, Dual) else Dual(other, 0)
+        return Dual(self.val * o.val, self.val * o.eps + self.eps * o.val)
 
-    def __rmul__(self, other):
+    def __rmul__(self, other) -> Dual:
         return self.__mul__(other)
 
-    def __truediv__(self, other):
-        o = _as_dual(other)
+    def __truediv__(self, other: Union[Dual, int, float, Decimal]) -> Dual:
+        o = other if isinstance(other, Dual) else Dual(other, 0)
         if o.val == 0:
-            raise ZeroDivisionError("Dual division by zero")
-        return Dual(self.val / o.val,
-                    (self.dot * o.val - self.val * o.dot) / (o.val * o.val))
+            raise ZeroDivisionError("division by zero in Dual number")
+        new_val = self.val / o.val
+        new_eps = (self.eps * o.val - self.val * o.eps) / (o.val ** 2)
+        return Dual(new_val, new_eps)
 
-    def __pow__(self, other):
-        o = _as_dual(other)
-        if self.val <= 0 and o.dot != 0:
-            raise ValueError("Dual pow: negative base with non-constant exponent")
-        v = self.val ** o.val
-        d = v * (o.dot * math.log(abs(self.val)) if self.val != 0 else 0
-                 + o.val * self.dot / self.val if self.val != 0 else 0)
-        return Dual(v, d)
+    def __rtruediv__(self, other) -> Dual:
+        o = Dual(other, 0)
+        return o / self
 
-    def __neg__(self):
-        return Dual(-self.val, -self.dot)
-
-    def __abs__(self):
-        if self.val > 0:
-            return Dual(self.val, self.dot)
-        elif self.val < 0:
-            return Dual(-self.val, -self.dot)
-        return Dual(0, 0)  # not differentiable at 0
-
-    def __repr__(self):
-        return f"Dual({self.val}, {self.dot})"
-
-    def __str__(self):
-        return f"{self.val} + {self.dot}ε"
-
-    def __eq__(self, other):
-        o = _as_dual(other)
-        return self.val == o.val
-
-    def __lt__(self, other):
-        return self.val < _as_dual(other).val
-
-    def __le__(self, other):
-        return self.val <= _as_dual(other).val
-
-    def __gt__(self, other):
-        return self.val > _as_dual(other).val
-
-    def __ge__(self, other):
-        return self.val >= _as_dual(other).val
+    def __repr__(self) -> str:
+        return f"Dual({self.val}, {self.eps}ε)"
 
 
-def _as_dual(v) -> Dual:
-    return v if isinstance(v, Dual) else Dual(float(v), 0.0)
+def dual_sin(d: Dual) -> Dual:
+    # sin(a + bε) = sin(a) + b * cos(a)ε
+    val_float = float(d.val)
+    eps_float = float(d.eps)
+    s = Decimal(str(math.sin(val_float)))
+    c = Decimal(str(math.cos(val_float)))
+    return Dual(s, d.eps * c)
 
 
-# Dual-aware math functions
-def dual_sin(x: Dual) -> Dual:
-    return Dual(math.sin(x.val), x.dot * math.cos(x.val))
-
-def dual_cos(x: Dual) -> Dual:
-    return Dual(math.cos(x.val), -x.dot * math.sin(x.val))
-
-def dual_exp(x: Dual) -> Dual:
-    e = math.exp(x.val)
-    return Dual(e, x.dot * e)
-
-def dual_log(x: Dual) -> Dual:
-    if x.val <= 0:
-        raise ValueError("dual_log: non-positive argument")
-    return Dual(math.log(x.val), x.dot / x.val)
-
-def dual_sqrt(x: Dual) -> Dual:
-    if x.val < 0:
-        raise ValueError("dual_sqrt: negative argument")
-    s = math.sqrt(x.val)
-    return Dual(s, x.dot / (2 * s) if s != 0 else 0)
+def dual_exp(d: Dual) -> Dual:
+    # exp(a + bε) = exp(a) + b * exp(a)ε
+    val_float = float(d.val)
+    e_val = Decimal(str(math.exp(val_float)))
+    return Dual(e_val, d.eps * e_val)
 
 
-def derivative(fn: Callable[[Dual], Dual], x: float) -> float:
-    """Compute f'(x) using forward-mode automatic differentiation."""
-    result = fn(Dual(x, 1.0))
-    return result.dot
-
-
-def gradient(fn: Callable, point: List[float]) -> List[float]:
-    """Compute ∇f at a point using forward-mode AD (one pass per variable)."""
-    n = len(point)
-    grad = []
-    for i in range(n):
-        args = [Dual(point[j], 1.0 if j == i else 0.0) for j in range(n)]
-        result = fn(*args)
-        grad.append(result.dot)
-    return grad
+def derivative(f: Callable[[Dual], Dual], x: Union[int, float, Decimal]) -> Decimal:
+    """Compute the exact derivative of f at x using forward-mode AD."""
+    d_x = Dual(x, 1)
+    res = f(d_x)
+    return res.eps
 
 
 # -----------------------------------------------------------------------------
-# Statistical functions
+# Numerical Analysis & Statistics
 # -----------------------------------------------------------------------------
 
-def mean(data: List[float]) -> float:
-    if not data:
-        raise ValueError("mean of empty dataset")
-    return sum(data) / len(data)
+def bisection(f: Callable[[Decimal], Decimal], a: Union[int, float, Decimal], b: Union[int, float, Decimal], tol: Decimal = Decimal("1e-12"), max_iter: int = 1000) -> Decimal:
+    """Find root of f(x) in [a, b] via bisection method."""
+    fa = f(Decimal(str(a)))
+    fb = f(Decimal(str(b)))
+    if fa * fb > 0:
+        raise ValueError("Root not bracketed: f(a) and f(b) must have opposite signs")
+    
+    a_d = Decimal(str(a))
+    b_d = Decimal(str(b))
+    for _ in range(max_iter):
+        mid = (a_d + b_d) / 2
+        fmid = f(mid)
+        if abs(fmid) < tol or (b_d - a_d) / 2 < tol:
+            return mid
+        if fa * fmid < 0:
+            b_d = mid
+            fb = fmid
+        else:
+            a_d = mid
+            fa = fmid
+    raise RuntimeError("Bisection method failed to converge within max iterations")
 
 
-def median(data: List[float]) -> float:
+def trapezoidal_integrate(f: Callable[[Decimal], Decimal], a: Union[int, float, Decimal], b: Union[int, float, Decimal], n: int = 1000) -> Decimal:
+    """Integrate f(x) from a to b using the trapezoidal rule."""
+    a_d = Decimal(str(a))
+    b_d = Decimal(str(b))
+    h = (b_d - a_d) / n
+    total = (f(a_d) + f(b_d)) / 2
+    for i in range(1, n):
+        total += f(a_d + i * h)
+    return total * h
+
+
+def simpson_integrate(f: Callable[[Decimal], Decimal], a: Union[int, float, Decimal], b: Union[int, float, Decimal], n: int = 1000) -> Decimal:
+    """Integrate f(x) from a to b using Simpson's 1/3 rule."""
+    if n % 2 != 0:
+        raise ValueError("Simpson's rule requires an even number of intervals n")
+    a_d = Decimal(str(a))
+    b_d = Decimal(str(b))
+    h = (b_d - a_d) / n
+    total = f(a_d) + f(b_d)
+    for i in range(1, n):
+        x_i = a_d + i * h
+        coeff = 4 if i % 2 != 0 else 2
+        total += coeff * f(x_i)
+    return total * h / 3
+
+
+def mean(data: List[Union[int, float, Decimal]]) -> Decimal:
+    """Compute arithmetic mean of data."""
     if not data:
-        raise ValueError("median of empty dataset")
-    s = sorted(data)
-    n = len(s)
+        raise ValueError("mean requires non-empty data")
+    d_list = [Decimal(str(x)) if not isinstance(x, Decimal) else x for x in data]
+    return sum(d_list) / len(d_list)
+
+
+def median(data: List[Union[int, float, Decimal]]) -> Decimal:
+    """Compute median of data."""
+    if not data:
+        raise ValueError("median requires non-empty data")
+    d_list = sorted([Decimal(str(x)) if not isinstance(x, Decimal) else x for x in data])
+    n = len(d_list)
     if n % 2 == 1:
-        return s[n // 2]
-    return (s[n // 2 - 1] + s[n // 2]) / 2
+        return d_list[n // 2]
+    else:
+        return (d_list[n // 2 - 1] + d_list[n // 2]) / 2
 
 
-def variance(data: List[float], population: bool = False) -> float:
-    if len(data) < 2:
-        raise ValueError("variance requires at least 2 data points")
-    m = mean(data)
-    ss = sum((x - m) ** 2 for x in data)
-    return ss / len(data) if population else ss / (len(data) - 1)
+def variance(data: List[Union[int, float, Decimal]], sample: bool = True) -> Decimal:
+    """Compute variance of data (sample variance by default)."""
+    if not data:
+        raise ValueError("variance requires non-empty data")
+    d_list = [Decimal(str(x)) if not isinstance(x, Decimal) else x for x in data]
+    n = len(d_list)
+    if sample and n < 2:
+        raise ValueError("sample variance requires at least 2 data points")
+    
+    # Check if all elements are identical to avoid floating point precision noise
+    if all(x == d_list[0] for x in d_list):
+        return Decimal(0)
+
+    m = mean(d_list)
+    ss = sum((x - m) ** 2 for x in d_list)
+    denom = n - 1 if sample else n
+    return ss / denom
 
 
-def std_dev(data: List[float], population: bool = False) -> float:
-    return math.sqrt(variance(data, population))
+def std_dev(data: List[Union[int, float, Decimal]], sample: bool = True) -> Decimal:
+    """Compute standard deviation of data."""
+    v = variance(data, sample=sample)
+    if v == 0:
+        return Decimal(0)
+    return v.sqrt()
 
 
-def covariance(x: List[float], y: List[float]) -> float:
+def correlation(x: List[Union[int, float, Decimal]], y: List[Union[int, float, Decimal]]) -> Decimal:
+    """Compute Pearson correlation coefficient between x and y."""
     if len(x) != len(y):
-        raise ValueError("covariance: x and y must have same length")
-    n = len(x)
-    mx, my = mean(x), mean(y)
-    return sum((xi - mx) * (yi - my) for xi, yi in zip(x, y)) / (n - 1)
+        raise ValueError("correlation requires x and y to have the same length")
+    if not x:
+        raise ValueError("correlation requires non-empty data")
+    
+    # Check if either series is constant (zero variance)
+    x_const = all(val == x[0] for val in x)
+    y_const = all(val == y[0] for val in y)
+    if x_const or y_const:
+        raise ValueError("correlation: zero standard deviation")
 
-
-def correlation(x: List[float], y: List[float]) -> float:
-    sx, sy = std_dev(x), std_dev(y)
+    mx = mean(x)
+    my = mean(y)
+    
+    num = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
+    sx = sum((xi - mx) ** 2 for xi in x)
+    sy = sum((yi - my) ** 2 for yi in y)
+    
     if sx == 0 or sy == 0:
         raise ValueError("correlation: zero standard deviation")
-    return covariance(x, y) / (sx * sy)
+    
+    denom = (sx * sy).sqrt()
+    if denom == 0:
+        raise ValueError("correlation: zero standard deviation")
+    
+    val = num / denom
+    # Clamp to [-1, 1] to guard against tiny floating point overshoots
+    if val > 1:
+        if val - 1 < Decimal("1e-12"):
+            return Decimal(1)
+        raise ValueError("correlation out of bounds")
+    if val < -1:
+        if Decimal("-1") - val < Decimal("1e-12"):
+            return Decimal(-1)
+        raise ValueError("correlation out of bounds")
+    return val
 
 
-def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
-    """Returns (slope, intercept) for y = slope*x + intercept."""
-    n = len(x)
-    if n != len(y):
-        raise ValueError("x and y must have same length")
-    mx, my = mean(x), mean(y)
-    ss_xx = sum((xi - mx) ** 2 for xi in x)
-    ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
-    if ss_xx == 0:
-        raise ValueError("all x values are identical — infinite slope")
-    slope = ss_xy / ss_xx
+def linear_regression(x: List[Union[int, float, Decimal]], y: List[Union[int, float, Decimal]]) -> Tuple[Decimal, Decimal]:
+    """Compute ordinary least squares linear regression (slope, intercept)."""
+    if len(x) != len(y) or not x:
+        raise ValueError("linear_regression requires non-empty x and y of equal length")
+    
+    # Check if x is constant
+    if all(val == x[0] for val in x):
+        raise ValueError("linear_regression: x has zero variance")
+
+    mx = mean(x)
+    my = mean(y)
+    
+    num = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
+    den = sum((xi - mx) ** 2 for xi in x)
+    
+    if den == 0:
+        raise ValueError("linear_regression: x has zero variance")
+        
+    slope = num / den
     intercept = my - slope * mx
-    return (slope, intercept)
-
-
-# -----------------------------------------------------------------------------
-# Numerical methods
-# -----------------------------------------------------------------------------
-
-def newton_raphson(
-    f: Callable[[float], float],
-    x0: float,
-    tol: float = 1e-12,
-    max_iter: int = 100,
-    df: Optional[Callable[[float], float]] = None,
-) -> float:
-    """Find root of f(x)=0 using Newton-Raphson method.
-
-    If df is not given, uses forward-mode AD to compute f'(x).
-    """
-    x = x0
-    for _ in range(max_iter):
-        fx = f(x)
-        if abs(fx) < tol:
-            return x
-        if df is not None:
-            fpx = df(x)
-        else:
-            fpx = derivative(lambda d: f(d) if isinstance(d, (int, float))
-                             else Dual(f(d.val), d.dot * _numerical_deriv(f, d.val)),
-                             x)
-            # Fallback to numerical derivative
-            if fpx == 0:
-                fpx = _numerical_deriv(f, x)
-        if abs(fpx) < 1e-15:
-            raise ValueError("Newton-Raphson: derivative too small — no convergence")
-        x = x - fx / fpx
-    raise ValueError(f"Newton-Raphson: did not converge in {max_iter} iterations")
-
-
-def _numerical_deriv(f, x, h=1e-8):
-    return (f(x + h) - f(x - h)) / (2 * h)
-
-
-def bisection(
-    f: Callable[[float], float],
-    a: float,
-    b: float,
-    tol: float = 1e-12,
-    max_iter: int = 100,
-) -> float:
-    """Find root of f(x)=0 in [a, b] using bisection method."""
-    fa, fb = f(a), f(b)
-    if fa * fb > 0:
-        raise ValueError("bisection: f(a) and f(b) must have opposite signs")
-    for _ in range(max_iter):
-        mid = (a + b) / 2
-        fm = f(mid)
-        if abs(fm) < tol or (b - a) / 2 < tol:
-            return mid
-        if fa * fm < 0:
-            b = mid
-        else:
-            a = mid
-            fa = fm
-    return (a + b) / 2
-
-
-def trapezoidal_integrate(
-    f: Callable[[float], float],
-    a: float,
-    b: float,
-    n: int = 1000,
-) -> float:
-    """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
-    h = (b - a) / n
-    s = 0.5 * (f(a) + f(b))
-    for i in range(1, n):
-        s += f(a + i * h)
-    return s * h
-
-
-def simpson_integrate(
-    f: Callable[[float], float],
-    a: float,
-    b: float,
-    n: int = 1000,
-) -> float:
-    """Approximate ∫f(x)dx from a to b using Simpson's rule."""
-    if n % 2 == 1:
-        n += 1
-    h = (b - a) / n
-    s = f(a) + f(b)
-    for i in range(1, n, 2):
-        s += 4 * f(a + i * h)
-    for i in range(2, n, 2):
-        s += 2 * f(a + i * h)
-    return s * h / 3
-
-
-# -----------------------------------------------------------------------------
-# Convenience registry — maps names to functions for the transpiler preamble
-# -----------------------------------------------------------------------------
-
-MATH_BUILTINS: Dict[str, Any] = {
-    # Types
-    "Matrix": Matrix,
-    "Vector": Vector,
-    "Interval": Interval,
-    "Dual": Dual,
-    "LTLNumber": LTLNumber,
-    # Constants
-    "PI": float(PI),
-    "E": float(E),
-    "PHI": float(PHI),
-    "TAU": float(TAU),
-    "SQRT2": float(SQRT2),
-    "INF": float("inf"),
-    "NAN": float("nan"),
-    # Functions
-    "sqrt": math.sqrt,
-    "cbrt": lambda x: x ** (1/3),
-    "abs": abs,
-    "floor": math.floor,
-    "ceil": math.ceil,
-    "round": round,
-    "sin": math.sin,
-    "cos": math.cos,
-    "tan": math.tan,
-    "asin": math.asin,
-    "acos": math.acos,
-    "atan": math.atan,
-    "atan2": math.atan2,
-    "exp": math.exp,
-    "log": math.log,
-    "log2": math.log2,
-    "log10": math.log10,
-    "pow": pow,
-    "factorial": math.factorial,
-    "gcd": math.gcd,
-    "lcm": math.lcm,
-    "hypot": math.hypot,
-    "radians": math.radians,
-    "degrees": math.degrees,
-    # Stats
-    "mean": mean,
-    "median": median,
-    "variance": variance,
-    "std_dev": std_dev,
-    "correlation": correlation,
-    "linear_regression": linear_regression,
-    # Numerical methods
-    "derivative": derivative,
-    "gradient": gradient,
-    "newton_raphson": newton_raphson,
-    "bisection": bisection,
-    "integrate": simpson_integrate,
-    # Precision
-    "set_precision": set_precision,
-}
+    return slope, intercept
