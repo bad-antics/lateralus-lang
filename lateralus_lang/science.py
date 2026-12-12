@@ -346,7 +346,13 @@ def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
 
 def normal_cdf(x: float, mu: float = 0, sigma: float = 1) -> float:
     """Normal cumulative distribution function (via erf)."""
-    return 0.5 * (1 + math.erf((x - mu) / (sigma * math.sqrt(2))))
+    # Standardize before sqrt(2) so a finite large sigma cannot overflow.
+    delta = x - mu
+    z = delta / sigma
+    if math.isinf(delta) and math.isfinite(x) and math.isfinite(mu):
+        # Opposite finite locations can overflow their difference as well.
+        z = x / sigma - mu / sigma
+    return 0.5 * (1 + math.erf(z / math.sqrt(2)))
 
 
 def poisson_pmf(k: int, lam: float) -> float:

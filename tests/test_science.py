@@ -237,6 +237,22 @@ class TestDistributions:
     def test_normal_cdf_half(self):
         assert abs(normal_cdf(0) - 0.5) < 1e-10
 
+    @pytest.mark.parametrize(
+        "x, mu, sigma, expected",
+        [
+            (1.5e308, 0.0, 1.5e308, 0.8413447460685429),
+            (-1.5e308, 0.0, 1.5e308, 0.15865525393145705),
+            (8.5e307, 0.0, 1.7e308, 0.6914624612740131),
+            (-8.5e307, 0.0, 1.7e308, 0.3085375387259869),
+            (1e308, -1e308, 1e308, 0.9772498680518208),
+            (-1e308, 1e308, 1e308, 0.02275013194817921),
+        ],
+    )
+    def test_normal_cdf_finite_large_parameters(self, x, mu, sigma, expected):
+        # Reference values for standardized z = +/-1, +/-0.5, +/-2.
+        # All original inputs and all expected probabilities are finite.
+        assert normal_cdf(x, mu, sigma) == pytest.approx(expected, rel=1e-14, abs=1e-15)
+
     def test_normal_cdf_bounds(self):
         assert normal_cdf(-10) < 0.001
         assert normal_cdf(10) > 0.999
