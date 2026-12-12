@@ -350,7 +350,12 @@ class Matrix:
                     factor = aug[row][col]
                     for j in range(2 * n):
                         aug[row][j] -= factor * aug[col][j]
-        return Matrix([[aug[r][n + c] for c in range(n)] for r in range(n)])
+        inverse_rows = [row[n:] for row in aug]
+        if exact:
+            # Keep whole entries as integers so to_list() preserves them.
+            inverse_rows = [[value.numerator if value.denominator == 1 else value
+                             for value in row] for row in inverse_rows]
+        return Matrix(inverse_rows)
 
     # -- display ---------------------------------------------------------------
 

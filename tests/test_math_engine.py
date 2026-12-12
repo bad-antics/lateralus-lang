@@ -123,7 +123,10 @@ class TestMatrix:
         n = 2**53
         matrix = Matrix([[n, n + 1], [1, 1]])
         inverse = Matrix([[-1, n + 1], [1, -n]])
-        assert matrix.inverse() == inverse
+        actual = matrix.inverse()
+        assert actual == inverse
+        assert actual.to_list() == inverse.to_list()
+        assert matrix @ Matrix(actual.to_list()) == Matrix.identity(2)
         assert matrix @ inverse == inverse @ matrix == Matrix.identity(2)
         assert Matrix([[n, n + 1, 0], [1, 1, 0], [0, 0, 1]]).det() == -1.0
 
