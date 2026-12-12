@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choosing a Scan Tier with grugbot.scanner</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: Choosing a Scan Tier with grugbot.scanner
+author: lateralus-lang contributors
+date: 2026-12-13
+abstract: GrugBot scans signals at three resolutions. One small public function, screen_input_complexity, picks the base tier from the signal length and the number of relational triples. This walkthrough pins the decision at every boundary — including the empty-input exception — with six runnable vectors.
+---
+
+# Choosing a Scan Tier with grugbot.scanner
+
+GrugBot's scanner can match a pattern against a signal at three resolutions: a cheap
+strided pass (tier 1), a medium every-index pass (tier 2), and a high-resolution
+two-pass scan (tier 3). Paying for tier 3 on a three-token input is wasted work;
+running a cheap scan over a long, fact-heavy input loses recall. The module picks a
+starting tier with one small public function:
+
+`grugbot.scanner.screen_input_complexity(signal, triple_count)`.
+
+Two signals of the same length do not have to land in the same tier, because the
+relational triple count is a second input to the decision. The six pinned vectors
+below show where the boundaries sit and what happens exactly on them.
+
+## The implementation
+
+Everything here is pinned to `stdlib/grugbot/scanner.ltl` at commit
+[def37c4b](https://github.com/bad-antics/lateralus-lang/blob/def37c4b324690ffb9f90bc90d54127b3456e979/stdlib/grugbot/scanner.ltl).
+The tier constants live at lines 15–17 and the screener at lines 246–261:
+
+```lateralus
+pub const TIER_CHEAP: int = 1
+pub const TIER_MEDIUM: int = 2
+pub const TIER_HIGH_RES: int = 3
+
+pub fn screen_input_complexity(signal: list, triple_count: int) -> int {
+    if len(signal) == 0 {
+        return TIER_CHEAP
+    }
+
+    let sig_len = len(signal)
+    let complexity_score = (sig_len * 0.15) + (triple_count * 1.5)
+
+    if complexity_score < 1.5 {
+        return TIER_CHEAP
+    } else if complexity_score < 4.5 {
+        return TIER_MEDIUM
+    } else {
+        return TIER_HIGH_RES
+    }
+}
+```
+
+## The scoring rule
+
+The function does not compare length and triple count separately. It folds both into
+one weighted score:
+
+```
+complexity_score = 0.15 * len(signal) + 1.5 * triple_count
+```
+
+and compares that score against two cut points with a strict less-than:
+
+| Condition | Resulting tier |
+|---|---|
+| `complexity_score < 1.5` | 1 (cheap) |
+| `1.5 <= complexity_score < 4.5` | 2 (medium) |
+| `complexity_score >= 4.5` | 3 (high-res) |
+
+Two consequences matter:
+
+- **Each triple is worth ten signal elements.** `1.5 / 0.15 = 10`. A signal with a
+  lot of relational structure reaches a higher tier without being any longer.
+- **Exactly on a cut point, the higher tier wins.** The comparisons are `<`, not
+  `<=`, so a score of exactly 1.5 selects tier 2 and exactly 4.5 selects tier 3.
+
+With `triple_count = 0` the cut points translate to signal lengths: fewer than 10
+elements -> tier 1, 10 through 29 -> tier 2, 30 or more -> tier 3. Those are the
+"10" and "30" boundaries; they are derived from the formula, not separate checks in
+the code.
+
+## The six pinned vectors
+
+| Signal length | Triple count | Score | Expected tier | Actual tier |
+|---|---|---|---|---|
+| 9 | 0 | 1.35 | 1 | 1 |
+| 10 | 0 | 1.50 | 2 | 2 |
+| 29 | 0 | 4.35 | 2 | 2 |
+| 30 | 0 | 4.50 | 3 | 3 |
+| 10 | 2 | 4.50 | 3 | 3 |
+| 0 | 3 | n/a (guard fires first) | 1 | 1 |
+
+Walking the boundaries one by one:
+
+- `(9, 0)` — `9 * 0.15 = 1.35 < 1.5` -> tier 1. Nine is the last length that stays
+  cheap with no triples.
+- `(10, 0)` — `10 * 0.15 = 1.50`. Exactly at the cut point, and `1.50 < 1.5` is
+  false -> tier 2.
+- `(29, 0)` — `29 * 0.15 = 4.35 < 4.5` -> tier 2.
+- `(30, 0)` — `30 * 0.15 = 4.50`. Exactly at the second cut point, and `4.50 < 4.5`
+  is false -> tier 3.
+- `(10, 2)` — `1.50 + 2 * 1.5 = 4.50` -> tier 3. Same signal length as `(10, 0)`,
+  but the two triples are worth 20 extra elements, so it scores like a bare
+  30-element signal.
+- `(0, 3)` — the empty-input guard fires before the score is ever computed. See the
+  next section.
+
+All six proposed vectors matched the implementation exactly; no expectation had to
+be adjusted.
+
+## The empty-input exception
+
+The first statement of the function is a guard: when `len(signal) == 0`, it returns
+`TIER_CHEAP` immediately, regardless of `triple_count`. For `(0, 3)` the formula
+would give `0.15 * 0 + 1.5 * 3 = 4.5`, which would select tier 3 — but the guard
+short-circuits before the score is ever evaluated, so the answer is tier 1. The
+4.5 is hypothetical: it is what the formula would have produced, not a number the
+function computes.
+
+That the guard wins is what the code guarantees. Any reason for it is an
+interpretation, but the effect of the code suggests one: with zero elements there
+is nothing for a sliding window to land on, so a higher tier would buy no matches,
+and the guard pre-empts the scoring path that would otherwise return tier 3 for
+the `(0, 3)` score of 4.5. Whatever the intent, every later tier decision is
+downstream of this guard.
+
+The pinned output keeps the distinction visible: the `(0, 3)` row prints `n/a` in
+the score column. The screener itself returns before any score is computed; the
+example recomputes the formula only to fill the table's uniform score column, and
+discards that value when the signal is empty. The expected and actual tiers are
+both 1.
+
+## Run it yourself
+
+The runnable version of all six vectors is `examples/grugbot_scan_tiers.ltl`. It
+builds a real list for each vector (`range(0, n)` produces the n-element signal),
+calls `screen_input_complexity`, and checks every result against the pinned
+expectation:
+
+```bash
+lateralus run examples/grugbot_scan_tiers.ltl
+# or, from a repo checkout:
+python3 -m lateralus_lang run examples/grugbot_scan_tiers.ltl
+```
+
+Pinned output:
+
+```
+=== grugbot.scanner.screen_input_complexity — pinned vectors ===
+len   triples  score   expected  actual  result
+9     0        1.35    1         1       PASS
+10    0        1.50    2         2       PASS
+29    0        4.35    2         2       PASS
+30    0        4.50    3         3       PASS
+10    2        4.50    3         3       PASS
+0     3        n/a     1         1       PASS
+all 6 vectors passed
+```
+
+The full example:
+
+```lateralus
+// examples/grugbot_scan_tiers.ltl
+// Worked example: choosing a scan tier with grugbot.scanner
+//
+// Source of truth: stdlib/grugbot/scanner.ltl @ def37c4b
+// https://github.com/bad-antics/lateralus-lang/blob/def37c4b324690ffb9f90bc90d54127b3456e979/stdlib/grugbot/scanner.ltl
+//
+// The TIER_* constants and screen_input_complexity() below are copied
+// verbatim from that file (constants at lines 15-17, function at 246-261).
+// They are inlined so this example stays runnable on the bundled v3.2.0
+// Python-backend runner, which cannot import stdlib .ltl modules yet.
+// Engine code imports the module instead:
+//     import grugbot.scanner
+//     let tier = grugbot.scanner.screen_input_complexity(signal, len(triples))
+
+// --- begin verbatim copy: stdlib/grugbot/scanner.ltl ---
+pub const TIER_CHEAP: int = 1
+pub const TIER_MEDIUM: int = 2
+pub const TIER_HIGH_RES: int = 3
+pub fn screen_input_complexity(signal: list, triple_count: int) -> int {
+    if len(signal) == 0 {
+        return TIER_CHEAP
+    }
+
+    let sig_len = len(signal)
+    let complexity_score = (sig_len * 0.15) + (triple_count * 1.5)
+
+    if complexity_score < 1.5 {
+        return TIER_CHEAP
+    } else if complexity_score < 4.5 {
+        return TIER_MEDIUM
+    } else {
+        return TIER_HIGH_RES
+    }
+}
+// --- end verbatim copy ---
+
+fn run_vectors() -> int {
+    // (signal length, triple count, expected tier) — the six pinned vectors
+    let vectors = [
+        [9, 0, 1],
+        [10, 0, 2],
+        [29, 0, 2],
+        [30, 0, 3],
+        [10, 2, 3],
+        [0, 3, 1]
+    ]
+
+    println("=== grugbot.scanner.screen_input_complexity — pinned vectors ===")
+    println(pad_right("len", 6) + pad_right("triples", 9) + pad_right("score", 8) + pad_right("expected", 10) + pad_right("actual", 8) + "result")
+
+    let mut failures = 0
+    for v in vectors {
+        let sig_len = v[0]
+        let triples = v[1]
+        let expected = v[2]
+
+        // Build a real signal of exactly sig_len elements (empty when sig_len == 0).
+        let signal = range(0, sig_len)
+
+        // The call under test — against the verbatim copy above.
+        let actual = screen_input_complexity(signal, triples)
+
+        // Same formula, recomputed for display only. Shown as "n/a" when the
+        // empty-input guard returns before any score exists.
+        let score = (len(signal) * 0.15) + (triples * 1.5)
+        let score_text = len(signal) == 0 ? "n/a" : format_float(score, 2)
+
+        let ok = actual == expected
+        if not ok {
+            failures = failures + 1
+        }
+
+        println(pad_right(str(len(signal)), 6) + pad_right(str(triples), 9) + pad_right(score_text, 8) + pad_right(str(expected), 10) + pad_right(str(actual), 8) + (ok ? "PASS" : "FAIL"))
+    }
+
+    return failures
+}
+
+fn main() {
+    let failures = run_vectors()
+    if failures == 0 {
+        println("all 6 vectors passed")
+    } else {
+        println(str(failures) + " vector(s) FAILED")
+        exit(1)
+    }
+}
+
+main()
+```
+
+A note on the harness: the example exercises a verbatim copy of the screener, not
+the module import path. The bundled v3.2.0 Python-backend runner cannot import
+`stdlib/grugbot/*.ltl` modules yet — `import grugbot.scanner` transpiles to a plain
+Python import — so there is no way to run the module call directly. Instead, the
+constants and the function inside the `begin/end verbatim copy` markers are
+byte-for-byte the pinned source (the Version notes below verify this against the
+fetched commit itself), and you can re-check that on any checkout:
+
+```bash
+diff <(sed -n '15,17p;246,261p' stdlib/grugbot/scanner.ltl) \
+     <(sed -n '/begin verbatim copy/,/end verbatim copy/p' examples/grugbot_scan_tiers.ltl \
+       | sed '1d;$d')
+```
+
+No output means the copy still matches the implementation pinned above.
+
+The copy is not taken on faith. `tests/test_grugbot_scan_tiers.py` extracts the
+screener from `stdlib/grugbot/scanner.ltl` at test time, splices it into this
+example, and runs the six vectors through the real runner, so a threshold change
+in the module changes the result the test sees. It also asserts that the committed
+inline copy is byte-identical to the extraction, and includes a negative control
+that mutates the extracted threshold in memory and expects a failure:
+
+```bash
+pytest tests/test_grugbot_scan_tiers.py -q
+```
+
+Engine code imports the module directly (illustrative; the import limitation above
+applies to standalone scripts in this release):
+
+```lateralus
+import grugbot.core
+import grugbot.scanner
+
+let signal = grugbot.core.words_to_signal("grug learn new pattern")
+let tier = grugbot.scanner.screen_input_complexity(signal, 0)
+```
+
+## How the vectors map to the code
+
+- **Signal length** is `len(signal)` — the number of elements in the list, and the
+  first column of the output is printed from that expression, not from the vector
+  constant. In the engine, `grugbot.core.words_to_signal` turns each word of an
+  input into one float, so the length equals the token count. The example builds
+  signals with `range(0, n)` because the function only reads `len()`; any list of
+  the right length behaves identically.
+- **Triple count** is the integer second argument. A relational triple is a
+  subject–predicate–object fact (`core.RelationalTriple` in
+  `stdlib/grugbot/core.ltl`); `grugbot.extract_triples`
+  (`stdlib/grugbot/grugbot.ltl`) currently records at most one triple per pattern
+  (the first three words), so the counts in practice stay small, as in the vectors.
+- The `expected` column holds what the issue proposed, the `actual` column holds
+  what the function returned, and `result` compares them. The `score` column is
+  recomputed from the inputs for display only.
+
+## Where the tier goes next
+
+The screener returns a base tier. A sibling helper,
+`grugbot.scanner.effective_scan_mode(base_mode, node_signal)` (lines 268–287 of the
+same file), caps that tier by the node's own signal length: at most tier 1 for
+signals of 3 elements or fewer, at most tier 2 for 4–8 elements, uncapped beyond
+that. The resulting tier selects the strategy in `grugbot.scanner.scan`
+(lines 293–308): bidirectional cheap scan, every-index medium scan, or the two-pass
+high-res scan with a variance penalty. So the number pinned down here is an upper
+bound on scan effort, not a promise to spend it.
+
+## Version notes
+
+**Implementation.** `stdlib/grugbot/scanner.ltl` at commit `def37c4b` (linked above); every line number in this post refers to that file. The checkout this post was verified on is commit `ac30668`, whose `scanner.ltl` is byte-identical to the fetched pinned revision (both hash to `f5cced40a2b2408211f5637bf6b1d74ae8f5713ee087f66d7e7c6d747a0a483d`), so the constants and the screener sit at lines 15–17 and 246–261 in both.
+
+**Copy check.** The diff under "A note on the harness" above prints nothing, meaning the marked region in the example is byte-identical to the extracted lines. Both extracts also hash identically:
+
+```bash
+sed -n '15,17p;246,261p' stdlib/grugbot/scanner.ltl | sha256sum
+sed -n '/begin verbatim copy/,/end verbatim copy/p' examples/grugbot_scan_tiers.ltl \
+  | sed '1d;$d' | sha256sum
+# 17ccf095de005c399d97343304826dd03c6f4e3315ba655f75613de73a01923c  both times
+```
+
+**Pinned-commit check.** The copy was verified against the pinned revision itself, not a stand-in: the fetched commit's `scanner.ltl` is byte-identical to the working checkout, and the extracted region splices into the example with no diff:
+
+```bash
+git fetch origin def37c4b324690ffb9f90bc90d54127b3456e979
+git show def37c4b324690ffb9f90bc90d54127b3456e979:stdlib/grugbot/scanner.ltl > /tmp/scanner_def37c4b.ltl
+diff <(sed -n '15,17p;246,261p' /tmp/scanner_def37c4b.ltl) \
+     <(sed -n '/begin verbatim copy/,/end verbatim copy/p' examples/grugbot_scan_tiers.ltl \
+       | sed '1d;$d')
+```
+
+Fetching the commit needs network; the `git show`, `diff`, and hashes are then local. The pinned file and the checkout file hash to `f5cced40…`, and the copied region to `17ccf095…`, in both.
+
+**Reproduce.** `lateralus run examples/grugbot_scan_tiers.ltl` (or `python3 -m lateralus_lang run examples/grugbot_scan_tiers.ltl`) on lateralus-lang 3.2.0, Python 3.11.6, prints the pinned table above and `all 6 vectors passed`, exit code 0. The harness is not a rubber stamp: changing one expectation (`[30, 0, 3]` to `[30, 0, 2]`) adds a `FAIL` row and `1 vector(s) FAILED`, exit code 1. `pytest tests/test_grugbot_scan_tiers.py -q` runs the same vectors against the screener extracted from `stdlib/grugbot/scanner.ltl` at test time, and fails if the module's thresholds change.
+
+**Vector proposal.** [issue #1823](https://github.com/bad-antics/lateralus-lang/issues/1823).
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
