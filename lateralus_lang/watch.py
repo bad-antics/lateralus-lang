@@ -184,28 +184,30 @@ class FileWatcher:
 
             watcher = self
 
+            directory = self._root.is_dir()
+
             class _Handler(FileSystemEventHandler):
+                def _forward(self, event, kind):
+                    if event.is_directory:
+                        return
+                    path = Path(event.src_path)
+                    if not directory and path != watcher._root:
+                        return
+                    if path.suffix in watcher._extensions:
+                        watcher._emit(FileChangeEvent(kind, path))
+
                 def on_modified(self, event):
-                    if not event.is_directory:
-                        p = Path(event.src_path)
-                        if p.suffix in watcher._extensions:
-                            watcher._emit(FileChangeEvent(ChangeKind.MODIFIED, p))
+                    self._forward(event, ChangeKind.MODIFIED)
 
                 def on_created(self, event):
-                    if not event.is_directory:
-                        p = Path(event.src_path)
-                        if p.suffix in watcher._extensions:
-                            watcher._emit(FileChangeEvent(ChangeKind.CREATED, p))
+                    self._forward(event, ChangeKind.CREATED)
 
                 def on_deleted(self, event):
-                    if not event.is_directory:
-                        p = Path(event.src_path)
-                        if p.suffix in watcher._extensions:
-                            watcher._emit(FileChangeEvent(ChangeKind.DELETED, p))
+                    self._forward(event, ChangeKind.DELETED)
 
             observer = Observer()
-            path = str(self._root) if self._root.is_dir() else str(self._root.parent)
-            observer.schedule(_Handler(), path, recursive=True)
+            path = self._root if directory else self._root.parent
+            observer.schedule(_Handler(), str(path), recursive=directory)
             observer.start()
 
             if block:
