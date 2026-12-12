@@ -23,6 +23,11 @@ pub fn read(archive: list) -> list {
         if all_zero(hdr) {
             return out
         }
+        let stored_sum = octal(hdr, 148, 8)
+        let actual_sum = header_checksum(hdr)
+        if stored_sum != actual_sum {
+            throw "tar: header checksum mismatch"
+        }
         let entry = {}
         let name   = cstr(hdr, 0, 100)
         let prefix = cstr(hdr, 345, 155)
@@ -40,7 +45,13 @@ pub fn read(archive: list) -> list {
         entry["link"]  = cstr(hdr, 157, 100)
 
         let data_start = i + bs
+        if field_has_byte(hdr, 124, 12, 45) or entry["size"] < 0 {
+            throw "tar: negative entry size"
+        }
         let data_end = data_start + entry["size"]
+        if data_end > len(archive) {
+            throw "tar: truncated entry data"
+        }
         entry["bytes"] = slice(archive, data_start, data_end)
         out = out + [entry]
 
@@ -97,7 +108,24 @@ pub fn write_entry(e: map) -> list {
 
     // Build zero-filled header.
     let hdr = make_zeros(bs)
-    hdr = put_str(hdr, 0,   100, name)
+    let name_field = name
+    let prefix_field = ""
+    if len(bytes_of(name)) > 100 {
+        let slash = -1
+        let i = 0
+        for b in bytes_of(name) {
+            if b == 47 {
+                slash = i
+            }
+            i = i + 1
+        }
+        if len(bytes_of(name)) > 255 or slash < 0 or slash > 155 or len(bytes_of(name)) - slash - 1 > 100 {
+            throw "tar: path too long for ustar"
+        }
+        prefix_field = slice(name, 0, slash)
+        name_field = slice(name, slash + 1, len(name))
+    }
+    hdr = put_str(hdr, 0,   100, name_field)
     hdr = put_oct(hdr, 100, 8,   mode)
     hdr = put_oct(hdr, 108, 8,   0)
     hdr = put_oct(hdr, 116, 8,   0)
@@ -108,6 +136,7 @@ pub fn write_entry(e: map) -> list {
     hdr = put_str(hdr, 157, 100, link)
     hdr = put_str(hdr, 257, 6,   "ustar")
     hdr = put_str(hdr, 263, 2,   "00")
+    hdr = put_str(hdr, 345, 155, prefix_field)
 
     let sum = 0
     for b in hdr {
@@ -147,6 +176,31 @@ pub fn all_zero(b: list) -> bool {
         }
     }
     return true
+}
+
+pub fn header_checksum(hdr: list) -> int {
+    let sum = 0
+    let i = 0
+    for b in hdr {
+        if i >= 148 and i < 156 {
+            sum = sum + 32
+        } else {
+            sum = sum + b
+        }
+        i = i + 1
+    }
+    return sum
+}
+
+pub fn field_has_byte(b: list, off: int, n: int, wanted: int) -> bool {
+    let i = off
+    while i < off + n {
+        if b[i] == wanted {
+            return true
+        }
+        i = i + 1
+    }
+    return false
 }
 
 pub fn cstr(b: list, off: int, n: int) -> str {
