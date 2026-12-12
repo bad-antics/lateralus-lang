@@ -4,6 +4,8 @@ lateralus_lang/__main__.py  -  Entry point for `python -m lateralus_lang`
 import sys
 
 from .compiler import Compiler, Target
+from .stdlib_loader import register_stdlib_loader
+register_stdlib_loader()
 from .markup import parse as _ltlm_parse
 from .markup import to_ansi as _ltlm_ansi
 from .markup import to_html as _ltlm_html
