@@ -24,7 +24,13 @@ The last row catches a tempting mistake. An empty list returns immediately, even
 
 ## Run the six cases
 
-Use Python 3.10 or later from the repository root at revision `def37c4b324690ffb9f90bc90d54127b3456e979`. Save the following as `scan_tiers.py` there and run `python scan_tiers.py`.
+With Python 3.10 or later, run the [example](scan_tiers.py) from the repository root.
+
+```sh
+python -m docs.scan_tiers
+```
+
+For a standalone check against the original revision `def37c4b324690ffb9f90bc90d54127b3456e979`, save the code below as `scan_tiers.py` in that checkout's root and run `python scan_tiers.py`.
 
 At this revision the Python backend emits an invalid constant pattern elsewhere in the scanner (see [#1428](https://github.com/bad-antics/lateralus-lang/issues/1428)). The example extracts the three constants and the public selector unchanged from the local standard library. It compiles those declarations and six Lateralus calls together. Only run this with a trusted checkout.
 
