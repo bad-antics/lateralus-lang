@@ -92,18 +92,6 @@ void term_put_uint(GuiTerminal *t, uint64_t val);
 void term_put_hex(GuiTerminal *t, uint64_t val);
 
 /* Execute a command in the terminal */
-void term_exec(GuiTerminal *t, const char *cmd);
-
-/* Update the window content from the terminal buffer */
-void term_refresh(GuiTerminal *t, GuiContext *gui);
-
-/* Tick — cursor blink, etc. */
-void term_tick(GuiTerminal *t, uint32_t tick);
-
-/* Get number of active terminals */
-int term_count(void);
-
-/* Start grugbot420 mode inside a freshly created terminal (idx from term_create) */
-void term_start_grugbot(int tidx);
+void term_exec(GuiTerminal *t);
 
 #endif /* LATERALUS_TERMINAL_H */
