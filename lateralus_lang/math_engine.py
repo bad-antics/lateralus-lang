@@ -113,6 +113,13 @@ class LTLNumber:
     def __mod__(self, other):
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.mod))
 
+    def __rtruediv__(self, other):
+        if self.val == 0:
+            raise ZeroDivisionError("Dual division by zero")
+        o = _as_dual(other)
+        return Dual(o.val / self.val,
+                    (o.dot * self.val - o.val * self.dot) / (self.val * self.val))
+
     def __pow__(self, other):
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.pow))
 
@@ -561,6 +568,13 @@ class Dual:
             raise ZeroDivisionError("Dual division by zero")
         return Dual(self.val / o.val,
                     (self.dot * o.val - self.val * o.dot) / (o.val * o.val))
+
+    def __rtruediv__(self, other):
+        if self.val == 0:
+            raise ZeroDivisionError("Dual division by zero")
+        o = _as_dual(other)
+        return Dual(o.val / self.val,
+                    (o.dot * self.val - o.val * self.dot) / (self.val * self.val))
 
     def __pow__(self, other):
         o = _as_dual(other)
