@@ -1,0 +1,181 @@
+// tests/stdlib_cbor_tutorial.ltl
+// Pinned vectors for stdlib/cbor.ltl.
+// Source: RFC 8949 canonical CBOR encodings (sections 3.4, 5.1 examples).
+
+import cbor
+
+fn _eq(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// -- Major type 0: unsigned integers -------------------------------
+
+pub fn test_uint_small() -> bool {
+    return _eq(cbor_encode(0), [0x00])
+}
+
+pub fn test_uint_23_inline_max() -> bool {
+    return _eq(cbor_encode(23), [0x17])
+}
+
+pub fn test_uint_24_one_byte_length() -> bool {
+    // 24 -> 0x18 0x18 (additional info 24 = 1-byte uint follows)
+    return _eq(cbor_encode(24), [0x18, 0x18])
+}
+
+pub fn test_uint_1000_two_byte() -> bool {
+    // 1000 = 0x03e8 -> 0x19 0x03 0xe8
+    return _eq(cbor_encode(1000), [0x19, 0x03, 0xe8])
+}
+
+pub fn test_uint_70000_four_byte() -> bool {
+    // 70000 = 0x00011170 -> 0x1a 00 01 11 70
+    return _eq(cbor_encode(70000), [0x1a, 0x00, 0x01, 0x11, 0x70])
+}
+
+// -- Major type 1: negative integers -------------------------------
+
+pub fn test_nint_minus_1() -> bool {
+    return _eq(cbor_encode(-1), [0x20])
+}
+
+pub fn test_nint_minus_24() -> bool {
+    // -24 -> n=23 -> 0x37
+    return _eq(cbor_encode(-24), [0x37])
+}
+
+pub fn test_nint_minus_1000() -> bool {
+    // -1000 -> n=999=0x03e7 -> 0x39 03 e7
+    return _eq(cbor_encode(-1000), [0x39, 0x03, 0xe7])
+}
+
+// -- Major type 2: byte strings ------------------------------------
+
+pub fn test_bytes_via_decode() -> bool {
+    // h'01020304' = 0x44 01 02 03 04 decodes to [1,2,3,4]
+    let v = cbor_decode([0x44, 0x01, 0x02, 0x03, 0x04])
+    return _eq(v, [1, 2, 3, 4])
+}
+
+// -- Major type 3: text strings ------------------------------------
+
+pub fn test_str_empty() -> bool {
+    return _eq(cbor_encode(""), [0x60])
+}
+
+pub fn test_str_a() -> bool {
+    return _eq(cbor_encode("a"), [0x61, 0x61])
+}
+
+pub fn test_str_dog() -> bool {
+    return _eq(cbor_encode("dog"), [0x63, 0x64, 0x6f, 0x67])
+}
+
+pub fn test_decode_empty_bytes() -> bool {
+    // 0x40 = empty byte string -> [] (decoder cannot distinguish it
+    // from an empty array at the value level; both yield [])
+    return len(cbor_decode([0x40])) == 0
+}
+
+// -- Major type 4: arrays -------------------------------------------
+
+pub fn test_array_empty() -> bool {
+    return _eq(cbor_encode([ ]), [0x80])
+}
+
+pub fn test_array_123() -> bool {
+    // [1,2,3] -> 0x83 01 02 03
+    return _eq(cbor_encode([1, 2, 3]), [0x83, 0x01, 0x02, 0x03])
+}
+
+pub fn test_array_nested() -> bool {
+    // [[1,2],[3]] -> 0x82 0x82 01 02 0x81 03
+    return _eq(cbor_encode([[1, 2], [3]]),
+               [0x82, 0x82, 0x01, 0x02, 0x81, 0x03])
+}
+
+// -- Major type 5: maps ---------------------------------------------
+
+pub fn test_map_decode_simple() -> bool {
+    // {"a": 1} = 0xa1 0x61 0x61 0x01
+    let m = cbor_decode([0xa1, 0x61, 0x61, 0x01])
+    return m["a"] == 1
+}
+
+pub fn test_map_encode_simple() -> bool {
+    let m = {}
+    m["a"] = 1
+    return _eq(cbor_encode(m), [0xa1, 0x61, 0x61, 0x01])
+}
+
+pub fn test_map_two_pairs() -> bool {
+    // {"a":1,"b":[2,3]} = 0xa2 61 61 01 61 62 82 02 03
+    let m = {}
+    m["a"] = 1
+    m["b"] = [2, 3]
+    return _eq(cbor_encode(m),
+               [0xa2, 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03])
+}
+
+// -- Major type 7: simple values ------------------------------------
+
+pub fn test_false() -> bool {
+    return _eq(cbor_encode(false), [0xf4])
+}
+
+pub fn test_true() -> bool {
+    return _eq(cbor_encode(true), [0xf5])
+}
+
+pub fn test_null_encode() -> bool {
+    return _eq(cbor_encode(null), [0xf6])
+}
+
+pub fn test_decode_false() -> bool {
+    return cbor_decode([0xf4]) == false
+}
+
+pub fn test_decode_null() -> bool {
+    return cbor_decode([0xf6]) == null
+}
+
+// -- Round-trips -----------------------------------------------------
+
+pub fn test_roundtrip_int() -> bool {
+    return cbor_decode(cbor_encode(424242)) == 424242
+}
+
+pub fn test_roundtrip_negint() -> bool {
+    return cbor_decode(cbor_encode(-999)) == -999
+}
+
+pub fn test_roundtrip_str() -> bool {
+    return cbor_decode(cbor_encode("hello")) == "hello"
+}
+
+pub fn test_roundtrip_array() -> bool {
+    let v = cbor_decode(cbor_encode([1, "two", [3]]))
+    return v[0] == 1 && v[1] == "two" && v[2][0] == 3
+}
+
+// -- Decode edge cases ------------------------------------------------
+
+pub fn test_decode_uint24() -> bool {
+    return cbor_decode([0x18, 0x18]) == 24
+}
+
+pub fn test_decode_nint() -> bool {
+    return cbor_decode([0x20]) == -1
+}
+
+pub fn test_decode_byte_string_len() -> bool {
+    // 0x42 0xde 0xad -> [0xde, 0xad]
+    let v = cbor_decode([0x42, 0xde, 0xad])
+    return _eq(v, [0xde, 0xad])
+}
