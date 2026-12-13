@@ -522,12 +522,24 @@ def _parse_condition(expr: str) -> Predicate:
     m = re.match(r'(\w+)\s+LIKE\s+[\'"](.+)[\'"]', expr, re.IGNORECASE)
     if m:
         f = m.group(1)
-        pattern = m.group(2).replace("%", ".*").replace("_", ".")
-        regex = re.compile(f"^{pattern}$", re.IGNORECASE)
+        regex = re.compile(_sql_like_to_regex(m.group(2)), re.IGNORECASE)
         return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
 
     # Truthy field reference
     return lambda r, fn=expr: bool(_get_field(r, fn))
+
+
+def _sql_like_to_regex(pattern: str) -> str:
+    """Translate SQL LIKE wildcards while treating all other chars literally."""
+    translated: list[str] = []
+    for char in pattern:
+        if char == "%":
+            translated.append(".*")
+        elif char == "_":
+            translated.append(".")
+        else:
+            translated.append(re.escape(char))
+    return "^" + "".join(translated) + "$"
 
 
 def _parse_literal(s: str) -> Any:
