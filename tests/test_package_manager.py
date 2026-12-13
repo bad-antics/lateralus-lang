@@ -107,6 +107,40 @@ class TestProjectManifest:
         assert d["name"] == "test"
         assert "math" in d["dependencies"]
 
+    def test_dev_dependency_path_survives_toml_round_trip(self, tmp_path):
+        m = ProjectManifest(
+            name="dev-roundtrip",
+            dev_dependencies={
+                "fixtures": Dependency("fixtures", "*", path="../fixtures"),
+            },
+        )
+        filepath = tmp_path / MANIFEST_FILE
+        m.save(filepath)
+
+        loaded = ProjectManifest.from_file(filepath)
+        dep = loaded.dev_dependencies["fixtures"]
+        assert dep.version == "*"
+        assert dep.path == "../fixtures"
+        assert dep.registry == "local"
+
+    def test_dev_dependency_git_survives_toml_round_trip(self, tmp_path):
+        m = ProjectManifest(
+            name="dev-git-roundtrip",
+            dev_dependencies={
+                "remote": Dependency(
+                    "remote", "^1.0", git="https://example.com/remote.git"
+                ),
+            },
+        )
+        filepath = tmp_path / MANIFEST_FILE
+        m.save(filepath)
+
+        loaded = ProjectManifest.from_file(filepath)
+        dep = loaded.dev_dependencies["remote"]
+        assert dep.version == "^1.0"
+        assert dep.git == "https://example.com/remote.git"
+        assert dep.registry == "git"
+
     def test_save_and_load(self, tmp_path):
         m = ProjectManifest(
             name="roundtrip",

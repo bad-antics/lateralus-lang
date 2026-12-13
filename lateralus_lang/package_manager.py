@@ -611,7 +611,14 @@ class ProjectManifest:
         if self.dev_dependencies:
             lines.append("\n[dev-dependencies]")
             for name, dep in self.dev_dependencies.items():
-                lines.append(f'{name} = "{dep.version}"')
+                if dep.path:
+                    lines.append(f'{name} = {{ version = "{dep.version}",'
+                                 f' path = "{dep.path}" }}')
+                elif dep.git:
+                    lines.append(f'{name} = {{ version = "{dep.version}",'
+                                 f' git = "{dep.git}" }}')
+                else:
+                    lines.append(f'{name} = "{dep.version}"')
 
         # Profiles (only non-default)
         for name, prof in self.profiles.items():
