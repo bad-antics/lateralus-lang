@@ -547,7 +547,7 @@ def apply_strength_reduction(op: str, left: Any, right: Any) -> Optional[Tuple[s
         return ("*", left, left)
 
     # Integer multiply by power of 2 → shift
-    if op == "*" and isinstance(right, int) and right > 0 and (right & (right - 1)) == 0:
+    if op == "*" and isinstance(left, (int, str)) and isinstance(right, int) and right > 0 and (right & (right - 1)) == 0:
         shift = right.bit_length() - 1
         return ("<<", left, shift)
 
