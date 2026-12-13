@@ -296,6 +296,37 @@ class TestLQLParser:
         salaries = [r["salary"] for r in result]
         assert salaries == sorted(salaries, reverse=True)
 
+    def test_lql_quoted_and_is_literal(self):
+        rows = [
+            {"name": "SALT AND PEPPER"},
+            {"name": "SALT AND PEPPER SPRAY"},
+            {"name": "SALT"},
+        ]
+        result = lql(
+            "SELECT name FROM items WHERE name == 'SALT AND PEPPER'",
+            {"items": rows},
+        )
+        assert result == [{"name": "SALT AND PEPPER"}]
+
+    def test_lql_quoted_or_is_literal(self):
+        rows = [{"name": "either OR both"}, {"name": "either"}]
+        assert lql(
+            "SELECT name FROM items WHERE name == 'either OR both'",
+            {"items": rows},
+        ) == [{"name": "either OR both"}]
+
+    def test_lql_boolean_operators_outside_quotes_still_work(self):
+        rows = [
+            {"role": "admin", "active": True},
+            {"role": "admin", "active": False},
+            {"role": "user", "active": True},
+        ]
+        result = lql(
+            "SELECT role FROM people WHERE role == 'admin' AND active == true",
+            {"people": rows},
+        )
+        assert result == [{"role": "admin"}]
+
     def test_lql_unknown_table(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM nonexistent", context)

@@ -465,6 +465,62 @@ _COMPARE_OPS = {
 }
 
 
+def _split_sql_boolean(expr: str, keyword: str) -> list[str]:
+    """Split on a top-level boolean keyword outside quoted text and parentheses."""
+    parts: list[str] = []
+    start = 0
+    quote = ""
+    escaped = False
+    depth = 0
+    i = 0
+    upper = expr.upper()
+    keyword_upper = keyword.upper()
+    keyword_len = len(keyword)
+    while i < len(expr):
+        char = expr[i]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            i += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            i += 1
+            continue
+        if char == "(":
+            depth += 1
+            i += 1
+            continue
+        if char == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if (
+            depth == 0
+            and upper.startswith(keyword_upper, i)
+            and (i == 0 or not (expr[i - 1].isalnum() or expr[i - 1] == "_"))
+            and (
+                i + keyword_len == len(expr)
+                or not (
+                    expr[i + keyword_len].isalnum()
+                    or expr[i + keyword_len] == "_"
+                )
+            )
+        ):
+            parts.append(expr[start:i].strip())
+            i += keyword_len
+            start = i
+            continue
+        i += 1
+    if parts:
+        parts.append(expr[start:].strip())
+    return parts
+
+
 def _parse_condition(expr: str) -> Predicate:
     """
     Parse a simple condition string into a predicate function.
@@ -476,14 +532,14 @@ def _parse_condition(expr: str) -> Predicate:
     """
     expr = expr.strip()
 
-    # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
-        parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
+    # Split boolean operators only outside quoted text and parenthesized groups.
+    parts = _split_sql_boolean(expr, "AND")
+    if parts:
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: all(p(r) for p in ps)
 
-    if " OR " in expr.upper():
-        parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
+    parts = _split_sql_boolean(expr, "OR")
+    if parts:
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: any(p(r) for p in ps)
 
