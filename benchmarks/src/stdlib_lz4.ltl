@@ -1,0 +1,205 @@
+// ===================================================================
+// benchmarks/src/stdlib_lz4.ltl
+// LZ4 block-format compress + decompress round-trip of 4 MB.
+//
+// The codec is the one in stdlib/lz4.ltl (16-bit hash-table greedy
+// matcher + canonical block decompressor), vendored inline because
+// the harness needs a single self-contained source file.  Two
+// mechanical adaptations keep the interpreter run linear-time:
+//   * the output/rec buffers are preallocated and filled by index
+//     assignment instead of `out = out + [b]` appends (which are
+//     O(n) per byte in the interpreter);
+//   * the input is deterministic pseudo-data with a repeating
+//     4096-byte block and a marker byte every 256 bytes, generated
+//     from a fixed arithmetic stream (no system randomness).
+//
+// Output: compressed byte length if the round-trip verifies,
+//         -1 if the decompressed data differs from the input.
+// ===================================================================
+
+let LZ4_MINMATCH  = 4
+let LZ4_HASH_BITS = 12
+let LZ4_HASH_MASK = 4095
+let LZ4_MF_LIMIT  = 12
+let LZ4_LAST_LITS = 5
+let LZ4_MAXD      = 65535
+
+fn hash4(b0: int, b1: int, b2: int, b3: int) -> int {
+    let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    return ((v * 2654435761) & 0xFFFFFFFFFFFFFFFF) >> 20 & LZ4_HASH_MASK
+}
+
+fn main() {
+    let n = 4194304
+
+    // -- deterministic input: 4096-byte pseudo-random block repeated,
+    //    with every 256th byte replaced by a block-varying marker so
+    //    matches stay short and the workload is realistic.
+    let mut data = [0] * n
+    let mut i = 0
+    while i < n {
+        if (i & 255) == 255 {
+            data[i] = (i >> 8) & 0xFF
+        } else {
+            let j = i & 4095
+            data[i] = (((j + 1) * 2654435761) >> 13) & 0xFF
+        }
+        i = i + 1
+    }
+
+    // -- compress (greedy hash-chain matcher, LZ4 block format)
+    let out_cap = n + 16512
+    let mut out = [0] * out_cap
+    let mut op = 0
+    let mut htab = [-1] * 4096
+    let mut anchor = 0
+    i = 0
+    let end_limit = n - LZ4_MF_LIMIT - LZ4_LAST_LITS
+    while i <= end_limit {
+        let hv = hash4(data[i] as int, data[i + 1] as int,
+                       data[i + 2] as int, data[i + 3] as int)
+        let ref_pos = htab[hv] as int
+        htab[hv] = i
+        if ref_pos >= 0 && i - ref_pos <= LZ4_MAXD
+           && data[ref_pos] as int == data[i] as int
+           && data[ref_pos + 1] as int == data[i + 1] as int
+           && data[ref_pos + 2] as int == data[i + 2] as int
+           && data[ref_pos + 3] as int == data[i + 3] as int {
+            let mut mlen = 4
+            while i + mlen < n - LZ4_LAST_LITS
+                  && data[ref_pos + mlen] as int == data[i + mlen] as int {
+                mlen = mlen + 1
+            }
+            let lit_len = i - anchor
+            let mlen_t = mlen - LZ4_MINMATCH
+            let mut t_lit = lit_len
+            if t_lit > 15 { t_lit = 15 }
+            let mut t_m = mlen_t
+            if t_m > 15 { t_m = 15 }
+            out[op] = ((t_lit << 4) | t_m) & 0xFF
+            op = op + 1
+            if lit_len >= 15 {
+                let mut v = lit_len - 15
+                while v >= 255 {
+                    out[op] = 255
+                    op = op + 1
+                    v = v - 255
+                }
+                out[op] = v
+                op = op + 1
+            }
+            let mut k2 = 0
+            while k2 < lit_len {
+                out[op] = data[anchor + k2] as int
+                op = op + 1
+                k2 = k2 + 1
+            }
+            let off = i - ref_pos
+            out[op] = off & 0xFF
+            out[op + 1] = (off >> 8) & 0xFF
+            op = op + 2
+            if mlen_t >= 15 {
+                let mut v2 = mlen_t - 15
+                while v2 >= 255 {
+                    out[op] = 255
+                    op = op + 1
+                    v2 = v2 - 255
+                }
+                out[op] = v2
+                op = op + 1
+            }
+            i = i + mlen
+            anchor = i
+        } else {
+            i = i + 1
+        }
+    }
+    // last literal run
+    let lit_len2 = n - anchor
+    if lit_len2 >= 15 {
+        out[op] = 0xF0
+        op = op + 1
+        let mut v3 = lit_len2 - 15
+        while v3 >= 255 {
+            out[op] = 255
+            op = op + 1
+            v3 = v3 - 255
+        }
+        out[op] = v3
+        op = op + 1
+    } else {
+        out[op] = (lit_len2 << 4) & 0xFF
+        op = op + 1
+    }
+    let mut k3 = 0
+    while k3 < lit_len2 {
+        out[op] = data[anchor + k3] as int
+        op = op + 1
+        k3 = k3 + 1
+    }
+    let comp_len = op
+
+    // -- decompress
+    let mut rec = [0] * n
+    let mut rp = 0
+    let mut ip = 0
+    let mut ok = true
+    while ip < comp_len {
+        let tok = out[ip] as int
+        ip = ip + 1
+        let mut lit = (tok >> 4) & 0x0F
+        if lit == 15 {
+            let mut more = true
+            while more {
+                let b = out[ip] as int
+                ip = ip + 1
+                lit = lit + b
+                if b != 255 { more = false }
+            }
+        }
+        let mut k4 = 0
+        while k4 < lit {
+            rec[rp] = out[ip] as int
+            rp = rp + 1
+            ip = ip + 1
+            k4 = k4 + 1
+        }
+        if ip >= comp_len { break }
+        let off = out[ip] as int | (out[ip + 1] as int << 8)
+        ip = ip + 2
+        let mut ml = tok & 0x0F
+        if ml == 15 {
+            let mut more2 = true
+            while more2 {
+                let b2 = out[ip] as int
+                ip = ip + 1
+                ml = ml + b2
+                if b2 != 255 { more2 = false }
+            }
+        }
+        ml = ml + LZ4_MINMATCH
+        let start = rp - off
+        let mut m2 = 0
+        while m2 < ml {
+            rec[rp] = rec[start + m2] as int
+            rp = rp + 1
+            m2 = m2 + 1
+        }
+    }
+    if rp != n { ok = false }
+    let mut c = 0
+    while c < n {
+        if rec[c] as int != data[c] as int { ok = false }
+        c = c + 1
+    }
+
+    let mut outv = 0
+    if ok {
+        outv = comp_len
+    } else {
+        outv = -1
+    }
+    println(outv)
+}
+
+main()

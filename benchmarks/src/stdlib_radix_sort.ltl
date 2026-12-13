@@ -1,0 +1,130 @@
+// ===================================================================
+// benchmarks/src/stdlib_radix_sort.ltl
+// LSD byte radix sort (stdlib/radix_sort.ltl's radix_sort_u32) over
+// 100,000 deterministic uint32 keys.
+//
+// Vendored inline because the harness needs a single self-contained
+// source file.  The per-passn algorithm is a stable counting sort on
+// one byte (256 counters + prefix sums + scatter) instead of
+// stdlib's 256 bucket lists — same stable LSD semantics, same
+// result, but linear time in the interpreter because no list is
+// ever re-concatenated.
+//
+// Input:   100,000 uint32 keys from a xorshift32 stream
+//          (seed 0xABCDEF01, whole 32-bit word per key).
+// Output:  position-weighted checksum of the sorted keys,
+//          sum((i+1) * sorted[i]) mod 2^64, printed as an unsigned
+//          decimal (plain summation would not depend on the sort at
+//          all).  print_u64() renders the u64 bit pattern without any
+//          63-bit truncation and works identically in the
+//          arbitrary-precision interpreter and the int64_t C99 backend.
+// ===================================================================
+
+// Print a u64 bit pattern (0 ≤ h < 2^64, held in an int) as an unsigned
+// decimal, using only signed-safe arithmetic (two 32-bit limbs divided
+// by 10 limb-wise, every intermediate < 2^63).
+fn print_u64(h: int) -> int {
+    let mut hi = 0
+    let mut lo = 0
+    hi = ((h & 0xFFFFFFFFFFFFFFFF) >> 32) & 0xFFFFFFFF
+    lo = h & 0xFFFFFFFF
+    let mut digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut cnt = 0
+    while cnt < 100 {
+        let mut qhi = 0
+        let mut r = 0
+        let mut cur = 0
+        let mut qlo = 0
+        qhi = int(hi / 10)
+        r = hi - qhi * 10
+        cur = r * 4294967296 + lo
+        qlo = int(cur / 10)
+        digits[cnt] = cur - qlo * 10
+        cnt = cnt + 1
+        hi = qhi
+        lo = qlo
+        if hi == 0 {
+            if lo == 0 { break }
+        }
+    }
+    let mut s = ""
+    let mut k = cnt - 1
+    while k >= 0 {
+        s = s + str(digits[k])
+        k = k - 1
+    }
+    println(s)
+    return 0
+}
+
+fn main() {
+    let n = 100000
+
+    // -- deterministic keys
+    let mut keys = [0] * n
+    let mut s = 0xABCDEF01
+    let mut i = 0
+    while i < n {
+        s = (s ^ (s << 13)) & 0xFFFFFFFF
+        s = s ^ (s >> 17)
+        s = (s ^ (s << 5)) & 0xFFFFFFFF
+        keys[i] = s & 0xFFFFFFFF
+        i = i + 1
+    }
+
+    // -- 4 stable counting passes, LSD byte order
+    let mut src = keys
+    let mut dst = [0] * n
+    let mut counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut passn = 0
+    while passn < 4 {
+        let shift = passn * 8
+        let mut b = 0
+        while b < 256 {
+            counts[b] = 0
+            b = b + 1
+        }
+        i = 0
+        while i < n {
+            let d = (src[i] as int >> shift) & 0xFF
+            counts[d] = counts[d] + 1
+            i = i + 1
+        }
+        // prefix sums → first output slot per digit
+        let mut total = 0
+        b = 0
+        while b < 256 {
+            let c2 = counts[b]
+            counts[b] = total
+            total = total + c2
+            b = b + 1
+        }
+        i = 0
+        while i < n {
+            let v = src[i] as int
+            let d = (v >> shift) & 0xFF
+            dst[counts[d]] = v
+            counts[d] = counts[d] + 1
+            i = i + 1
+        }
+        // swap src/dst
+        let t = src
+        src = dst
+        dst = t
+        passn = passn + 1
+    }
+
+    // -- position-weighted checksum of the sorted output
+    let mut sum = 0
+    i = 0
+    while i < n {
+        sum = (sum + (i + 1) * (src[i] as int)) & 0xFFFFFFFFFFFFFFFF
+        i = i + 1
+    }
+
+    let mut outv = 0
+    outv = sum
+    print_u64(outv)
+}
+
+main()

@@ -1,0 +1,198 @@
+// ===================================================================
+// benchmarks/src/stdlib_xxhash.ltl
+// XXH64 (seed 0) over 2 MB of deterministic data.
+//
+// The algorithm is the one in stdlib/xxhash.ltl (canonical XXH64),
+// vendored inline because the harness needs a single self-contained
+// source file.  Data is streamed from a xorshift32 PRNG instead of
+// being materialised as a list, and every 64-bit intermediate is
+// masked through u64w() / `(expr & 0xFFFFFFFFFFFFFFFF)` so the interpreter
+// (arbitrary-precision ints) and the C99 backend (int64_t) stay
+// bit-identical.  Right shifts are always written as
+// `((x & 0xFFFFFFFFFFFFFFFF) >> r)` so the C backend performs a logical shift on an
+// unsigned value, exactly like Python's non-negative ints.
+//
+// Output: the full 64-bit XXH64 value as an unsigned decimal integer.
+// The C99 backend stores ints in signed int64_t and prints via %lld,
+// so a value ≥ 2^63 would print as negative; print_u64() below renders
+// the u64 bit pattern as an unsigned decimal using only signed-safe
+// arithmetic (two 32-bit limbs, repeated division by 10), keeping the
+// interpreter (arbitrary-precision ints) and the C99 backend in exact
+// agreement.
+// ===================================================================
+
+let XXH_P1 = 0x9E3779B185EBCA87
+let XXH_P2 = 0xC2B2AE3D27D4EB4F
+let XXH_P3 = 0x165667B19E3779F9
+let XXH_P4 = 0x85EBCA77C2B2AE63
+let XXH_P5 = 0x27D4EB2F165667C5
+
+fn u64w(x: int) -> int { return x & 0xFFFFFFFFFFFFFFFF }
+
+// Print a u64 bit pattern (0 ≤ h < 2^64, held in an int) as an unsigned
+// decimal.  Works identically under arbitrary-precision ints (interpreter,
+// Python/Node references) and the int64_t C99 backend: h is split into two
+// 32-bit limbs and divided by 10 limb-wise, so every intermediate stays
+// below 2^63 and no signed overflow / negative print can occur.
+fn print_u64(h: int) -> int {
+    let mut hi = 0
+    let mut lo = 0
+    hi = ((h & 0xFFFFFFFFFFFFFFFF) >> 32) & 0xFFFFFFFF
+    lo = h & 0xFFFFFFFF
+    let mut digits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut cnt = 0
+    while cnt < 100 {
+        let mut qhi = 0
+        let mut r = 0
+        let mut cur = 0
+        let mut qlo = 0
+        qhi = int(hi / 10)
+        r = hi - qhi * 10
+        cur = r * 4294967296 + lo
+        qlo = int(cur / 10)
+        digits[cnt] = cur - qlo * 10
+        cnt = cnt + 1
+        hi = qhi
+        lo = qlo
+        if hi == 0 {
+            if lo == 0 { break }
+        }
+    }
+    let mut s = ""
+    let mut k = cnt - 1
+    while k >= 0 {
+        s = s + str(digits[k])
+        k = k - 1
+    }
+    println(s)
+    return 0
+}
+
+fn main() {
+    let n = 2097152
+
+    // -- XXH64 state (v1..v4), seed 0
+    let mut vs = [0, 0, 0, 0]
+    vs[0] = u64w(XXH_P1 + XXH_P2)
+    vs[1] = u64w(XXH_P2)
+    vs[2] = 0
+    vs[3] = u64w(0 - XXH_P1)
+
+    // -- stream xorshift32 bytes through the hash, 32 bytes per round
+    let mut s = 0x1A2B3C4D
+    let mut i = 0
+    while i + 32 <= n {
+        let mut k = 0
+        while k < 4 {
+            let mut inp = 0
+            let mut j = 0
+            while j < 8 {
+                s = (s ^ (s << 13)) & 0xFFFFFFFF
+                s = s ^ (s >> 17)
+                s = (s ^ (s << 5)) & 0xFFFFFFFF
+                inp = inp | ((s & 0xFF) << (j * 8))
+                j = j + 1
+            }
+            // round64: acc += u64(input * P2); acc = rotl31(acc); acc *= P1
+            let a0 = vs[k]
+            let a1 = u64w(a0 + u64w(inp * XXH_P2))
+            let a2 = u64w(((a1 & 0xFFFFFFFFFFFFFFFF) << 31) | ((a1 & 0xFFFFFFFFFFFFFFFF) >> 33))
+            vs[k] = u64w(a2 * XXH_P1)
+            k = k + 1
+        }
+        i = i + 32
+    }
+
+    // h = rotl(v1,1) + rotl(v2,7) + rotl(v3,12) + rotl(v4,18)
+    let mut h = 0
+    let mut r = 0
+    r = ((vs[0] & 0xFFFFFFFFFFFFFFFF) << 1) | ((vs[0] & 0xFFFFFFFFFFFFFFFF) >> 63)
+    h = r & 0xFFFFFFFFFFFFFFFF
+    r = ((vs[1] & 0xFFFFFFFFFFFFFFFF) << 7) | ((vs[1] & 0xFFFFFFFFFFFFFFFF) >> 57)
+    h = u64w(h + (r & 0xFFFFFFFFFFFFFFFF))
+    r = ((vs[2] & 0xFFFFFFFFFFFFFFFF) << 12) | ((vs[2] & 0xFFFFFFFFFFFFFFFF) >> 52)
+    h = u64w(h + (r & 0xFFFFFFFFFFFFFFFF))
+    r = ((vs[3] & 0xFFFFFFFFFFFFFFFF) << 18) | ((vs[3] & 0xFFFFFFFFFFFFFFFF) >> 46)
+    h = u64w(h + (r & 0xFFFFFFFFFFFFFFFF))
+
+    // merge rounds: m = round64(0, v); h ^= m; h = u64(h*P1 + P4)
+    let mut m = 0
+    m = u64w(u64w(vs[0] * XXH_P2))
+    m = u64w(((m & 0xFFFFFFFFFFFFFFFF) << 31) | ((m & 0xFFFFFFFFFFFFFFFF) >> 33))
+    m = u64w(m * XXH_P1)
+    h = h ^ m
+    h = u64w(h * XXH_P1 + XXH_P4)
+    m = u64w(u64w(vs[1] * XXH_P2))
+    m = u64w(((m & 0xFFFFFFFFFFFFFFFF) << 31) | ((m & 0xFFFFFFFFFFFFFFFF) >> 33))
+    m = u64w(m * XXH_P1)
+    h = h ^ m
+    h = u64w(h * XXH_P1 + XXH_P4)
+    m = u64w(u64w(vs[2] * XXH_P2))
+    m = u64w(((m & 0xFFFFFFFFFFFFFFFF) << 31) | ((m & 0xFFFFFFFFFFFFFFFF) >> 33))
+    m = u64w(m * XXH_P1)
+    h = h ^ m
+    h = u64w(h * XXH_P1 + XXH_P4)
+    m = u64w(u64w(vs[3] * XXH_P2))
+    m = u64w(((m & 0xFFFFFFFFFFFFFFFF) << 31) | ((m & 0xFFFFFFFFFFFFFFFF) >> 33))
+    m = u64w(m * XXH_P1)
+    h = h ^ m
+    h = u64w(h * XXH_P1 + XXH_P4)
+
+    h = u64w(h + n)
+
+    // n is a multiple of 32 here, but keep the general tail epilogue
+    while i + 8 <= n {
+        let mut inp = 0
+        let mut j = 0
+        while j < 8 {
+            s = (s ^ (s << 13)) & 0xFFFFFFFF
+            s = s ^ (s >> 17)
+            s = (s ^ (s << 5)) & 0xFFFFFFFF
+            inp = inp | ((s & 0xFF) << (j * 8))
+            j = j + 1
+        }
+        let k1 = u64w(u64w(inp * XXH_P2))
+        let k2 = u64w(((k1 & 0xFFFFFFFFFFFFFFFF) << 31) | ((k1 & 0xFFFFFFFFFFFFFFFF) >> 33))
+        let k3 = u64w(k2 * XXH_P1)
+        h = (h ^ k3) & 0xFFFFFFFFFFFFFFFF
+        h = u64w(((h & 0xFFFFFFFFFFFFFFFF) << 27) | ((h & 0xFFFFFFFFFFFFFFFF) >> 37))
+        h = u64w(h * XXH_P1 + XXH_P4)
+        i = i + 8
+    }
+    if i + 4 <= n {
+        let mut w = 0
+        let mut j = 0
+        while j < 4 {
+            s = (s ^ (s << 13)) & 0xFFFFFFFF
+            s = s ^ (s >> 17)
+            s = (s ^ (s << 5)) & 0xFFFFFFFF
+            w = w | ((s & 0xFF) << (j * 8))
+            j = j + 1
+        }
+        h = u64w(h ^ u64w(w * XXH_P1))
+        h = u64w(((h & 0xFFFFFFFFFFFFFFFF) << 23) | ((h & 0xFFFFFFFFFFFFFFFF) >> 41))
+        h = u64w(h * XXH_P2 + XXH_P3)
+        i = i + 4
+    }
+    while i < n {
+        s = (s ^ (s << 13)) & 0xFFFFFFFF
+        s = s ^ (s >> 17)
+        s = (s ^ (s << 5)) & 0xFFFFFFFF
+        h = u64w(h ^ u64w((s & 0xFF) * XXH_P5))
+        h = u64w(u64w(((h & 0xFFFFFFFFFFFFFFFF) << 11) | ((h & 0xFFFFFFFFFFFFFFFF) >> 53)) * XXH_P1)
+        i = i + 1
+    }
+
+    // final avalanche
+    h = u64w(h ^ ((h & 0xFFFFFFFFFFFFFFFF) >> 33))
+    h = u64w(h * XXH_P2)
+    h = u64w(h ^ ((h & 0xFFFFFFFFFFFFFFFF) >> 29))
+    h = u64w(h * XXH_P3)
+    h = u64w(h ^ ((h & 0xFFFFFFFFFFFFFFFF) >> 32))
+
+    let mut outv = 0
+    outv = h
+    print_u64(outv)
+}
+
+main()
