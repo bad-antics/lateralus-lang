@@ -468,6 +468,10 @@ class ProjectManifest:
     cfg_features: list[str] = field(default_factory=list)
     targets: dict[str, dict] = field(default_factory=dict)
 
+    # Registry location ([registry] table in lateralus.toml)
+    registry_url: str = ""
+    registry_path: str = ""
+
     @classmethod
     def from_toml(cls, path: Path) -> "ProjectManifest":
         """Load manifest from lateralus.toml."""
@@ -536,6 +540,11 @@ class ProjectManifest:
         # Parse targets
         targets = data.get("targets", {})
 
+        # Parse registry location ([registry] url = "..." / path = "...")
+        reg = data.get("registry", {})
+        registry_url = reg.get("url", "") if isinstance(reg, dict) else ""
+        registry_path = reg.get("path", "") if isinstance(reg, dict) else ""
+
         return cls(
             name=pkg.get("name", "unnamed"),
             version=pkg.get("version", "0.1.0"),
@@ -553,6 +562,8 @@ class ProjectManifest:
             workspace=ws,
             cfg_features=cfg_features,
             targets=targets,
+            registry_url=registry_url,
+            registry_path=registry_path,
         )
 
     @staticmethod
@@ -594,6 +605,14 @@ class ProjectManifest:
         if self.keywords:
             kws = ", ".join(f'"{k}"' for k in self.keywords)
             lines.append(f'keywords = [{kws}]')
+
+        # Registry location
+        if self.registry_url or self.registry_path:
+            lines.append("\n[registry]")
+            if self.registry_url:
+                lines.append(f'url = "{self.registry_url}"')
+            if self.registry_path:
+                lines.append(f'path = "{self.registry_path}"')
 
         # Dependencies
         if self.dependencies:
@@ -1157,7 +1176,7 @@ class PackageBundle:
         files = []
         h = hashlib.sha256()
 
-        for pattern in ["src/**/*.ltl", "tests/**/*.ltl", "docs/**/*",
+        for pattern in ["src/**/*.ltl", "*.ltl", "tests/**/*.ltl", "docs/**/*",
                         "examples/**/*.ltl", MANIFEST_FILE, "README.md",
                         "LICENSE*"]:
             for p in sorted(project_dir.glob(pattern)):
