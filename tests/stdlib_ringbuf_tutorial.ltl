@@ -1,0 +1,163 @@
+// tests/stdlib_ringbuf_tutorial.ltl
+// Pinned vectors for stdlib/ringbuf.ltl.
+// Internal repr: [capacity, head, tail, count, items].
+// items is a fixed-length list (nil-filled); head = oldest slot,
+// tail = next write slot. Push on a full buffer OVERWRITES the
+// oldest element (circular FIFO), it does not reject.
+
+import ringbuf
+
+fn _eq_list(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn _dbl(x) { return x * 2 }
+
+// -- construction & repr -----------------------------------------------------
+
+pub fn test_new_repr() -> bool {
+    // [cap, head, tail, count, nil-filled items]
+    let b = ringbuf_new(3)
+    return b[0] == 3 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+           _eq_list(b[4], [nil, nil, nil])
+}
+
+pub fn test_from_list() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    return ringbuf_capacity(b) == 3 &&
+           _eq_list(ringbuf_to_list(b), [1, 2, 3])
+}
+
+pub fn test_capacity_count_empty_full() -> bool {
+    let b = ringbuf_from_list([1, 2])
+    return ringbuf_capacity(b) == 2 &&
+           ringbuf_count(b) == 2 &&
+           ringbuf_is_empty(b) == false &&
+           ringbuf_is_full(b) == true &&
+           ringbuf_is_empty(ringbuf_new(4)) == true
+}
+
+// -- push / pop ---------------------------------------------------------------
+
+pub fn test_push_wraps_tail() -> bool {
+    let b = ringbuf_new(3)
+    b = ringbuf_push(b, "a")
+    b = ringbuf_push(b, "b")
+    b = ringbuf_push(b, "c")
+    // tail wrapped 0->1->2->0; all three slots filled
+    return b[2] == 0 && b[3] == 3 && _eq_list(ringbuf_to_list(b), ["a", "b", "c"])
+}
+
+pub fn test_push_full_overwrites_oldest() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])   // cap 3, full
+    b = ringbuf_push(b, 4)
+    // oldest (1) overwritten; logical contents are [2,3,4]
+    return ringbuf_count(b) == 3 &&
+           _eq_list(ringbuf_to_list(b), [2, 3, 4])
+}
+
+pub fn test_push_beyond_full_keeps_latest() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    b = ringbuf_push(b, 4)
+    b = ringbuf_push(b, 5)
+    // window slides: [3,4,5]
+    return _eq_list(ringbuf_to_list(b), [3, 4, 5])
+}
+
+pub fn test_pop_returns_value_and_buf() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    let r = ringbuf_pop(b)
+    return r[0] == 1 && _eq_list(ringbuf_to_list(r[1]), [2, 3])
+}
+
+pub fn test_pop_empty_safe() -> bool {
+    let b = ringbuf_new(3)
+    let r = ringbuf_pop(b)
+    return r[0] == nil
+}
+
+pub fn test_pop_after_wrap() -> bool {
+    // fill, overflow once, then pop -> oldest surviving element
+    let b = ringbuf_from_list([1, 2, 3])
+    b = ringbuf_push(b, 4)                 // contents [2,3,4]
+    let r = ringbuf_pop(b)
+    return r[0] == 2 && _eq_list(ringbuf_to_list(r[1]), [3, 4])
+}
+
+// -- peeking -------------------------------------------------------------------
+
+pub fn test_peek_front_back() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    return ringbuf_peek_front(b) == 1 && ringbuf_peek_back(b) == 3
+}
+
+pub fn test_peek_after_overflow() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    b = ringbuf_push(b, 4)                 // [2,3,4]
+    return ringbuf_peek_front(b) == 2 && ringbuf_peek_back(b) == 4
+}
+
+pub fn test_peek_empty_nil() -> bool {
+    let b = ringbuf_new(3)
+    return ringbuf_peek_front(b) == nil && ringbuf_peek_back(b) == nil
+}
+
+// -- logical access ---------------------------------------------------------------
+
+pub fn test_to_list_oldest_first() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    b = ringbuf_push(b, 4)                 // contents [2,3,4]
+    let r = ringbuf_pop(b)                 // removes 2 -> [3,4]
+    return _eq_list(ringbuf_to_list(r[1]), [3, 4])
+}
+
+pub fn test_at_logical_index() -> bool {
+    let b = ringbuf_from_list([10, 20, 30])
+    b = ringbuf_push(b, 40)                // [20,30,40]
+    return ringbuf_at(b, 0) == 20 &&
+           ringbuf_at(b, 1) == 30 &&
+           ringbuf_at(b, 2) == 40
+}
+
+pub fn test_at_out_of_range_nil() -> bool {
+    let b = ringbuf_from_list([1, 2])
+    return ringbuf_at(b, -1) == nil && ringbuf_at(b, 2) == nil
+}
+
+// -- transforms ---------------------------------------------------------------------
+
+pub fn test_clear_keeps_capacity() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    let c = ringbuf_clear(b)
+    return ringbuf_capacity(c) == 3 &&
+           ringbuf_count(c) == 0 &&
+           ringbuf_is_empty(c) == true
+}
+
+pub fn test_map_buf() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    let m = ringbuf_map_buf(b, _dbl)
+    return _eq_list(ringbuf_to_list(m), [2, 4, 6])
+}
+
+pub fn test_map_buf_capacity_quirk() -> bool {
+    // map_buf rebuilds via from_list -> capacity becomes element count,
+    // NOT the original capacity. Documented behaviour of the impl.
+    let b = ringbuf_new(5)
+    b = ringbuf_push(b, 1)
+    b = ringbuf_push(b, 2)
+    let m = ringbuf_map_buf(b, _dbl)
+    return ringbuf_capacity(m) == 2 &&
+           _eq_list(ringbuf_to_list(m), [2, 4])
+}
+
+pub fn test_drain_returns_contents() -> bool {
+    let b = ringbuf_from_list([1, 2, 3])
+    return _eq_list(ringbuf_drain(b), [1, 2, 3])
+}
