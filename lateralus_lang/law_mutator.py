@@ -21,6 +21,7 @@ import ast
 import io
 import re
 import subprocess
+import os
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -265,9 +266,17 @@ def _run_python(source: str, timeout: float = 10.0) -> Tuple[int, str]:
         tmp.write(source)
         tmp.close()
         try:
+            env = dict(os.environ)
+            # the temp file lives outside the project, so `import lateralus_lang`
+            # would fail. Put the package root on the child's path.
+            _root = str(Path(__file__).resolve().parent.parent)
+            env["PYTHONPATH"] = (
+                _root + os.pathsep + env["PYTHONPATH"]
+                if env.get("PYTHONPATH") else _root
+            )
             proc = subprocess.run(
                 [sys.executable, tmp.name],
-                capture_output=True, text=True, timeout=timeout,
+                capture_output=True, text=True, timeout=timeout, env=env,
             )
             return proc.returncode, _ANSI_RE.sub("", proc.stdout)
         except subprocess.TimeoutExpired:
