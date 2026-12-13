@@ -50,6 +50,21 @@ class TestBasicQuery:
         assert len(result) == 3
         assert all(u["dept"] == "eng" for u in result)
 
+    def test_like_literal_dot(self):
+        # A literal '.' in a LIKE pattern must not match other characters.
+        rows = [{"name": "report.csv"}, {"name": "reportXcsv"}]
+        result = lql("SELECT name FROM files WHERE name LIKE '%.csv'", {"files": rows})
+        names = [r["name"] for r in result]
+        assert names == ["report.csv"]
+
+    def test_like_wildcards_still_work(self):
+        rows = [{"name": "a1b"}, {"name": "axb"}, {"name": "ac"}]
+        result = lql("SELECT name FROM files WHERE name LIKE 'a_b'", {"files": rows})
+        names = [r["name"] for r in result]
+        assert names == ["a1b", "axb"]
+        result = lql("SELECT name FROM files WHERE name LIKE 'a%b'", {"files": rows})
+        assert len(result) == 2
+
     def test_where_chaining(self):
         result = (Query()
                   .from_(USERS)
