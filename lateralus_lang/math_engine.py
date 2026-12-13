@@ -467,7 +467,16 @@ class Interval:
 
     @property
     def mid(self) -> float:
-        return (self.lo + self.hi) / 2
+        # Half-sum without intermediate overflow: (lo + hi) can overflow to
+        # +-inf for finite endpoints of equal sign near the float limits, which
+        # would make a finite singleton report an infinite midpoint.
+        # Only fall back to the scaled form when the direct sum is not finite,
+        # so tiny subnormals keep exact behaviour (t / 2 + t / 2 == 0 for
+        # t == math.ulp(0.0), but mid must still equal t).
+        total = self.lo + self.hi
+        if math.isfinite(total):
+            return total / 2
+        return self.lo / 2 + self.hi / 2
 
     @property
     def width(self) -> float:
@@ -475,7 +484,13 @@ class Interval:
 
     @property
     def radius(self) -> float:
-        return self.width / 2
+        # self.width legitimately overflows for wide intervals such as
+        # [-1e308, 1e308]; the radius itself is representable, so do not
+        # inherit that overflow.
+        width = self.width
+        if math.isfinite(width):
+            return width / 2
+        return self.hi / 2 - self.lo / 2
 
     def contains(self, value: float) -> bool:
         return self.lo <= value <= self.hi

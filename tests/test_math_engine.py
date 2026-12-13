@@ -296,3 +296,33 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+class TestIntervalOverflowSafety:
+    """Regression for issue #1873: finite endpoints must not produce
+    an infinite midpoint or an infinite radius."""
+
+    def test_singleton_at_float_limit_contains_its_midpoint(self):
+        assert Interval.exact(1e308).mid == 1e308
+        assert Interval.exact(-1e308).mid == -1e308
+
+    def test_symmetric_interval_radius_is_representable(self):
+        wide = Interval(-1e308, 1e308)
+        assert wide.mid == 0.0
+        assert wide.radius == 1e308
+
+    def test_every_finite_singleton_contains_its_midpoint(self):
+        for v in (1e308, -1e308, 1e-320, -1e-320, 0.1, -0.1, 0.0):
+            box = Interval.exact(v)
+            assert box.mid == v
+            assert box.contains(box.mid)
+
+    def test_subnormal_midpoint_keeps_full_precision(self):
+        t = math.ulp(0.0)
+        assert Interval.exact(t).mid == t
+
+    def test_ordinary_intervals_unchanged(self):
+        box = Interval(-1, 1)
+        assert box.mid == 0.0
+        assert box.radius == 1.0
+        assert Interval.exact(0.1).mid == 0.1
