@@ -341,7 +341,10 @@ def upsample(data: list[float], factor: int) -> list[float]:
 def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
     """Normal (Gaussian) probability density function."""
     z = (x - mu) / sigma
-    return math.exp(-0.5 * z * z) / (sigma * math.sqrt(2 * math.pi))
+    # Divide by sigma first, then by sqrt(2*pi), so a finite very large sigma
+    # does not overflow the intermediate denominator (sigma*sqrt(2*pi) -> inf)
+    # and collapse the result to zero.
+    return math.exp(-0.5 * z * z) / sigma / math.sqrt(2 * math.pi)
 
 
 def normal_cdf(x: float, mu: float = 0, sigma: float = 1) -> float:
