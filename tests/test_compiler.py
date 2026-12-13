@@ -44,6 +44,18 @@ class TestBasicCompilation:
 # --- Python transpiler output --------------------------------------------------
 
 class TestPythonTranspiler:
+    def test_normalize_preserves_small_nonzero_ranges(self):
+        program = check("""
+            let step = 1.0 / 2199023255552.0
+            let scaled = normalize([-step, 0.0, step])
+            let constant = normalize([step, step, step])
+        """)
+        assert program.ok
+        namespace = {}
+        exec(program.python_src, namespace)
+        assert namespace["scaled"] == [0.0, 0.5, 1.0]
+        assert namespace["constant"] == [0.0, 0.0, 0.0]
+
     def test_let_becomes_assignment(self):
         r = check("let x = 42")
         assert r.ok
