@@ -124,6 +124,31 @@ class TestMatrix:
         with pytest.raises(ValueError, match="singular"):
             m.inverse()
 
+    def test_large_int_det_3x3_exact(self):
+        # Regression for #1842: 2**53 and 2**53+1 collapse to the same
+        # binary64 value; exact elimination must keep det == -1.
+        n = 2**53
+        m = Matrix([[n, n + 1, 0], [1, 1, 0], [0, 0, 1]])
+        assert m.det() == pytest.approx(-1.0)
+
+    def test_large_int_inverse_exact(self):
+        # Regression for #1842: inverse of a large-integer matrix must not
+        # raise "singular" and must agree with the exact integer inverse.
+        n = 2**53
+        a = Matrix([[n, n + 1], [1, 1]])
+        expected_inverse = Matrix([[-1, n + 1], [1, -n]])
+        inv = a.inverse()
+        assert a @ inv == Matrix.identity(2)
+        assert inv[0][0] == -1
+        assert inv[1][1] == -n
+
+    def test_exact_singular_large_int(self):
+        # Exact path must still detect true singularity.
+        n = 2**53
+        m = Matrix([[n, n + 1], [2 * n, 2 * n + 2]])
+        with pytest.raises(ValueError, match="singular"):
+            m.inverse()
+
     def test_shape_mismatch(self):
         a = Matrix([[1, 2]])
         b = Matrix([[1], [2], [3]])
