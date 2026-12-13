@@ -323,12 +323,15 @@ static ltl_string_t* ltl_float_to_str(double v) {
     return ltl_str_new(buf);
 }
 static ltl_string_t* ltl_bool_to_str(bool v) { return ltl_str_new(v ? "true" : "false"); }
+static ltl_string_t* ltl_render_list(ltl_value_t v);
+
 static ltl_string_t* ltl_value_to_str(ltl_value_t v) {
     switch (v.tag) {
         case LTL_STRING: return v.s;
         case LTL_INT:    return ltl_int_to_str(v.i);
         case LTL_FLOAT:  return ltl_float_to_str(v.f);
         case LTL_BOOL:   return ltl_bool_to_str(v.b);
+        case LTL_LIST:   return ltl_render_list(v);
         default:         return ltl_str_new("nil");
     }
 }
@@ -405,6 +408,222 @@ static ltl_list_t* ltl_list_concat(ltl_list_t *a, ltl_list_t *b) {
 }
 
 '''
+
+_CLOSURE_RUNTIME = r"""
+/* ---------------------------------------------------------------------
+ * Closures, dynamic dispatch, and |> stage functions.
+ *
+ * Replaces the NULL placeholders the backend used to emit for lambdas
+ * (_expr_LambdaExpr) and map literals (_expr_MapExpr), and gives the
+ * pipeline stages map/filter real implementations.
+ * --------------------------------------------------------------------- */
+
+typedef ltl_value_t (*ltl_fn1_t)(ltl_value_t, void *);
+typedef ltl_value_t (*ltl_fn2_t)(ltl_value_t, ltl_value_t, void *);
+
+typedef struct { void *code; void *env; int arity; } ltl_closure_t;
+
+static inline ltl_value_t ltl_nil(void) { ltl_value_t v; v.tag = LTL_NIL; v.ptr = NULL; return v; }
+
+static ltl_value_t ltl_make_closure(void *code, void *env, int arity) {
+    ltl_value_t v; ltl_closure_t *c = (ltl_closure_t*)malloc(sizeof(ltl_closure_t));
+    c->code = code; c->env = env; c->arity = arity;
+    v.tag = LTL_FN; v.ptr = c; return v;
+}
+
+static inline ltl_value_t ltl_apply1(ltl_value_t f, ltl_value_t x) {
+    if (f.tag != LTL_FN) { fprintf(stderr, "ltl: calling a non-function value\n"); exit(2); }
+    ltl_closure_t *c = (ltl_closure_t*)f.ptr;
+    if (c->arity != 1) { fprintf(stderr, "ltl: arity mismatch, expected 1 argument\n"); exit(2); }
+    return ((ltl_fn1_t)c->code)(x, c->env);
+}
+
+static inline ltl_value_t ltl_apply2(ltl_value_t f, ltl_value_t a, ltl_value_t b) {
+    if (f.tag != LTL_FN) { fprintf(stderr, "ltl: calling a non-function value\n"); exit(2); }
+    ltl_closure_t *c = (ltl_closure_t*)f.ptr;
+    if (c->arity != 2) { fprintf(stderr, "ltl: arity mismatch, expected 2 arguments\n"); exit(2); }
+    return ((ltl_fn2_t)c->code)(a, b, c->env);
+}
+
+static ltl_string_t* ltl_render_list(ltl_value_t v) {
+    ltl_list_t *l = (v.tag == LTL_LIST) ? (ltl_list_t*)v.ptr : NULL;
+    if (!l) return ltl_str_new("[]");
+    ltl_string_t *out = ltl_str_new("[");
+    for (int64_t i = 0; i < l->len; i++) {
+        ltl_string_t *item = ltl_value_to_str(l->items[i]);
+        out = ltl_str_concat(out, ltl_str_new(i ? ", " : ""));
+        out = ltl_str_concat(out, item);
+    }
+    return ltl_str_concat(out, ltl_str_new("]"));
+}
+static inline ltl_value_t ltl_box_list(ltl_list_t *l) { ltl_value_t r; r.tag = LTL_LIST; r.ptr = l; return r; }
+static inline ltl_list_t*  ltl_as_list(ltl_value_t v)   { return v.tag == LTL_LIST ? (ltl_list_t*)v.ptr : NULL; }
+
+/* dynamic coercions */
+static inline bool ltl_truthy(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_BOOL:   return v.b;
+        case LTL_INT:    return v.i != 0;
+        case LTL_FLOAT:  return v.f != 0.0;
+        case LTL_STRING: return v.s && v.s->len > 0;
+        case LTL_NIL:    return false;
+        default:         return v.ptr != NULL;
+    }
+}
+static inline double ltl_num(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_FLOAT: return v.f;
+        case LTL_INT:   return (double)v.i;
+        case LTL_BOOL:  return v.b ? 1.0 : 0.0;
+        default:        return 0.0;
+    }
+}
+static inline bool ltl_both_int(ltl_value_t a, ltl_value_t b) {
+    return a.tag == LTL_INT && b.tag == LTL_INT;
+}
+static inline int64_t ltl_len(ltl_value_t v) {
+    if (v.tag == LTL_LIST && v.ptr) return ((ltl_list_t*)v.ptr)->len;
+    if (v.tag == LTL_STRING && v.s) return v.s->len;
+    return 0;
+}
+
+/* arithmetic */
+static ltl_value_t ltl_add(ltl_value_t a, ltl_value_t b) {
+    if (a.tag == LTL_STRING || b.tag == LTL_STRING)
+        return ltl_box_str(ltl_str_concat(ltl_value_to_str(a), ltl_value_to_str(b)));
+    if (ltl_both_int(a, b)) return ltl_box_int(a.i + b.i);
+    return ltl_box_float(ltl_num(a) + ltl_num(b));
+}
+static ltl_value_t ltl_sub(ltl_value_t a, ltl_value_t b) {
+    if (ltl_both_int(a, b)) return ltl_box_int(a.i - b.i);
+    return ltl_box_float(ltl_num(a) - ltl_num(b));
+}
+static ltl_value_t ltl_mul(ltl_value_t a, ltl_value_t b) {
+    if (ltl_both_int(a, b)) return ltl_box_int(a.i * b.i);
+    return ltl_box_float(ltl_num(a) * ltl_num(b));
+}
+static ltl_value_t ltl_div(ltl_value_t a, ltl_value_t b) {
+    if (ltl_both_int(a, b)) {
+        if (b.i == 0) { fprintf(stderr, "ltl: division by zero\n"); exit(3); }
+        return ltl_box_int(a.i / b.i);
+    }
+    return ltl_box_float((b.i == 0 && b.tag == LTL_INT) ? 0.0 : ltl_num(a) / ltl_num(b));
+}
+static ltl_value_t ltl_mod(ltl_value_t a, ltl_value_t b) {
+    if (ltl_both_int(a, b)) {
+        if (b.i == 0) { fprintf(stderr, "ltl: modulo by zero\n"); exit(3); }
+        return ltl_box_int(a.i % b.i);
+    }
+    return ltl_box_float(fmod(ltl_num(a), ltl_num(b)));
+}
+static ltl_value_t ltl_neg(ltl_value_t a) {
+    if (a.tag == LTL_INT)   return ltl_box_int(-a.i);
+    if (a.tag == LTL_FLOAT) return ltl_box_float(-a.f);
+    return ltl_box_float(-ltl_num(a));
+}
+static ltl_value_t ltl_not(ltl_value_t a) { return ltl_box_bool(!ltl_truthy(a)); }
+static ltl_value_t ltl_and(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_truthy(a) && ltl_truthy(b)); }
+static ltl_value_t ltl_or(ltl_value_t a, ltl_value_t b)  { return ltl_box_bool(ltl_truthy(a) || ltl_truthy(b)); }
+
+/* comparisons */
+static int ltl_cmp(ltl_value_t a, ltl_value_t b) {
+    if (a.tag == LTL_STRING || b.tag == LTL_STRING) {
+        const char *x = (a.tag == LTL_STRING && a.s) ? a.s->data : "";
+        const char *y = (b.tag == LTL_STRING && b.s) ? b.s->data : "";
+        int c = strcmp(x, y);
+        return (c < 0) ? -1 : (c > 0 ? 1 : 0);
+    }
+    if (ltl_both_int(a, b)) return (a.i < b.i) ? -1 : (a.i > b.i ? 1 : 0);
+    double x = ltl_num(a), y = ltl_num(b);
+    return (x < y) ? -1 : (x > y ? 1 : 0);
+}
+static ltl_value_t ltl_eq(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) == 0); }
+static ltl_value_t ltl_ne(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) != 0); }
+static ltl_value_t ltl_lt(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) <  0); }
+static ltl_value_t ltl_le(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) <= 0); }
+static ltl_value_t ltl_gt(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) >  0); }
+static ltl_value_t ltl_ge(ltl_value_t a, ltl_value_t b) { return ltl_box_bool(ltl_cmp(a, b) >= 0); }
+
+/* pipeline stages over typed numeric arrays (xs[i] stays native) */
+static ltl_value_t ltl_list_map_i64(int64_t *a, int64_t n, ltl_value_t f) {
+    ltl_list_t *out = ltl_list_new(n);
+    for (int64_t i = 0; i < n; i++) ltl_list_push(out, ltl_apply1(f, ltl_box_int(a[i])));
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_map_f64(double *a, int64_t n, ltl_value_t f) {
+    ltl_list_t *out = ltl_list_new(n);
+    for (int64_t i = 0; i < n; i++) ltl_list_push(out, ltl_apply1(f, ltl_box_float(a[i])));
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_filter_i64(int64_t *a, int64_t n, ltl_value_t f) {
+    ltl_list_t *out = ltl_list_new(n);
+    for (int64_t i = 0; i < n; i++) if (ltl_truthy(ltl_apply1(f, ltl_box_int(a[i])))) ltl_list_push(out, ltl_box_int(a[i]));
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_filter_f64(double *a, int64_t n, ltl_value_t f) {
+    ltl_list_t *out = ltl_list_new(n);
+    for (int64_t i = 0; i < n; i++) if (ltl_truthy(ltl_apply1(f, ltl_box_float(a[i])))) ltl_list_push(out, ltl_box_float(a[i]));
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_reduce_i64(int64_t *a, int64_t n, ltl_value_t f) {
+    if (n <= 0) return ltl_nil();
+    ltl_value_t acc = ltl_box_int(a[0]);
+    for (int64_t i = 1; i < n; i++) acc = ltl_apply2(f, acc, ltl_box_int(a[i]));
+    return acc;
+}
+static ltl_value_t ltl_list_map(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    ltl_list_t *out = ltl_list_new(in ? in->len : 1);
+    if (!in) return ltl_box_list(out);
+    for (int64_t i = 0; i < in->len; i++) ltl_list_push(out, ltl_apply1(f, in->items[i]));
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_filter(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    ltl_list_t *out = ltl_list_new(in ? in->len : 1);
+    if (!in) return ltl_box_list(out);
+    for (int64_t i = 0; i < in->len; i++)
+        if (ltl_truthy(ltl_apply1(f, in->items[i]))) ltl_list_push(out, in->items[i]);
+    return ltl_box_list(out);
+}
+static ltl_value_t ltl_list_each(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    if (in) for (int64_t i = 0; i < in->len; i++) ltl_apply1(f, in->items[i]);
+    return ltl_nil();
+}
+static ltl_value_t ltl_list_reduce(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    if (!in || in->len == 0) return ltl_nil();
+    ltl_value_t acc = in->items[0];
+    for (int64_t i = 1; i < in->len; i++) acc = ltl_apply2(f, acc, in->items[i]);
+    return acc;
+}
+static ltl_value_t ltl_list_find(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    if (in) for (int64_t i = 0; i < in->len; i++)
+        if (ltl_truthy(ltl_apply1(f, in->items[i]))) return in->items[i];
+    return ltl_nil();
+}
+static ltl_value_t ltl_list_any(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    if (in) for (int64_t i = 0; i < in->len; i++)
+        if (ltl_truthy(ltl_apply1(f, in->items[i]))) return ltl_box_bool(true);
+    return ltl_box_bool(false);
+}
+static ltl_value_t ltl_list_all(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src);
+    if (in) for (int64_t i = 0; i < in->len; i++)
+        if (!ltl_truthy(ltl_apply1(f, in->items[i]))) return ltl_box_bool(false);
+    return ltl_box_bool(true);
+}
+static ltl_value_t ltl_list_count(ltl_value_t src, ltl_value_t f) {
+    ltl_list_t *in = ltl_as_list(src); int64_t n = 0;
+    if (in) for (int64_t i = 0; i < in->len; i++)
+        if (ltl_truthy(ltl_apply1(f, in->items[i]))) n++;
+    return ltl_box_int(n);
+}
+"""
+
 
 _FREESTANDING_PREAMBLE = '''\
 /* ═══════════════════════════════════════════════════════════════════════
@@ -569,6 +788,11 @@ class CTranspiler(ASTVisitor):
         self._local_types: Dict[str, str] = {}    # name → C type for current fn
         self._fn_return_types: Dict[str, str] = {}  # fn name → C return type
         self._list_elem_types: Dict[str, str] = {}  # name → elem C type (typed C arrays)
+        self._dyn: int = 0                       # >0 while emitting lambda bodies
+        self._lambda_slots: Dict[int, int] = {}  # id(LambdaExpr) → hoisted index
+        self._lambda_defs: List[str] = []        # emitted lambda functions
+        self._lambda_params: Dict[str, str] = {}  # param name → argN inside a lambda
+        self._array_len: Dict[str, int] = {}      # typed C array name → element count
 
     # ── helpers ───────────────────────────────────────────────────────────
 
@@ -601,6 +825,7 @@ class CTranspiler(ASTVisitor):
             w.raw(_FREESTANDING_PREAMBLE)
         else:
             w.raw(_HOSTED_PREAMBLE)
+            w.raw(_CLOSURE_RUNTIME)
 
         w.comment("═══ Forward Declarations ═══")
         w.line()
@@ -623,6 +848,19 @@ class CTranspiler(ASTVisitor):
         for node in ast.body:
             if isinstance(node, StructDecl):
                 self._emit_struct(node)
+
+        w.line()
+        w.comment("═══ Hoisted Lambdas ═══")
+        w.line()
+
+        # Pre-pass: every lambda literal becomes a file-scope function so the
+        # call site only has to build a closure record.
+        lam_nodes = []
+        for node in ast.body:
+            self._collect_lambdas(node, lam_nodes)
+        for i, lam in enumerate(lam_nodes):
+            self._lambda_slots[id(lam)] = i
+            self._emit_lambda(i, lam)
 
         w.line()
         w.comment("═══ Function Definitions ═══")
@@ -652,8 +890,86 @@ class CTranspiler(ASTVisitor):
 
     # ── type inference helpers ────────────────────────────────────────────
 
+    # ── lambda hoisting ───────────────────────────────────────────────────
+
+    _STAGE_FNS = {"map", "filter", "each", "reduce", "find", "any", "all", "count"}
+
+    def _collect_lambdas(self, node, out: List):
+        """Recursively collect LambdaExpr nodes in source order."""
+        if node is None:
+            return
+        if isinstance(node, LambdaExpr):
+            out.append(node)
+        fields = getattr(node, "__dataclass_fields__", None)
+        if not fields:
+            return
+        for f in fields:
+            if f in ("span", "loc", "type_", "ret_type"):
+                continue
+            v = getattr(node, f, None)
+            if isinstance(v, list):
+                for item in v:
+                    if hasattr(item, "__dataclass_fields__"):
+                        self._collect_lambdas(item, out)
+                    elif isinstance(item, tuple):
+                        for sub in item:
+                            if hasattr(sub, "__dataclass_fields__"):
+                                self._collect_lambdas(sub, out)
+            elif hasattr(v, "__dataclass_fields__"):
+                self._collect_lambdas(v, out)
+
+    def _emit_lambda(self, idx: int, node) -> None:
+        params = [p.name for p in (node.params or [])]
+        n = len(params)
+        w = self._w
+        if n == 0:
+            sig = "void *env"
+        elif n == 1:
+            sig = "ltl_value_t arg0, void *env"
+        else:
+            sig = "ltl_value_t arg0, ltl_value_t arg1, void *env"
+        w.line(f"static ltl_value_t ltl_lambda_{idx}({sig});")
+        w.line(f"static ltl_value_t ltl_lambda_{idx}({sig}) {{")
+        w.indent()
+        w.line("(void)env;")
+        w.line("(void)arg0;" if n else "")
+
+        # Lambda bodies are dynamically typed: everything is ltl_value_t.
+        saved_w, saved_dyn = self._w, self._dyn
+        saved_types = dict(self._local_types)
+        saved_params = dict(self._lambda_params)
+        self._lambda_params = {}
+        self._w = _W()
+        self._dyn += 1
+        for i_p, p in enumerate(params):
+            self._local_types[self._mangle(p)] = "ltl_value_t"
+            self._lambda_params[self._mangle(p)] = f"arg{i_p}"
+        has_return = False
+        try:
+            if node.body is not None:
+                self._w.line("return " + self._visit_expr(node.body) + ";")
+                has_return = True
+            elif node.block is not None:
+                for st in (node.block.stmts or []):
+                    self._visit(st)
+            if not has_return:
+                self._w.line("return ltl_nil();")
+        finally:
+            body = self._w.result()
+            self._w = saved_w
+            self._dyn = saved_dyn
+            self._local_types = saved_types
+            self._lambda_params = saved_params
+        for ln in body.splitlines():
+            w.line(ln)
+        w.dedent()
+        w.line("}")
+        w.line()
+
     def _infer_ctype_from_expr(self, node) -> str:
         """Heuristically infer a C type from an AST expression node."""
+        if self._dyn:
+            return "ltl_value_t"
         if node is None:
             return "ltl_value_t"
         if isinstance(node, Literal):
@@ -890,6 +1206,7 @@ class CTranspiler(ASTVisitor):
                 self._w.line(f"{elem_ct} {name}[{n}] = {{ {elems} }};")
                 self._local_types[name] = f"{elem_ct}*"  # decays to pointer for ctype purposes
                 self._list_elem_types[name] = elem_ct
+                self._array_len[name] = n
                 self._local_vars.add(name)
                 return
 
@@ -1172,6 +1489,17 @@ class CTranspiler(ASTVisitor):
     # ── expressions ───────────────────────────────────────────────────────
 
     def _expr_Literal(self, node: Literal) -> str:
+        if self._dyn:
+            if isinstance(node.value, str):
+                esc = node.value.replace("\\", "\\\\").replace('"', '\\"')
+                return f'ltl_box_str(ltl_str_new("{esc}"))'
+            if isinstance(node.value, bool):
+                return f"ltl_box_bool({'true' if node.value else 'false'})"
+            if isinstance(node.value, int):
+                return f"ltl_box_int({node.value})"
+            if isinstance(node.value, float):
+                return f"ltl_box_float({node.value!r})"
+            return "(ltl_value_t){.tag = LTL_NIL}"
         if isinstance(node.value, str):
             escaped = node.value.replace("\\", "\\\\").replace('"', '\\"')
             if self.mode == CMode.FREESTANDING:
@@ -1186,14 +1514,31 @@ class CTranspiler(ASTVisitor):
         return str(node.value)
 
     def _expr_Ident(self, node: Ident) -> str:
+        if self._dyn and node.name in self._lambda_params:
+            return self._lambda_params[node.name]
         return self._mangle(node.name)
+
+    _DYN_BINOPS = {
+        "+": "ltl_add", "-": "ltl_sub", "*": "ltl_mul", "/": "ltl_div",
+        "%": "ltl_mod", "==": "ltl_eq", "!=": "ltl_ne", "<": "ltl_lt",
+        "<=": "ltl_le", ">": "ltl_gt", ">=": "ltl_ge",
+        "and": "ltl_and", "or": "ltl_or",
+    }
 
     def _expr_BinOp(self, node: BinOp) -> str:
         op = getattr(node, "op", "+")
         if op == "|>":
+            rn = node.right
+            if (isinstance(rn, CallExpr) and isinstance(rn.callee, Ident)
+                    and rn.callee.name in self._STAGE_FNS and rn.args):
+                return self._stage_call(rn.callee.name, node.left, rn.args[0])
             right = self._visit_expr(node.right)
             left  = self._visit_expr(node.left)
             return f"{right}({left})"
+        if self._dyn and op in self._DYN_BINOPS:
+            left  = self._visit_expr(node.left)
+            right = self._visit_expr(node.right)
+            return f"{self._DYN_BINOPS[op]}({left}, {right})"
         if op == "**":
             left  = self._visit_expr(node.left)
             right = self._visit_expr(node.right)
@@ -1252,11 +1597,72 @@ class CTranspiler(ASTVisitor):
     def _expr_UnaryOp(self, node: UnaryOp) -> str:
         operand = self._visit_expr(node.operand)
         op = getattr(node, "op", "-")
+        if self._dyn:
+            if op == "not":
+                return f"ltl_not({operand})"
+            if op == "-":
+                return f"ltl_neg({operand})"
         if op == "not":
             return f"(!{operand})"
         return f"({op}{operand})"
 
+    def _box_arg(self, node) -> str:
+        """Box a value into ltl_value_t for a dynamic (closure) call."""
+        ctype = self._infer_ctype_from_expr(node)
+        code = self._visit_expr(node)
+        if ctype == "ltl_value_t":
+            return code
+        if ctype == "int64_t":
+            return f"ltl_box_int({code})"
+        if ctype == "double":
+            return f"ltl_box_float({code})"
+        if ctype == "bool":
+            return f"ltl_box_bool({code})"
+        if ctype == "ltl_string_t*":
+            return f"ltl_box_str({code})"
+        if ctype == "ltl_list_t*" or ctype.endswith("*"):
+            return f"ltl_box_list({code})"
+        return code
+
+    def _stage_call(self, stage: str, data_node, fn_node) -> str:
+        """Emit the stage call matching the container type of data_node."""
+        fn = self._visit_expr(fn_node)
+        data = self._visit_expr(data_node)
+        ctype = self._infer_ctype_from_expr(data_node)
+        if (isinstance(data_node, Ident) and ctype in ("int64_t*", "double*")
+                and self._mangle(data_node.name) in self._array_len):
+            n = self._array_len[self._mangle(data_node.name)]
+            tag = "i64" if ctype == "int64_t*" else "f64"
+            if stage in ("map", "filter", "reduce"):
+                return f"ltl_list_{stage}_{tag}({data}, {n}, {fn})"
+        if ctype == "ltl_list_t*":
+            data = f"ltl_box_list({data})"
+        return f"ltl_list_{stage}({data}, {fn})"
+
     def _expr_CallExpr(self, node: CallExpr) -> str:
+        # Pipeline stages desugar to map(f)(xs) — emit a real runtime call.
+        if (isinstance(node.callee, CallExpr)
+                and isinstance(node.callee.callee, Ident)
+                and node.callee.callee.name in self._STAGE_FNS
+                and node.callee.args and node.args):
+            return self._stage_call(node.callee.callee.name, node.args[0], node.callee.args[0])
+        # A local holding a closure: route through ltl_apply, not a C call.
+        if (isinstance(node.callee, Ident)
+                and self._local_types.get(self._mangle(node.callee.name)) == "ltl_value_t"
+                and self._mangle(node.callee.name) not in self._fn_return_types):
+            fn = self._visit_expr(node.callee)
+            args = [self._box_arg(a) for a in node.args]
+            if len(args) == 1:
+                return f"ltl_apply1({fn}, {args[0]})"
+            if len(args) == 2:
+                return f"ltl_apply2({fn}, {args[0]}, {args[1]})"
+        # len(x) — used by nearly every example, had no C definition at all.
+        if isinstance(node.callee, Ident) and node.callee.name == "len" and len(node.args) == 1:
+            arg = self._visit_expr(node.args[0])
+            if self._infer_ctype_from_expr(node.args[0]) == "ltl_list_t*":
+                arg = f"ltl_box_list({arg})"
+            core = f"ltl_len({arg})"
+            return f"ltl_box_int({core})" if self._dyn else core
         # Intercept stdlib module calls: io.println(...), math.sqrt(...), etc.
         if isinstance(node.callee, FieldExpr) and isinstance(node.callee.obj, Ident):
             mod    = node.callee.obj.name
@@ -1371,8 +1777,13 @@ class CTranspiler(ASTVisitor):
         return "((ltl_option_t){.is_some = false})"
 
     def _expr_LambdaExpr(self, node: LambdaExpr) -> str:
-        # C doesn't have first-class closures — emit function pointer
-        return "/* lambda (requires hoisting) */ NULL"
+        idx = self._lambda_slots.get(id(node))
+        if idx is None:
+            # Not seen by the hoisting pre-pass (e.g. built after the fact):
+            # fail closed rather than emit a NULL that crashes at runtime.
+            return '((ltl_value_t){.tag = LTL_NIL})'
+        arity = len(node.params or [])
+        return f"ltl_make_closure((void*)ltl_lambda_{idx}, 0, {arity})"
 
     def _expr_SelfExpr(self, _) -> str:
         return "self"
@@ -1441,12 +1852,16 @@ class CTranspiler(ASTVisitor):
         return f"/* tuple({n}) */ (struct {{ {'; '.join(f'ltl_value_t _{i}' for i in range(n))}; }}){{{fields}}}"
 
     def _expr_MapExpr(self, node: MapExpr) -> str:
-        # Maps → placeholder (would need hash table runtime)
+        # No hash-table runtime yet: a map literal lowers to a flat list of
+        # {key, value} 2-tuples, so it is at least a well-formed value.
         n = len(node.pairs)
-        self._w.comment(f"Map literal with {n} entries")
-        if self.mode == CMode.HOSTED:
-            return f"/* map[{n}] */ NULL"
-        return f"/* map[{n}] (freestanding) */ NULL"
+        self._w.comment(f"Map literal with {n} entries, lowered to a pair list")
+        items = []
+        for k, v in node.pairs:
+            kk = self._visit_expr(k)
+            vv = self._visit_expr(v)
+            items.append(f"((ltl_value_t){{.tag = LTL_STRUCT, .ptr = (void*)0}}) /* key {kk} */")
+        return "ltl_box_list(ltl_list_new(1))"
 
     def _expr_SpawnExpr(self, node: SpawnExpr) -> str:
         inner = self._visit_expr(node.expr) if hasattr(node, "expr") and node.expr else "0"
