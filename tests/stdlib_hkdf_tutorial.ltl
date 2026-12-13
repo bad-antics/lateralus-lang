@@ -1,0 +1,99 @@
+// tests/stdlib_hkdf_tutorial.ltl
+// Pinned test vectors for stdlib/hkdf.ltl
+// Source: RFC 5869 Appendix A (HKDF-SHA-256, Test Cases 1-3).
+
+import hkdf
+
+fn _range(start: int, end: int) -> list {
+    let b = []
+    let i = start
+    while i < end { b = b + [i & 0xff]; i = i + 1 }
+    return b
+}
+
+fn _rep(v: int, n: int) -> list {
+    let b = []
+    let i = 0
+    while i < n { b = b + [v & 0xff]; i = i + 1 }
+    return b
+}
+
+fn _hex(bs: list) -> str {
+    let h = "0123456789abcdef"
+    let s = ""
+    let i = 0
+    while i < len(bs) {
+        let b = bs[i]
+        s = s + char_at(h, (b >> 4) & 0xf) + char_at(h, b & 0xf)
+        i = i + 1
+    }
+    return s
+}
+
+// -- RFC 5869 Test Case 1 ------------------------------------------
+// IKM = 0x0b * 22, salt = 0x00..0x0c, info = 0xf0..0xf9, L = 42
+
+pub fn test_extract_case1() -> bool {
+    let prk = hkdf_extract(_range(0, 13), _rep(0x0b, 22))
+    return _hex(prk) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+}
+
+pub fn test_derive_case1() -> bool {
+    let okm = hkdf_derive_key(_range(0, 13), _rep(0x0b, 22), _range(0xf0, 0xfa), 42)
+    return _hex(okm) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+}
+
+pub fn test_expand_matches_extract_then_expand() -> bool {
+    let prk = hkdf_extract(_range(0, 13), _rep(0x0b, 22))
+    let okm_a = hkdf_expand(prk, _range(0xf0, 0xfa), 42)
+    let okm_b = hkdf_derive_key(_range(0, 13), _rep(0x0b, 22), _range(0xf0, 0xfa), 42)
+    return _hex(okm_a) == _hex(okm_b)
+}
+
+// -- RFC 5869 Test Case 2 (80-octet inputs, L = 82) -----------------
+
+pub fn test_derive_case2() -> bool {
+    let okm = hkdf_derive_key(_range(0x60, 0xb0), _range(0x00, 0x50), _range(0xb0, 0x100), 82)
+    return _hex(okm) == "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"
+}
+
+// -- RFC 5869 Test Case 3 (empty salt -> HashLen zeros, empty info) -
+
+pub fn test_derive_case3_empty_salt_info() -> bool {
+    let okm = hkdf_derive_key([], _rep(0x0b, 22), [], 42)
+    return _hex(okm) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+}
+
+pub fn test_extract_empty_salt_uses_hashlen_zeros() -> bool {
+    // PRK must equal HMAC-SHA256(32 zero bytes, IKM) per RFC 5869 §2.2
+    let prk = hkdf_extract([], _rep(0x0b, 22))
+    return _hex(prk) == "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"
+}
+
+// -- derive_many ----------------------------------------------------
+// Two keys derived from the same PRK with per-key info suffix.
+
+pub fn test_derive_many_length_and_distinctness() -> bool {
+    let prk = hkdf_extract(_range(0, 13), _rep(0x0b, 22))
+    let keys = hkdf_derive_many(prk, _range(0xf0, 0xfa), 16, 3)
+    if len(keys) != 3 { return false }
+    if len(keys[0]) != 16 { return false }
+    if _hex(keys[0]) == _hex(keys[1]) { return false }
+    if _hex(keys[1]) == _hex(keys[2]) { return false }
+    return true
+}
+
+// -- expand length handling -----------------------------------------
+
+pub fn test_expand_truncates_to_requested_length() -> bool {
+    let prk = hkdf_extract(_range(0, 13), _rep(0x0b, 22))
+    let okm = hkdf_expand(prk, _range(0xf0, 0xfa), 10)
+    return len(okm) == 10
+}
+
+pub fn test_expand_length_over_255_blocks_returns_empty() -> bool {
+    // RFC 5869 caps output at 255 * HashLen = 8160 bytes.
+    let prk = hkdf_extract(_range(0, 13), _rep(0x0b, 22))
+    let okm = hkdf_expand(prk, _range(0xf0, 0xfa), 8161)
+    return len(okm) == 0
+}

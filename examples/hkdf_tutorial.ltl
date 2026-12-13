@@ -1,0 +1,90 @@
+// ===================================================================
+// examples/hkdf_tutorial.ltl
+//
+// Tutorial: HMAC-based key derivation (RFC 5869) using
+// Lateralus `stdlib/hkdf.ltl`.
+//
+// Demonstrates:
+// 1. extract()  — PRK = HMAC(salt, IKM); empty salt -> HashLen zeros.
+// 2. expand()   — OKM = T(1) || T(2) || ... truncated to `length`.
+// 3. derive_key() — one-shot extract + expand.
+// 4. derive_many() — N independent keys from one PRK.
+// 5. Pinned RFC 5869 Appendix A vectors (SHA-256).
+//
+// HKDF turns a shared secret (e.g. an X25519 output) into one or
+// more cryptographic keys — the construction behind TLS 1.3,
+// WireGuard, Noise, Signal, and age.
+// ===================================================================
+
+import hkdf
+
+fn _range(start: int, end: int) -> list {
+    let b = []
+    let i = start
+    while i < end { b = b + [i & 0xff]; i = i + 1 }
+    return b
+}
+
+fn _rep(v: int, n: int) -> list {
+    let b = []
+    let i = 0
+    while i < n { b = b + [v & 0xff]; i = i + 1 }
+    return b
+}
+
+fn _hex(bs: list) -> str {
+    let h = "0123456789abcdef"
+    let s = ""
+    let i = 0
+    while i < len(bs) {
+        let b = bs[i]
+        s = s + char_at(h, (b >> 4) & 0xf) + char_at(h, b & 0xf)
+        i = i + 1
+    }
+    return s
+}
+
+pub fn main() {
+    print("=== Lateralus HKDF Tutorial (RFC 5869) ===")
+
+    // RFC 5869 Test Case 1 inputs.
+    let ikm  = _rep(0x0b, 22)          // input keying material
+    let salt = _range(0x00, 0x0d)      // 0x00..0x0c
+    let info = _range(0xf0, 0xfa)      // 0xf0..0xf9
+
+    // 1. Extract — PRK = HMAC-SHA256(salt, IKM).
+    //    RFC 5869 pins this PRK:
+    //    077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5
+    let prk = hkdf_extract(salt, ikm)
+    print("extract  PRK = " + _hex(prk))
+
+    // 2. Expand — feed PRK + info, ask for 42 bytes.
+    //    RFC 5869 OKM:
+    //    3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf
+    //    34007208d5b887185865
+    let okm = hkdf_expand(prk, info, 42)
+    print("expand   OKM = " + _hex(okm))
+
+    // 3. One-shot derive_key does extract+expand in a single call.
+    let okm2 = hkdf_derive_key(salt, ikm, info, 42)
+    print("derive_key == expand(extract) -> " + str(okm2 == okm))
+
+    // 4. derive_many — split one PRK into per-purpose keys.
+    //    Each key gets info || key_index, so keys never collide.
+    let keys = hkdf_derive_many(prk, info, 16, 3)
+    let i = 0
+    while i < len(keys) {
+        print("key[" + str(i) + "] = " + _hex(keys[i]))
+        i = i + 1
+    }
+
+    // 5. Empty salt means "HashLen zero bytes" per RFC 5869 §2.2 —
+    //    hkdf_extract handles that internally.
+    let okm3 = hkdf_derive_key([], _rep(0x0b, 22), [], 42)
+    print("empty-salt OKM = " + _hex(okm3))
+
+    // Output is capped at 255 * HashLen = 8160 bytes (RFC 5869 §2.3);
+    // expand() returns [] for oversized requests.
+    let too_big = hkdf_expand(prk, info, 8161)
+    print("oversized expand length -> " + str(len(too_big)))
+}
