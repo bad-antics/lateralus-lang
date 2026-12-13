@@ -249,6 +249,11 @@ class TestDistributions:
         assert exponential_pdf(0, 1) == 1.0
         assert exponential_pdf(-1, 1) == 0.0
 
+    def test_exponential_pdf_representable_tail(self):
+        # exp(-800) underflows alone, but scaling by the rate rescues the density.
+        expected = 3.6678745841777906e-48  # Decimal reference for these float inputs
+        assert math.isclose(exponential_pdf(8e-298, 1e300), expected, rel_tol=1e-12)
+
     def test_binomial_pmf(self):
         # Fair coin, n=2, P(X=1) = 0.5
         assert abs(binomial_pmf(1, 2, 0.5) - 0.5) < 1e-10

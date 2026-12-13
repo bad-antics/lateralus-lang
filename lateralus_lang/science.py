@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import cmath
 import math
+import sys
 from dataclasses import dataclass
 from typing import Callable
 
@@ -358,7 +359,12 @@ def exponential_pdf(x: float, lam: float = 1) -> float:
     """Exponential probability density function."""
     if x < 0:
         return 0.0
-    return lam * math.exp(-lam * x)
+    exponent = -lam * x
+    factor = math.exp(exponent)
+    if factor < sys.float_info.min and lam > 1 and math.isfinite(lam):
+        # Apply the scale before rounding a subnormal tail to float.
+        return math.exp(math.log(lam) + exponent)
+    return lam * factor
 
 
 def binomial_pmf(k: int, n: int, p: float) -> float:
