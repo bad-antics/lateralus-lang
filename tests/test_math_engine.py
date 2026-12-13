@@ -229,6 +229,16 @@ class TestDual:
             return x * x * x
         assert derivative(f, 2.0) == pytest.approx(12.0)
 
+    def test_derivative_affine_division_extreme_scale(self):
+        # d/dx(x / scale) = 1 / scale for finite scale. For extreme
+        # scales the old quotient rule squared o.val, which overflowed
+        # (scale=1e200 -> 0.0) or underflowed (scale=1e-200 ->
+        # ZeroDivisionError) even though the true derivative is
+        # representable.
+        assert derivative(lambda x: x / 1.0, 1.0) == pytest.approx(1.0)
+        assert derivative(lambda x: x / 1e200, 1e200) == pytest.approx(1e-200)
+        assert derivative(lambda x: x / 1e-200, 1e-200) == pytest.approx(1e200)
+
     def test_dual_sin(self):
         # d/dx(sin(x)) = cos(x)
         x = Dual(0.0, 1.0)
