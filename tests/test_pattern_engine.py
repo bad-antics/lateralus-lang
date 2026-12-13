@@ -5,6 +5,7 @@ Tests for lateralus_lang.pattern_engine — structural pattern matching
 
 import os
 import sys
+from collections import namedtuple
 from dataclasses import dataclass
 
 import pytest
@@ -289,6 +290,43 @@ class TestStructPattern:
         assert r.matched
         assert r.bindings["px"] == 3.0
         assert r.bindings["py"] == 4.0
+
+    def test_dataclass_struct_rejects_wrong_type_name(self):
+        @dataclass
+        class Circle:
+            x: float
+
+        @dataclass
+        class Square:
+            x: float
+
+        p = Pattern.struct("Square", {"x": Pattern.binding("x")})
+        assert not match_pattern(Circle(2.0), p).matched
+
+    def test_namedtuple_struct_rejects_wrong_type_name(self):
+        Point = namedtuple("Point", "x y")
+        Circle = namedtuple("Circle", "x y")
+
+        p = Pattern.struct("Point", {"x": Pattern.binding("x"), "y": Pattern.binding("y")})
+        assert not match_pattern(Circle(2.0, 3.0), p).matched
+
+    def test_struct_type_mismatch_falls_through_to_next_arm(self):
+        @dataclass
+        class Circle:
+            x: float
+
+        @dataclass
+        class Square:
+            x: float
+
+        value = Circle(2.0)
+        result = (
+            MatchExpr(value)
+            .arm(Pattern.struct("Square", {"x": Pattern.binding("x")}), lambda b: "square")
+            .arm(Pattern.wildcard(), lambda b: "other")
+            .execute()
+        )
+        assert result == "other"
 
 
 # ---------------------------------------------------------------------------
