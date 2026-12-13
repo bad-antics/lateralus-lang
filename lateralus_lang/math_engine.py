@@ -34,6 +34,8 @@ from typing import (
     Tuple,
     Union,
 )
+from bisect import bisect_right
+import builtins as _builtins
 
 # -----------------------------------------------------------------------------
 # Precision control
@@ -806,6 +808,28 @@ def simpson_integrate(
 
 
 # -----------------------------------------------------------------------------
+# Histogram
+# -----------------------------------------------------------------------------
+
+def histogram(lst: List[float], bins: int, lo: float = 0.0, hi: Optional[float] = None) -> Tuple[List[int], List[float]]:
+    if not lst:
+        return [], []
+    if hi is None:
+        hi = max(lst)
+    w = (hi - lo) / bins
+    edges = [lo + i * w for i in range(bins + 1)]
+    counts = [0] * bins
+    
+    for x in lst:
+        i = _builtins.min(int((x - lo) / w), bins - 1)
+        if x < edges[i] or (i + 1 < bins and x >= edges[i + 1]):
+            i = bisect_right(edges, x, 1, bins) - 1
+        counts[i] += 1
+        
+    return counts, edges
+
+
+# -----------------------------------------------------------------------------
 # Convenience registry — maps names to functions for the transpiler preamble
 # -----------------------------------------------------------------------------
 
@@ -856,6 +880,7 @@ MATH_BUILTINS: Dict[str, Any] = {
     "std_dev": std_dev,
     "correlation": correlation,
     "linear_regression": linear_regression,
+    "histogram": histogram,
     # Numerical methods
     "derivative": derivative,
     "gradient": gradient,
@@ -864,4 +889,4 @@ MATH_BUILTINS: Dict[str, Any] = {
     "integrate": simpson_integrate,
     # Precision
     "set_precision": set_precision,
-}
+      }
