@@ -559,6 +559,8 @@ class Dual:
         o = _as_dual(other)
         if o.val == 0:
             raise ZeroDivisionError("Dual division by zero")
+        if o.dot == 0:
+            return Dual(self.val / o.val, self.dot / o.val)
         return Dual(self.val / o.val,
                     (self.dot * o.val - self.val * o.dot) / (o.val * o.val))
 
