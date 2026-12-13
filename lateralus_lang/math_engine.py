@@ -102,7 +102,14 @@ class LTLNumber:
         b = _unwrap(other)
         if b == 0:
             raise ZeroDivisionError("LATERALUS DivisionError: division by zero")
-        return LTLNumber(_coerce_op(self._val, b, operator.truediv))
+        a = self._val
+        # int / int would otherwise go through a binary64 float (operator.truediv),
+        # losing integer bits and overflowing on large operands. Divide in the
+        # Decimal context instead, which is exact for representable results and
+        # respects the configured precision.
+        if isinstance(a, int) and isinstance(b, int):
+            return LTLNumber(Decimal(a) / Decimal(b))
+        return LTLNumber(_coerce_op(a, b, operator.truediv))
 
     def __floordiv__(self, other):
         b = _unwrap(other)

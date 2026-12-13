@@ -2,6 +2,7 @@
 tests/test_math_engine.py — Tests for the LATERALUS Math Engine
 """
 import math
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -45,6 +46,17 @@ class TestLTLNumber:
     def test_division_by_zero(self):
         with pytest.raises(ZeroDivisionError):
             LTLNumber(1) / LTLNumber(0)
+
+    def test_int_division_preserves_precision(self):
+        # int / int must not go through a binary64 float: it must preserve
+        # integer bits, respect the Decimal context precision, and not
+        # overflow on large operands.
+        n = 2 ** 53 + 1
+        assert (LTLNumber(n) / LTLNumber(1)).value == n
+        with localcontext() as ctx:
+            ctx.prec = 50
+            assert (LTLNumber(1) / LTLNumber(3)).value == Decimal("0.33333333333333333333333333333333333333333333333333")
+        assert (LTLNumber(10 ** 400) / LTLNumber(1)).value == 10 ** 400
 
     def test_comparison(self):
         assert LTLNumber(5) > LTLNumber(3)
