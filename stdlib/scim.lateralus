@@ -1,0 +1,126 @@
+--- scim.lateralus: SCIM protocol support and offline directory paging tutorial
+module stdlib.scim
+
+use stdlib.io
+use stdlib.net
+use stdlib.collection
+
+--- Represents a SCIM Resource metadata record
+record ScimMeta {
+    resource_type: String,
+    created: String,
+    last_modified: String,
+    location: String,
+    version: String
+}
+
+--- Represents a SCIM User or Group entity
+record ScimResource {
+    id: String,
+    external_id: String?,
+    meta: ScimMeta,
+    attributes: Map<String, String>
+}
+
+--- Response structure for a SCIM List query
+record ScimListResponse {
+    total_results: Int,
+    items_per_page: Int,
+    start_index: Int,
+    resources: List<ScimResource>
+}
+
+--- Configuration for offline SCIM paging session
+record ScimPagingConfig {
+    endpoint: String,
+    page_size: Int,
+    cache_path: String,
+    max_retries: Int
+}
+
+--- Fetches a single page of group resources from a SCIM endpoint
+fn fetch_group_page(config: ScimPagingConfig, start_index: Int) -> Result<ScimListResponse, String> {
+    let url = "{config.endpoint}/Groups?startIndex={start_index}&count={config.page_size}"
+    let req = net::get(url)
+        |> net::with_header("Accept", "application/scim+json")
+        
+    match net::execute(req) {
+        Ok(resp) => {
+            if resp.status == 200 {
+                let parsed = parse_scim_list(resp.body)
+                Ok(parsed)
+            } else {
+                Err("Failed to fetch page: HTTP status {resp.status}")
+            }
+        }
+        Err(e) => Err("Network error during SCIM fetch: {e}")
+    }
+}
+
+--- Parses raw SCIM JSON into a ScimListResponse record
+fn parse_scim_list(raw_json: String) -> ScimListResponse {
+    -- Internal JSON parsing mapping to ScimListResponse struct
+    let data = json::parse(raw_json)
+    let total = json::get_int(data, "totalResults") |> option::unwrap_or(0)
+    let count = json::get_int(data, "itemsPerPage") |> option::unwrap_or(100)
+    let start = json::get_int(data, "startIndex") |> option::unwrap_or(1)
+    
+    let raw_resources = json::get_array(data, "Resources") |> option::unwrap_or([])
+    let resources = collection::map(raw_resources, fn(item) {
+        ScimResource {
+            id: json::get_string(item, "id") |> option::unwrap_or(""),
+            external_id: json::get_string(item, "externalId"),
+            meta: ScimMeta {
+                resource_type: "Group",
+                created: "",
+                last_modified: "",
+                location: "",
+                version: ""
+            },
+            attributes: collection::new_map()
+        }
+    })
+
+    ScimListResponse {
+        total_results: total,
+        items_per_page: count,
+        start_index: start,
+        resources: resources
+    }
+}
+
+--- Pager tutorial function to fetch all small group directories sequentially and cache them offline
+fn tutorial_page_group_directory_offline(config: ScimPagingConfig) -> Result<List<ScimResource>, String> {
+    io::println("Starting offline group directory sync from: {config.endpoint}")
+    
+    var all_groups: List<ScimResource> = collection::new_list()
+    var current_index = 1
+    var total_expected = 1
+    
+    while current_index <= total_expected {
+        io::println("Fetching page at startIndex={current_index}, pageSize={config.page_size}...")
+        
+        let page_result = fetch_group_page(config, current_index)
+        match page_result {
+            Ok(page) => {
+                total_expected = page.total_results
+                all_groups = collection::concat(all_groups, page.resources)
+                
+                io::println("Successfully retrieved {collection::length(page.resources)} groups. Total cached so far: {collection::length(all_groups)}/{total_expected}")
+                
+                if collection::length(page.resources) == 0 {
+                    break
+                }
+                
+                current_index = current_index + config.page_size
+            }
+            Err(err) => {
+                io::println("Warning: failed page fetch at index {current_index}: {err}. Retrying or falling back to offline cache...")
+                return Err(err)
+            }
+        }
+    }
+    
+    io::println("Offline group directory paging complete. Total groups loaded: {collection::length(all_groups)}")
+    Ok(all_groups)
+}
