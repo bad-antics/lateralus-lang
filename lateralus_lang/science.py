@@ -345,8 +345,9 @@ def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
 
 
 def normal_cdf(x: float, mu: float = 0, sigma: float = 1) -> float:
-    """Normal cumulative distribution function (via erf)."""
-    return 0.5 * (1 + math.erf((x - mu) / (sigma * math.sqrt(2))))
+    """Normal cumulative distribution function."""
+    z = (x - mu) / (sigma * math.sqrt(2))
+    return 0.5 * math.erfc(-z)
 
 
 def poisson_pmf(k: int, lam: float) -> float:

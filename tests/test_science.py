@@ -241,6 +241,11 @@ class TestDistributions:
         assert normal_cdf(-10) < 0.001
         assert normal_cdf(10) > 0.999
 
+    @pytest.mark.parametrize("x, mu, sigma", [(-9, 0, 1), (-13, 5, 2)])
+    def test_normal_cdf_preserves_lower_tail_probability(self, x, mu, sigma):
+        expected = 1.1285884059538406e-19  # Standard normal CDF at z = -9.
+        assert normal_cdf(x, mu, sigma) == pytest.approx(expected, rel=1e-12, abs=0)
+
     def test_poisson_pmf(self):
         # P(X=0) when λ=1 should be e^(-1)
         assert abs(poisson_pmf(0, 1) - math.exp(-1)) < 1e-10
