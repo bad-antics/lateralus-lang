@@ -340,7 +340,7 @@ class RateLimiter:
         self._rate = rate
         self._burst = burst
         self._tokens = float(burst)
-        self._last_time = time.monotonic()
+        self._last_time = time.perf_counter()
         self._lock = threading.Lock()
 
     def acquire(self, timeout: Optional[float] = None) -> bool:
@@ -348,7 +348,7 @@ class RateLimiter:
         Acquire a token. Blocks until available or timeout.
         Returns True if token acquired, False on timeout.
         """
-        deadline = time.monotonic() + timeout if timeout else float("inf")
+        deadline = time.perf_counter() + timeout if timeout else float("inf")
 
         while True:
             with self._lock:
@@ -357,7 +357,7 @@ class RateLimiter:
                     self._tokens -= 1
                     return True
 
-            now = time.monotonic()
+            now = time.perf_counter()
             if now >= deadline:
                 return False
 
@@ -376,7 +376,7 @@ class RateLimiter:
             return False
 
     def _refill(self):
-        now = time.monotonic()
+        now = time.perf_counter()
         elapsed = now - self._last_time
         self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
         self._last_time = now
