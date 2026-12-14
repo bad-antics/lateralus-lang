@@ -15,6 +15,7 @@ from lateralus_lang.science import (
     Dimension,
     Quantity,
     binomial_pmf,
+    chi_squared_pdf,
     convolve,
     euler_step,
     exponential_pdf,
@@ -244,6 +245,15 @@ class TestDistributions:
     def test_poisson_pmf(self):
         # P(X=0) when λ=1 should be e^(-1)
         assert abs(poisson_pmf(0, 1) - math.exp(-1)) < 1e-10
+
+    @pytest.mark.parametrize("k, expected", [(1, math.inf), (2, 0.5), (3, 0.0)])
+    def test_chi_squared_pdf_at_origin(self, k, expected):
+        assert chi_squared_pdf(0.0, k) == expected
+        assert chi_squared_pdf(-1.0, k) == 0.0
+
+    def test_chi_squared_two_matches_exponential(self):
+        for x in (0.0, 1e-10, 1.0, 4.0):
+            assert chi_squared_pdf(x, 2) == pytest.approx(exponential_pdf(x, 0.5))
 
     def test_exponential_pdf(self):
         assert exponential_pdf(0, 1) == 1.0
