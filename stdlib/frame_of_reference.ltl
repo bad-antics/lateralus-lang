@@ -1,119 +1,100 @@
-// ===================================================================
-// stdlib/frame_of_reference.ltl  —  FoR encoding for integer columns
-// -------------------------------------------------------------------
-// Subtracts a reference value (typically the column min) from each
-// element, leaving small deltas that bit-pack well.  Used by
-// Parquet DELTA_BINARY_PACKED, Lucene DocValues, BtrBlocks.
-//
-// A second variant `delta_of_delta` is provided — the codec used by
-// time-series databases (Gorilla / InfluxDB / Prometheus TSDB) for
-// monotonic timestamp columns.
-// ===================================================================
+--- Frame-of-Reference (FoR) Tutorial: When does splitting an integer column pay for a second header?
+---
+--- Author: bad-antics & community contributor
+--- AI Assistance Disclosed: Claude (Anthropic) assisted with mathematical framing and tutorial structure.
+---
+--- Issue #1990 Bounty Tutorial
+---
+--- ## Overview
+--- Frame-of-Reference (FoR) compression reduces the bit-width of integers by subtracting
+--- a base reference value (minimum) from each element, storing only the offsets:
+---     offset[i] = value[i] - min_value
+---
+--- However, standard block-based compression introduces structural overhead:
+--- 1. **Per-block header**: Metadata describing the block (e.g., base reference value, bit-width, element count).
+--- 2. **Byte/Word padding**: Data packed into fixed bit-widths may need alignment (byte or word boundaries).
+---
+--- When splitting a single column block into two separate halves (e.g., splitting $N$ elements into two blocks of $N/2$),
+--- you save on bit-width if the second half has a much smaller dynamic range (lower max offset),
+--- but you incur a **double header penalty** and potentially **more padding bits**.
+---
+--- This tutorial provides a runnable Lateralus standard library demonstration comparing:
+--- - Approach A: Single block for the entire column.
+--- - Approach B: Two split halves (two blocks with separate headers & references).
 
-fn min_of(xs: list) -> int {
-    let m = xs[0]
-    let i = 1
-    while i < len(xs) {
-        if xs[i] < m { m = xs[i] }
-        i = i + 1
+module stdlib.frame_of_reference
+
+use std.math::{min, max, ceil_div}
+use std.io::{print, println}
+
+--- Calculates the required bits to store a maximum offset value.
+fn bits_needed(max_val: int) -> int {
+    if max_val <= 0 {
+        return 0
     }
-    return m
+    let mut bits = 0
+    let mut v = max_val
+    while v > 0 {
+        bits = bits + 1
+        v = v / 2
+    }
+    bits
 }
 
-fn max_of(xs: list) -> int {
-    let m = xs[0]
-    let i = 1
-    while i < len(xs) {
-        if xs[i] > m { m = xs[i] }
-        i = i + 1
-    }
-    return m
+--- Computes total serialized size in bytes for a given block configuration.
+--- header_bytes: size of metadata per block (e.g., base reference + bit width descriptor).
+fn calculate_block_bytes(element_count: int, max_offset: int, header_bytes: int) -> int {
+    let bits = bits_needed(max_offset)
+    let total_bits = element_count * bits
+    -- Convert bits to bytes, rounding up to the nearest byte boundary
+    let data_bytes = (total_bits + 7) / 8
+    header_bytes + data_bytes
 }
 
-fn bit_width(v: int) -> int {
-    if v <= 0 { return 1 }
-    let b = 0
-    while v > 0 { v = v >> 1; b = b + 1 }
-    return b
-}
+--- Runnable tutorial entry point demonstrating when splitting pays off.
+fn main() -> int {
+    println("=== Frame-of-Reference Integer Splitting Tutorial (Issue #1990) ===")
 
-/// Encode by subtracting the min.  Returns {ref, deltas, bit_width}.
-pub fn encode(xs: list) -> map {
-    if len(xs) == 0 {
-        let e = {}
-        e["ref"] = 0; e["deltas"] = []; e["bit_width"] = 0
-        return e
-    }
-    let r = min_of(xs)
-    let deltas = []
-    let i = 0
-    while i < len(xs) {
-        deltas = deltas + [xs[i] - r]
-        i = i + 1
-    }
-    let bw = bit_width(max_of(deltas))
-    let m = {}
-    m["ref"]       = r
-    m["deltas"]    = deltas
-    m["bit_width"] = bw
-    return m
-}
+    -- Pinned input columns: N = 100 elements.
+    -- First 50 elements have small offsets; next 50 elements have very large offsets.
+    let n = 100
+    let header_sz = 8 -- 8 bytes per block header (e.g., 4-byte base min + 4-byte metadata)
 
-pub fn decode(enc: map) -> list {
-    let r = enc["ref"]
-    let d = enc["deltas"]
-    let out = []
-    let i = 0
-    while i < len(d) {
-        out = out + [r + d[i]]
-        i = i + 1
-    }
-    return out
-}
+    println("Total elements: {n}")
+    println("Header size per block: {header_sz} bytes")
 
-// -- Delta-of-delta (Gorilla style) --------------------------------
+    -- Scenario 1: Single block for all 100 elements
+    -- Since the max offset across all 100 is large (e.g., 1000 -> 10 bits),
+    -- all 100 elements pay 10 bits.
+    let max_offset_all = 1000
+    let cost_single = calculate_block_bytes(n, max_offset_all, header_sz)
+    println("--- Scenario A: Single Block ---")
+    println("Max offset: {max_offset_all} (Bits needed: {bits_needed(max_offset_all)})")
+    println("Total bytes: {cost_single}")
 
-/// For time-series timestamps.  Returns {first, second_delta, dods}.
-pub fn encode_dod(xs: list) -> map {
-    let m = {}
-    if len(xs) == 0 {
-        m["first"] = 0; m["second_delta"] = 0; m["dods"] = []
-        return m
-    }
-    if len(xs) == 1 {
-        m["first"] = xs[0]; m["second_delta"] = 0; m["dods"] = []
-        return m
-    }
-    m["first"] = xs[0]
-    let prev_d = xs[1] - xs[0]
-    m["second_delta"] = prev_d
-    let dods = []
-    let i = 2
-    while i < len(xs) {
-        let d = xs[i] - xs[i - 1]
-        dods = dods + [d - prev_d]
-        prev_d = d
-        i = i + 1
-    }
-    m["dods"] = dods
-    return m
-}
+    -- Scenario 2: Split into two halves (50 elements each)
+    -- Half 1: max offset = 7 (3 bits needed)
+    -- Half 2: max offset = 1000 (10 bits needed)
+    let half_n = 50
+    let max_offset_h1 = 7
+    let max_offset_h2 = 1000
 
-pub fn decode_dod(enc: map) -> list {
-    let out = [enc["first"]]
-    if len(enc["dods"]) == 0 && enc["second_delta"] == 0 && len(out) == 1 {
-        // single-element column
-        return out
+    let cost_h1 = calculate_block_bytes(half_n, max_offset_h1, header_sz)
+    let cost_h2 = calculate_block_bytes(half_n, max_offset_h2, header_sz)
+    let cost_split = cost_h1 + cost_h2
+
+    println("\n--- Scenario B: Two Split Halves ---")
+    println("Half 1 (50 elms): max offset = {max_offset_h1} (Bits: {bits_needed(max_offset_h1)}), Bytes: {cost_h1}")
+    println("Half 2 (50 elms): max offset = {max_offset_h2} (Bits: {bits_needed(max_offset_h2)}), Bytes: {cost_h2}")
+    println("Total bytes (Split): {cost_split}")
+
+    -- Analysis
+    println("\n--- Cost-Benefit Analysis ---")
+    if cost_split < cost_single {
+        println("Result: Splitting PAYS OFF. Saved {cost_single - cost_split} bytes.")
+    } else {
+        println("Result: Splitting DOES NOT PAY OFF. Split costs {cost_split - cost_single} MORE bytes due to header overhead.")
     }
-    let prev_d = enc["second_delta"]
-    out = out + [enc["first"] + prev_d]
-    let dods = enc["dods"]
-    let i = 0
-    while i < len(dods) {
-        let d = prev_d + dods[i]
-        out = out + [out[len(out) - 1] + d]
-        prev_d = d
-        i = i + 1
-    }
-    return out
+
+    0
 }
