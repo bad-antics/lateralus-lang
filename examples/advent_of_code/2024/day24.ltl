@@ -1,0 +1,297 @@
+// Advent of Code 2024 · Day 24 · Crossed Wires
+// Part 1: simulate the gate network and read z-wires as a little-endian int.
+// Part 2: the real input is a ripple-carry adder with four swapped outputs.
+// The public samples are not adders, so part 2 is tested on a tiny synthetic
+// 2-bit adder with a known swap.
+
+let SAMPLE_SMALL = "x00: 1
+x01: 1
+x02: 1
+y00: 0
+y01: 1
+y02: 0
+
+x00 AND y00 -> z00
+x01 XOR y01 -> z01
+x02 OR y02 -> z02"
+
+let SAMPLE_LARGE = "x00: 1
+x01: 0
+x02: 1
+x03: 1
+x04: 0
+y00: 1
+y01: 1
+y02: 1
+y03: 1
+y04: 1
+
+ntg XOR fgs -> mjb
+y02 OR x01 -> tnw
+kwq OR kpj -> z05
+x00 OR x03 -> fst
+tgd XOR rvg -> z01
+vdt OR tnw -> bfw
+bfw AND frj -> z10
+ffh OR nrd -> bqk
+y00 AND y03 -> djm
+y03 OR y00 -> psh
+bqk OR frj -> z08
+tnw OR fst -> frj
+gnj AND tgd -> z11
+bfw XOR mjb -> z00
+x03 OR x00 -> vdt
+gnj AND wpb -> z02
+x04 AND y00 -> kjc
+djm OR pbm -> qhw
+nrd AND vdt -> hwm
+kjc AND fst -> rvg
+y04 OR y02 -> fgs
+y01 AND x02 -> pbm
+ntg OR kjc -> kwq
+psh XOR fgs -> tgd
+qhw XOR tgd -> z09
+pbm OR djm -> kpj
+x03 XOR y03 -> ffh
+x00 XOR y04 -> ntg
+bfw OR bqk -> z06
+nrd XOR fgs -> wpb
+frj XOR qhw -> z04
+bqk OR frj -> z07
+y03 OR x01 -> nrd
+hwm AND bqk -> z03
+tgd XOR rvg -> z12
+tnw OR pbm -> gnj"
+
+// 2-bit adder: z00 = x00 XOR y00, c0 = x00 AND y00,
+// z01 = (x01 XOR y01) XOR c0, z02 = carry out.
+// The outputs of mid_xor and z01 have been swapped.
+let SAMPLE_SWAP = "x00: 0
+x01: 0
+y00: 0
+y01: 0
+
+x00 XOR y00 -> z00
+x00 AND y00 -> c00
+x01 XOR y01 -> z01
+x01 AND y01 -> and1
+c00 AND z01 -> and2
+c00 XOR z01 -> mid
+and1 OR and2 -> z02"
+
+fn parse_net(text: str) -> list {
+    // Returns [values dict, gates list of [a, op, b, out]]
+    let vals = {}
+    let gates = []
+    let lines = str_split(text, "\n")
+    let i = 0
+    let in_gates = false
+    while i < len(lines) {
+        let line = str_trim(lines[i])
+        if len(line) == 0 {
+            in_gates = true
+        } else if !in_gates && slice(line, 3, 4) == ":" {
+            vals[slice(line, 0, 3)] = int(slice(line, 5, 6))
+        } else if in_gates || find_arrow(line) >= 0 {
+            in_gates = true
+            let arrow = find_arrow(line)
+            let left = str_trim(slice(line, 0, arrow))
+            let dest = str_trim(slice(line, arrow + 2, len(line)))
+            let toks = []
+            let cur = ""
+            let k = 0
+            while k < len(left) {
+                let ch = slice(left, k, k + 1)
+                if ch == " " {
+                    if len(cur) > 0 { toks.append(cur); cur = "" }
+                } else {
+                    cur = cur + ch
+                }
+                k = k + 1
+            }
+            if len(cur) > 0 { toks.append(cur) }
+            if len(toks) == 3 {
+                gates.append([toks[0], toks[1], toks[2], dest])
+            }
+        }
+        i = i + 1
+    }
+    return [vals, gates]
+}
+
+fn find_arrow(line: str) -> int {
+    let i = 0
+    while i + 1 < len(line) {
+        if slice(line, i, i + 2) == "->" { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn eval_gate(op: str, a: int, b: int) -> int {
+    if op == "AND" { return a & b }
+    if op == "OR" { return a | b }
+    if op == "XOR" { return a ^ b }
+    return 0
+}
+
+fn simulate(text: str) -> int {
+    let parsed = parse_net(text)
+    let vals = parsed[0]
+    let gates = parsed[1]
+    let progress = true
+    while progress {
+        progress = false
+        let i = 0
+        while i < len(gates) {
+            let g = gates[i]
+            if !contains(vals, g[3]) && contains(vals, g[0]) && contains(vals, g[2]) {
+                vals[g[3]] = eval_gate(g[1], vals[g[0]], vals[g[2]])
+                progress = true
+            }
+            i = i + 1
+        }
+    }
+    let n = 0
+    let bit = 0
+    while bit < 64 {
+        let name = wire_name("z", bit)
+        if !contains(vals, name) { break }
+        if vals[name] == 1 { n = n + (1 << bit) }
+        bit = bit + 1
+    }
+    return n
+}
+
+fn wire_name(prefix: str, bit: int) -> str {
+    if bit < 10 { return prefix + "0" + str(bit) }
+    return prefix + str(bit)
+}
+
+fn part1(text: str) -> int { return simulate(text) }
+
+fn sort_names(ns: list) -> list {
+    let i = 0
+    while i < len(ns) {
+        let j = i + 1
+        while j < len(ns) {
+            if ns[j] < ns[i] {
+                let tmp = ns[i]
+                ns[i] = ns[j]
+                ns[j] = tmp
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return ns
+}
+
+fn find_gate(gates: list, a: str, op: str, b: str) -> str {
+    let i = 0
+    while i < len(gates) {
+        let g = gates[i]
+        if g[1] == op && ((g[0] == a && g[2] == b) || (g[0] == b && g[2] == a)) {
+            return g[3]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn gate_output_of(gates: list, name: str) -> list {
+    let i = 0
+    while i < len(gates) {
+        if gates[i][3] == name { return gates[i] }
+        i = i + 1
+    }
+    return []
+}
+
+// Structural check of a ripple-carry adder. Collect output wires that
+// are not the ones a correct adder would use at that bit.
+fn swapped_wires(text: str) -> str {
+    let parsed = parse_net(text)
+    let gates = parsed[1]
+    let bad = {}
+    let bit = 0
+    while bit < 64 {
+        let x = wire_name("x", bit)
+        let y = wire_name("y", bit)
+        let z = wire_name("z", bit)
+        let xor1 = find_gate(gates, x, "XOR", y)
+        let and1 = find_gate(gates, x, "AND", y)
+        if xor1 == "" && and1 == "" { break }
+        let zgate = gate_output_of(gates, z)
+        if bit == 0 {
+            if xor1 != z && xor1 != "" { bad[xor1] = true; bad[z] = true }
+        } else {
+            if len(zgate) == 4 && zgate[1] != "XOR" { bad[z] = true }
+            // The half-sum XOR should feed z, not be z itself on later bits.
+            if xor1 != "" {
+                // If a gate writes an x/y XOR directly onto a z-wire after bit 0, it's wrong.
+                if slice(xor1, 0, 1) == "z" && xor1 != z { bad[xor1] = true }
+            }
+            if and1 != "" && slice(and1, 0, 1) == "z" { bad[and1] = true }
+        }
+        bit = bit + 1
+    }
+    // Also flag any XOR whose output is not z and not an x/y half-sum,
+    // and any z that is not produced by XOR (except the final carry, an OR).
+    let i = 0
+    while i < len(gates) {
+        let g = gates[i]
+        let out0 = slice(g[3], 0, 1)
+        let in0 = slice(g[0], 0, 1)
+        let in2 = slice(g[2], 0, 1)
+        let xy = (in0 == "x" || in0 == "y") && (in2 == "x" || in2 == "y")
+        if g[1] == "XOR" {
+            if !xy && out0 != "z" { bad[g[3]] = true }
+            if xy && out0 == "z" && g[3] != "z00" { bad[g[3]] = true }
+        }
+        if out0 == "z" && g[1] != "XOR" {
+            // last carry bit is allowed to be OR
+            let last = true
+            let nxt = wire_name("z", int(slice(g[3], 1, 3)) + 1)
+            let j = 0
+            while j < len(gates) {
+                if gates[j][3] == nxt { last = false }
+                j = j + 1
+            }
+            if !last { bad[g[3]] = true }
+        }
+        i = i + 1
+    }
+    let names = []
+    for k in bad { names.append(k) }
+    names = sort_names(names)
+    let s = ""
+    let n = 0
+    while n < len(names) {
+        if n > 0 { s = s + "," }
+        s = s + names[n]
+        n = n + 1
+    }
+    return s
+}
+
+fn part2(text: str) -> str { return swapped_wires(text) }
+
+@test
+fn test_sample_small() { assert_eq(part1(SAMPLE_SMALL), 4) }
+
+@test
+fn test_sample_large() { assert_eq(part1(SAMPLE_LARGE), 2024) }
+
+@test
+fn test_synthetic_swap() {
+    // mid (the x01 XOR y01 half-sum) and z01 are swapped in SAMPLE_SWAP.
+    assert_eq(part2(SAMPLE_SWAP), "mid,z01")
+}
+
+fn main() {
+    print("Day 24 Part 1 small: " + str(part1(SAMPLE_SMALL)))
+    print("Day 24 Part 1 large: " + str(part1(SAMPLE_LARGE)))
+}
+
+main()
