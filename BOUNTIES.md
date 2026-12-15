@@ -130,6 +130,22 @@ demonstrates the WASM backend actually works end to end.
   on wall time)
 - **$10** — open a high-signal bug report with a minimal reproducer
 
+These are open-ended: no funding cap and no close date. The "one bounty
+per person per quarter" cap at the top of this page applies to the 🟢
+one-off list above, not to these recurring ones.
+
+Eligibility, spelled out since it comes up often (see #1813):
+
+- **AI-assisted submissions are eligible**, provided the finding/port/
+  tutorial is reproduced locally by the submitter, disclosed as
+  AI-assisted, and checked against open issues/PRs for duplicates first.
+- **For the $10 bug-report bounty, an accepted report is enough** — a
+  merged fix is not required to get paid. "Accepted" means a maintainer
+  reproduced it and confirmed it isn't a duplicate.
+- **Payment timeline:** 14 days from acceptance for report bounties, or
+  14 days from merge for the blog-post/port bounties (same as the
+  nutshell rules below).
+
 Drop them in `BOUNTIES-LOG.md` when claimed; we'll review and pay weekly.
 
 ---
