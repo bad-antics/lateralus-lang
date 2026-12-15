@@ -172,3 +172,32 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+
+# --- Python backend: linspace endpoint/overflow regressions -------------------
+
+class TestLinspaceBackend:
+    @pytest.mark.parametrize(
+        "a, b",
+        [
+            (0.0, 1.0),
+            (0.0, 1e308),
+            (-1e308, 1e308),
+            (1e16, 1.0),
+        ],
+    )
+    def test_three_point_grid_preserves_endpoints_midpoint_and_finiteness(self, a, b):
+        import math
+        from fractions import Fraction
+
+        r = check("let x = 1", target=Target.PYTHON)
+        assert r.ok
+        ns = {}
+        exec(r.python_src, ns)
+        values = ns["linspace"](a, b, 3)
+        expected = [
+            float((1 - Fraction(i, 2)) * Fraction(a) + Fraction(i, 2) * Fraction(b))
+            for i in range(3)
+        ]
+        assert all(math.isfinite(v) for v in values)
+        assert values == expected
