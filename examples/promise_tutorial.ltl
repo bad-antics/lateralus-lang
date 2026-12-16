@@ -1,0 +1,57 @@
+// examples/promise_tutorial.ltl — demo for stdlib/promise.ltl
+// -----------------------------------------------------------------------------
+// Self-contained promise state machine mirroring the module's contract
+// (make / make_error / then / catch). The module source is currently
+// JS-flavored pseudocode (tracked in issue #114) and `import promise` does
+// not resolve in the runner (issue #260), so — following the pattern in
+// examples/spiral_ranking.ltl — the core is inlined with attribution.
+// -----------------------------------------------------------------------------
+
+fn promise_make(value: int) -> map {
+    let p = {}
+    p["state"] = "resolved"
+    p["value"] = value
+    p["error"] = ""
+    return p
+}
+
+fn promise_make_error(error: str) -> map {
+    let p = {}
+    p["state"] = "rejected"
+    p["value"] = 0
+    p["error"] = error
+    return p
+}
+
+// then: applies f only when resolved; rejections pass through untouched.
+fn promise_then(p: map, f: fn) -> map {
+    if p["state"] == "rejected" { return p }
+    return promise_make(f(p["value"]))
+}
+
+// catch: recovers from rejection by mapping the error to a new resolved value.
+fn promise_catch(p: map, h: fn) -> map {
+    if p["state"] == "resolved" { return p }
+    return promise_make(h(p["error"]))
+}
+
+fn double(x: int) -> int { return x * 2 }
+fn handle_error(e: str) -> int { return 0 }  // handler yields a fallback value
+
+fn main() {
+    let ok = promise_make(5)
+    let chained = promise_then(ok, double)
+    println("make(5).then(double)  -> " + str(chained["value"]))   // 10
+
+    let bad = promise_make_error("boom")
+    let skipped = promise_then(bad, double)
+    println("make_error.then(double) state -> " + skipped["state"])  // rejected
+    println("make_error.then(double) error -> " + skipped["error"])  // boom
+
+    let recovered = promise_catch(bad, handle_error)
+    println("make_error.catch(handle_error)     -> " + str(recovered["value"]))  // 0
+    println("make_error.catch(handle_error) state -> " + recovered["state"])     // resolved
+
+    let full = promise_then(promise_catch(bad, handle_error), double)
+    println("catch then double -> " + str(full["value"]))  // 0
+}
