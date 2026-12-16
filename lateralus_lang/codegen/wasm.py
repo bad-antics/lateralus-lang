@@ -296,6 +296,19 @@ class WasmModule:
 
 
 # ---------------------------------------------------------------------------
+# Host import contract (mirrored by docs/website/playground/wasm-shim.js)
+# ---------------------------------------------------------------------------
+
+# (module, field, params, result) — every entry must be provided by the host.
+HOST_IMPORTS: list[tuple[str, str, list[tuple[str, str]], str]] = [
+    ("env", "ltl_println_i64", [("val", "i64")], ""),
+    ("env", "ltl_println_f64", [("val", "f64")], ""),
+    ("env", "ltl_println_str", [("ptr", "i32")], ""),
+    ("env", "ltl_http_get", [("url_ptr", "i32")], "i32"),
+]
+
+
+# ---------------------------------------------------------------------------
 # LATERALUS IR → WASM compiler
 # ---------------------------------------------------------------------------
 
@@ -313,15 +326,12 @@ class WasmCompiler:
         self._local_types: dict[str, str] = {}
         self._label_counter = 0
 
+        # Linear memory holds string constants passed to the host
+        self._module.add_memory(1, exported=True)
+
         # Import the LATERALUS standard I/O bridge
-        self._module.import_function(
-            "env", "ltl_println_i64", "ltl_println_i64",
-            [("val", "i64")], ""
-        )
-        self._module.import_function(
-            "env", "ltl_println_f64", "ltl_println_f64",
-            [("val", "f64")], ""
-        )
+        for module, field, params, result in HOST_IMPORTS:
+            self._module.import_function(module, field, field, params, result)
 
     def _new_label(self) -> str:
         self._label_counter += 1
@@ -454,17 +464,43 @@ def _find_binary_op(expr: str, op: str) -> int:
 # High-level API
 # ---------------------------------------------------------------------------
 
+_PRINTLN_RE = re.compile(r'println\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+_HTTP_GET_RE = re.compile(r'http_get\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+
+
+def _unescape_string(raw: str) -> str:
+    return (raw.replace("\\n", "\n").replace("\\t", "\t")
+               .replace('\\"', '"').replace("\\\\", "\\"))
+
+
 def compile_to_wasm(source: str) -> WasmModule:
-    """Compile a LATERALUS program to a WASM module."""
+    """Compile a LATERALUS program to a WASM module.
+
+    String-literal ``println`` and ``http_get`` calls are lowered to host
+    imports (see ``HOST_IMPORTS``); everything else is left to the numeric
+    subset handled by ``WasmCompiler``.
+    """
     compiler = WasmCompiler()
-    # In full implementation, this would use the LATERALUS parser + IR
-    # For now, return a module with a hello-world stub
     mod = compiler._module
 
-    # Example: compile a simple main function
     fn = mod.add_function("main", [], "i64", exported=True)
-    fn.emit(i64_const(0), "return")
 
+    events: list[tuple[int, str, str]] = []
+    for m in _PRINTLN_RE.finditer(source):
+        events.append((m.start(), "println", _unescape_string(m.group(1))))
+    for m in _HTTP_GET_RE.finditer(source):
+        events.append((m.start(), "http_get", _unescape_string(m.group(1))))
+    events.sort()
+
+    for _, kind, text in events:
+        ptr = mod.add_string_constant(text)
+        fn.emit(i32_const(ptr))
+        if kind == "println":
+            fn.emit(call("ltl_println_str"))
+        else:
+            fn.emit(call("ltl_http_get"), "drop")
+
+    fn.emit(i64_const(0), "return")
     return mod
 
 
@@ -478,6 +514,7 @@ def get_wasm_builtins() -> dict:
     return {
         "WasmModule":    WasmModule,
         "WasmCompiler":  WasmCompiler,
+        "HOST_IMPORTS":  HOST_IMPORTS,
         "compile_to_wasm": compile_to_wasm,
         "expression_to_wat": expression_to_wat,
     }

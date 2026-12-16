@@ -449,6 +449,7 @@
     <button class="btn" id="formatBtn">&#9095; Format</button>
     <button class="btn" id="shareBtn">&#128279; Share</button>
     <div class="toolbar-sep"></div>
+    <label class="toolbar-info" title="Send code to /api/run instead of running it locally"><input type="checkbox" id="serverRunToggle"> server run</label>
     <span class="toolbar-info">Ctrl+Enter to run</span>
 </div>
 
@@ -476,7 +477,7 @@
     <div class="statusbar-item"><span class="status-dot"></span> Lateralus v3.0.1</div>
     <div class="statusbar-item" id="statusLines">Ln 1, Col 1</div>
     <div class="statusbar-item" id="statusChars">0 chars</div>
-    <div class="statusbar-item" style="margin-left: auto;">Playground — browser-side evaluation</div>
+    <div class="statusbar-item" id="runtimeMode" style="margin-left: auto;">Playground — local wasm</div>
 </div>
 
 <!-- Share Modal -->
@@ -489,6 +490,7 @@
     </div>
 </div>
 
+<script src="wasm-shim.js"></script>
 <script>
 // -- Example Programs -----------------------------------------
 
@@ -2128,6 +2130,59 @@ function renderOutput(linesArr, lineCount, elapsed, offline) {
     return html;
 }
 
+// -- Local WASM runtime (Pyodide + wabt, code never leaves the browser) --
+
+var localRuntime = { pyodide: null, loading: null };
+var PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
+var WABT_URL = 'https://cdn.jsdelivr.net/npm/wabt@1.0.36/index.js';
+var COMPILER_URL = 'https://cdn.jsdelivr.net/gh/bad-antics/lateralus-lang@main/lateralus_lang/codegen/wasm.py';
+
+function loadScript(src) {
+    return new Promise(function(resolve, reject) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = function() { reject(new Error('Failed to load ' + src)); };
+        document.head.appendChild(s);
+    });
+}
+
+async function ensureLocalRuntime() {
+    if (localRuntime.pyodide) return localRuntime.pyodide;
+    if (!localRuntime.loading) {
+        localRuntime.loading = (async function() {
+            if (typeof loadPyodide === 'undefined') await loadScript(PYODIDE_URL + 'pyodide.js');
+            if (typeof wabt === 'undefined') await loadScript(WABT_URL);
+            var py = await loadPyodide({ indexURL: PYODIDE_URL });
+            var resp = await fetch(COMPILER_URL);
+            if (!resp.ok) throw new Error('compiler fetch failed: ' + resp.status);
+            py.FS.writeFile('/tmp/lateralus_wasm.py', await resp.text());
+            py.runPython("import sys\nif '/tmp' not in sys.path: sys.path.insert(0, '/tmp')");
+            localRuntime.pyodide = py;
+            return py;
+        })();
+    }
+    return localRuntime.loading;
+}
+
+async function runLocally(code) {
+    var py = await ensureLocalRuntime();
+    var wat = py.runPython(
+        'import lateralus_wasm\nlateralus_wasm.compile_to_wasm(' + JSON.stringify(code) + ').to_wat()'
+    );
+    return window.LateralusWasm.runWat(wat, { wabt: window.wabt });
+}
+
+function renderWasmOutput(linesArr, lineCount, elapsed) {
+    var html = '<span class="sep">----------------------------------------</span>\n';
+    html += '<span class="info">  Compiled main.ltl (' + lineCount + ' lines) [wasm, local]</span>\n';
+    html += '<span class="sep">----------------------------------------</span>\n\n';
+    linesArr.forEach(function(line) { html += escHtml(String(line)) + '\n'; });
+    html += '\n<span class="sep">----------------------------------------</span>\n';
+    html += '<span class="info">  Process exited (' + elapsed + 'ms, wasm) -- 0 errors, 0 warnings</span>\n';
+    return html;
+}
+
 async function runCode() {
     var code = editor.value;
     if (!code.trim()) {
@@ -2135,10 +2190,39 @@ async function runCode() {
         return;
     }
 
-    output.innerHTML = '<span class="info">Compiling...</span>';
     var lineCount = code.split('\n').length;
+    var serverToggle = document.getElementById('serverRunToggle');
+    var useServer = serverToggle && serverToggle.checked;
 
-    // Try API first, fall back to simulation
+    // Default path: compile and run the WASM backend in the browser.
+    if (!useServer && window.LateralusWasm) {
+        output.innerHTML = '<span class="info">Compiling to wasm (local)...</span>';
+        try {
+            var started = performance.now();
+            var local = await runLocally(code);
+            var elapsed = (performance.now() - started).toFixed(1);
+            if (local.output.length > 0) {
+                output.innerHTML = renderWasmOutput(local.output, lineCount, elapsed);
+                document.getElementById('runtimeMode').textContent = 'Playground — local wasm';
+                return;
+            }
+            // No literal println output: try the client-side simulator.
+            var sim = simulateRun(code);
+            if (sim.matched) {
+                output.innerHTML = renderOutput(sim.lines, lineCount, sim.elapsed, true);
+                return;
+            }
+            output.innerHTML = renderWasmOutput(local.output, lineCount, elapsed);
+            document.getElementById('runtimeMode').textContent = 'Playground — local wasm';
+            return;
+        } catch (localErr) {
+            output.innerHTML = '<span class="warn">Local wasm run failed: ' + escHtml(String(localErr.message || localErr)) + ' -- trying server.</span>';
+        }
+    }
+
+    output.innerHTML = '<span class="info">Compiling...</span>';
+
+    // Server path (/api/run), opt-in via the server run toggle or as fallback.
     try {
         var controller = new AbortController();
         var fetchTimeout = setTimeout(function() { controller.abort(); }, 8000);

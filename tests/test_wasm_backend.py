@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 from lateralus_lang.codegen.wasm import (
+    HOST_IMPORTS,
     WasmCompiler,
     WasmModule,
     WasmType,
@@ -327,3 +328,64 @@ class TestWasmIntegration:
         assert "i64.store" in wat
         assert "i64.load" in wat
         assert "(memory" in wat
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Host shim contract (docs/website/playground/wasm-shim.js)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+ROOT = pathlib.Path(__file__).parent.parent
+SHIM = ROOT / "docs" / "website" / "playground" / "wasm-shim.js"
+PLAYGROUND = ROOT / "docs" / "website" / "playground" / "index.html"
+
+
+class TestHostShimContract:
+    """The browser shim and the compiler must agree on the env.* imports."""
+
+    def test_host_imports_declared(self):
+        fields = [field for _, field, _, _ in HOST_IMPORTS]
+        assert fields == [
+            "ltl_println_i64",
+            "ltl_println_f64",
+            "ltl_println_str",
+            "ltl_http_get",
+        ]
+
+    def test_compiled_module_imports_every_host_function(self):
+        wat = compile_to_wasm('fn main() { println("hi") }').to_wat()
+        for _, field, _, _ in HOST_IMPORTS:
+            assert f'"{field}"' in wat
+
+    def test_compiled_module_exports_memory_and_main(self):
+        wat = compile_to_wasm('fn main() { println("hi") }').to_wat()
+        assert '(export "memory")' in wat
+        assert '(export "main")' in wat
+
+    def test_println_literal_lowered_to_host_call(self):
+        wat = compile_to_wasm('fn main() { println("Hello\\nWorld") }').to_wat()
+        assert "call $ltl_println_str" in wat
+        assert "\\48\\65\\6c\\6c\\6f\\0a\\57\\6f\\72\\6c\\64\\00" in wat
+
+    def test_http_get_literal_lowered_to_host_call(self):
+        wat = compile_to_wasm('fn main() { http_get("https://example.com") }').to_wat()
+        assert "call $ltl_http_get" in wat
+        assert "drop" in wat
+
+    def test_shim_mirrors_host_imports(self):
+        shim = SHIM.read_text(encoding="utf-8")
+        for module, field, _, _ in HOST_IMPORTS:
+            assert f"module: '{module}'" in shim
+            assert f"field: '{field}'" in shim
+
+    def test_shim_exposes_runtime_entrypoints(self):
+        shim = SHIM.read_text(encoding="utf-8")
+        for name in ("createHostImports", "readCString", "writeCString",
+                     "assembleWat", "runWat"):
+            assert name in shim
+
+    def test_playground_uses_local_wasm_shim(self):
+        html = PLAYGROUND.read_text(encoding="utf-8")
+        assert 'src="wasm-shim.js"' in html
+        assert "runLocally" in html
+        assert "LateralusWasm" in html
+        assert "serverRunToggle" in html
