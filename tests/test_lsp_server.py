@@ -4,6 +4,7 @@ Tests for the LATERALUS LSP server.
 from lateralus_lang.lsp_server import (
     DocumentManager,
     LateralusLSP,
+    STDLIB_SIGNATURES,
     TextDocument,
     collect_diagnostics,
     get_completions,
@@ -12,6 +13,7 @@ from lateralus_lang.lsp_server import (
     get_hover,
     get_references,
     get_signature_help,
+    parse_stdlib_signatures,
 )
 
 
@@ -130,6 +132,79 @@ class TestHover:
         assert hover is None
 
 
+class TestStdlibSignatureParser:
+    """Signatures and docstrings parsed from stdlib/*.ltl at startup."""
+
+    def test_real_stdlib_entries(self):
+        assert "clamp" in STDLIB_SIGNATURES
+        signature, doc = STDLIB_SIGNATURES["clamp"]
+        assert signature == "fn clamp(x: float, lo: float, hi: float) -> float"
+        assert doc == "Clamp x to the range [lo, hi]"
+
+    def test_parsed_from_temp_dir(self, tmp_path):
+        (tmp_path / "demo.ltl").write_text(
+            "// -- Construction --\n"
+            "\n"
+            "/// Encode a value.\n"
+            "/// Second line is ignored.\n"
+            "pub fn encode(value: any, mode: str) -> str {\n"
+            "    return value\n"
+            "}\n"
+            "\n"
+            "/**\n"
+            " * Decode a value.\n"
+            " * @param data the input\n"
+            " */\n"
+            "pub fn decode(\n"
+            "    data: str,\n"
+            "    strict: bool\n"
+            ") -> any {\n"
+            "    return data\n"
+            "}\n"
+            "\n"
+            "fn private_helper(x: int) {\n"
+            "    return x\n"
+            "}\n"
+        )
+        index = parse_stdlib_signatures([tmp_path])
+        assert index["encode"] == (
+            "fn encode(value: any, mode: str) -> str", "Encode a value."
+        )
+        assert index["decode"] == (
+            "fn decode(data: str, strict: bool) -> any", "Decode a value."
+        )
+        assert "private_helper" not in index
+
+    def test_empty_dir(self, tmp_path):
+        assert parse_stdlib_signatures([tmp_path]) == {}
+
+
+class TestStdlibHover:
+    def test_stdlib_function_hover(self):
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "clamp(x, 0.0, 1.0)")
+        hover = get_hover(doc, 0, 2)
+        assert hover is not None
+        assert hover["contents"]["kind"] == "markdown"
+        value = hover["contents"]["value"]
+        assert "fn clamp(x: float, lo: float, hi: float) -> float" in value
+        assert "Clamp x to the range [lo, hi]" in value
+
+    def test_stdlib_hover_without_docstring(self):
+        # sort.sorted has no /// comment; the hover still shows its signature.
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "sorted(values)")
+        hover = get_hover(doc, 0, 2)
+        assert hover is not None
+        assert "fn sorted(items: list) -> list" in hover["contents"]["value"]
+        assert hover["contents"]["value"].count("```") == 2
+
+    def test_builtin_hover_takes_priority(self):
+        # core.ltl also defines print(); builtin hover must be preserved.
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "println(42)")
+        hover = get_hover(doc, 0, 3)
+        assert "```lateralus" in hover["contents"]["value"]
+        assert "fn println(value: any)" in hover["contents"]["value"]
+
+
 class TestLSPServer:
     def test_initialize(self):
         server = LateralusLSP()
@@ -223,6 +298,34 @@ class TestLSPServer:
             },
         })
         assert response is not None
+
+    def test_stdlib_hover_request(self):
+        server = LateralusLSP()
+        server.handle_message({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///test.ltl",
+                    "languageId": "lateralus",
+                    "version": 1,
+                    "text": "clamp(x, 0.0, 1.0)",
+                },
+            },
+        })
+        response = server.handle_message({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": "file:///test.ltl"},
+                "position": {"line": 0, "character": 2},
+            },
+        })
+        assert response["result"] is not None
+        value = response["result"]["contents"]["value"]
+        assert "fn clamp(x: float, lo: float, hi: float) -> float" in value
+        assert "Clamp x to the range [lo, hi]" in value
 
 
 # --- Document Symbols -------------------------------------------------

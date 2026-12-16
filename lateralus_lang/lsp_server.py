@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -398,11 +399,168 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+# --- Standard-library signature / docstring index ---------------------
+
+# Matches an exported function declaration line, e.g.:
+#   pub fn build(patterns: list) -> dict {
+#   pub fn packInt8(value: Int8) -> [UInt8]
+# Signatures may span several lines (params continued on the next line).
+_STDLIB_FN_RE = re.compile(
+    r"^\s*pub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)$"
+)
+
+
+def _doc_text(line: str) -> str:
+    """Normalise one doc-comment line into its plain text."""
+    text = line.strip()
+    if text.startswith("///"):
+        text = text[3:].strip()
+    elif text.startswith("/**"):
+        text = text[3:].strip()
+    elif text.startswith("*"):
+        text = text[1:].strip()
+    return text.rstrip("*/").strip().lstrip("*").strip()
+
+
+def _first_docstring_line(lines: list[str], fn_line: int) -> str:
+    """Return the first documentation line attached to a ``pub fn``.
+
+    Handles the two doc-comment styles used by stdlib/*.ltl: ``/// text``
+    lines and ``/** ... */`` blocks.  Ordinary comments, blank lines and
+    section banners between the doc comment and the declaration are skipped.
+    """
+    i = fn_line - 1
+    # Walk back over blank lines and non-doc ordinary comments (banners).
+    while i >= 0 and (not lines[i].strip() or lines[i].lstrip().startswith("//")
+                      and not lines[i].lstrip().startswith("///")):
+        i -= 1
+    if i < 0:
+        return ""
+
+    stripped = lines[i].strip()
+
+    if stripped.startswith("///"):
+        first = i
+        while first > 0 and lines[first - 1].strip().startswith("///"):
+            first -= 1
+        return _doc_text(lines[first])
+
+    if stripped.startswith("*/"):
+        end = i
+        start = end - 1
+        while start >= 0 and not lines[start].strip().startswith("/**"):
+            start -= 1
+        if start >= 0:
+            for candidate in lines[start:end]:
+                text = _doc_text(candidate)
+                if text:
+                    return text
+        return ""
+
+    if stripped.startswith("/**"):
+        return _doc_text(stripped)
+
+    return ""
+
+
+def _collect_signature(lines: list[str], start: int, first_line: str,
+                       name: str) -> str:
+    """Collect a (possibly multi-line) fn declaration into one signature.
+
+    Tracks parentheses so a return type such as ``(fn func: fn(*args),
+    fn predicate: fn(*args))`` is not mistaken for the end of the params.
+    """
+    # ``first_line`` is everything after the name's opening '('; that paren
+    # is still open, so the initial depth is 1.
+    parts = [first_line.strip()]
+    depth = 1 + first_line.count("(") - first_line.count(")")
+    j = start
+    while depth > 0 and j + 1 < len(lines) and j - start < 12:
+        j += 1
+        chunk = lines[j].strip()
+        parts.append(chunk)
+        depth += chunk.count("(") - chunk.count(")")
+    joined = " ".join(parts)
+    # Everything from the first '{' onwards is the function body.
+    joined = joined.split("{", 1)[0].strip()
+    joined = re.sub(r"\s+", " ", joined)
+    joined = re.sub(r"\s+\)", ")", joined)
+    return f"fn {name}({joined}"
+
+
+def _stdlib_dirs() -> list[Path]:
+    """Candidate locations for stdlib/*.ltl (source tree and install data)."""
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here.parent / "stdlib",
+        Path(sys.prefix) / "share" / "lateralus" / "stdlib",
+    ]
+    seen: set[Path] = set()
+    dirs: list[Path] = []
+    for path in candidates:
+        if path.is_dir() and path not in seen:
+            seen.add(path)
+            dirs.append(path)
+    return dirs
+
+
+def parse_stdlib_signatures(stdlib_dirs: Optional[list] = None) -> dict[str, tuple[str, str]]:
+    """Scan stdlib/*.ltl and build ``{name: (signature, docstring)}``.
+
+    Only ``pub fn`` declarations are indexed: those are the standard library's
+    exported API.  When several modules export the same name, the first
+    occurrence (modules sorted by filename) wins, keeping the map deterministic.
+    ``stdlib_dirs`` may be supplied to scan custom locations.
+    """
+    if stdlib_dirs is None:
+        stdlib_dirs = _stdlib_dirs()
+
+    index: dict[str, tuple[str, str]] = {}
+    for directory in stdlib_dirs:
+        directory = Path(directory)
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.ltl")):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as exc:  # pragma: no cover - unreadable file
+                log.debug("Cannot read stdlib file %s: %s", path, exc)
+                continue
+            for i, line in enumerate(lines):
+                match = _STDLIB_FN_RE.match(line)
+                if not match:
+                    continue
+                name, rest = match.group(1), match.group(2)
+                if name in index:
+                    continue
+                signature = _collect_signature(lines, i, rest, name)
+                index[name] = (signature, _first_docstring_line(lines, i))
+    return index
+
+
+# Populated once at startup from stdlib/*.ltl; no extra data files needed.
+STDLIB_SIGNATURES: dict[str, tuple[str, str]] = parse_stdlib_signatures()
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
     if not word:
         return None
+
+    # Check standard-library functions (parsed from stdlib/*.ltl).  Existing
+    # builtin/keyword hovers take priority to preserve current behaviour.
+    if word not in LATERALUS_BUILTINS and word in STDLIB_SIGNATURES:
+        signature, docstring = STDLIB_SIGNATURES[word]
+        value = f"```lateralus\n{signature}\n```"
+        if docstring:
+            value += f"\n\n{docstring}"
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": value,
+            },
+        }
 
     # Check builtins
     if word in LATERALUS_BUILTINS:
