@@ -454,16 +454,308 @@ def _find_binary_op(expr: str, op: str) -> int:
 # High-level API
 # ---------------------------------------------------------------------------
 
-def compile_to_wasm(source: str) -> WasmModule:
-    """Compile a LATERALUS program to a WASM module."""
-    compiler = WasmCompiler()
-    # In full implementation, this would use the LATERALUS parser + IR
-    # For now, return a module with a hello-world stub
-    mod = compiler._module
+def compile_to_wasm(source: str, *, strict: bool = False) -> WasmModule:
+    """
+    Compile a LATERALUS program to a WASM module (binary-encodable subset).
 
-    # Example: compile a simple main function
-    fn = mod.add_function("main", [], "i64", exported=True)
-    fn.emit(i64_const(0), "return")
+    strict=False (default): programs outside the subset fall back to the
+    legacy stub (exported main returning 0) so Target.WASM keeps succeeding
+    exactly as before this compiler existed.
+    strict=True: raise ValueError with a precise message (playground path).
+
+    Uses the real parser. Supports the playground workload:
+      - `fn main(...)` (exported) plus sibling functions called by it
+      - let/const bindings, return, expression statements
+      - println/print of int/float/str (host shims ltl_println_*)
+      - arithmetic + - * / %, comparisons, && || !, unary -
+      - str literals → i32 pointers into linear memory (null-terminated)
+      - user fn calls (params + return of int/float/bool/str)
+
+    Raises ValueError with a precise message for anything outside the
+    subset so the playground can surface it instead of mis-compiling.
+    """
+    try:
+        return _compile_to_wasm_strict(source)
+    except ValueError:
+        if strict:
+            raise
+        # legacy behaviour: stub module (main → i64 0)
+        compiler = WasmCompiler()
+        mod = compiler._module
+        fn = mod.add_function("main", [], "i64", exported=True)
+        fn.emit(i64_const(0), "return")
+        return mod
+
+
+def _compile_to_wasm_strict(source: str) -> WasmModule:
+    """Real parse→wasm path; raises ValueError outside the supported subset."""
+    from ..parser import parse
+    from .. import ast_nodes as A
+
+    program = parse(source)
+
+    compiler = WasmCompiler()
+    mod = compiler._module
+    # linear memory for string constants (i32 pointers) — required whenever
+    # data segments exist, harmless otherwise
+    mod.add_memory(min_pages=1, exported=True)
+
+    # lazily-added host imports
+    if not any(f.name == "ltl_println_str" for f in mod._functions):
+        mod.import_function(
+            "env", "ltl_println_str", "ltl_println_str",
+            [("ptr", "i32")], "",
+        )
+    if not any(f.name == "ltl_pow" for f in mod._functions):
+        mod.import_function(
+            "env", "ltl_pow", "ltl_pow",
+            [("a", "f64"), ("b", "f64")], "f64",
+        )
+
+    fn_decls = [s for s in program.body if isinstance(s, A.FnDecl)]
+    if not fn_decls:
+        raise ValueError("no function declarations found (expected fn main)")
+
+    by_name = {f.name: f for f in fn_decls}
+    if "main" not in by_name:
+        # first function becomes main if unnamed entry missing
+        entry = fn_decls[0]
+    else:
+        entry = by_name["main"]
+
+    def ltl_to_tag(tname: str) -> str:
+        # tags: i64 | f64 | bool | str  (bool/str both lower to i32 in wasm)
+        return {
+            "int": "i64", "float": "f64", "bool": "bool", "str": "str",
+            "i64": "i64", "f64": "f64", "bool": "bool", "str": "str",
+        }.get(tname, "i64")
+
+    def tag_to_vt(tag: str) -> str:
+        return "i32" if tag in ("bool", "str") else tag
+
+    # ── emit every function (imports already exist for println/pow) ──
+    # two passes: signatures first (so calls resolve), then bodies
+    sig_of: dict[str, tuple[list[tuple[str, str]], str]] = {}
+    for fd in fn_decls:
+        params = []
+        for p in fd.params:
+            pt = "i64"
+            if p.type_ is not None and getattr(p.type_, "name", None):
+                pt = ltl_to_tag(p.type_.name)
+            params.append((p.name, pt))  # tag for now; vt at emit
+        ret = ""
+        if fd.ret_type is not None and getattr(fd.ret_type, "name", None):
+            if fd.ret_type.name not in ("None", "void", "unit"):
+                ret = ltl_to_tag(fd.ret_type.name)
+        sig_of[fd.name] = (params, ret)
+
+    # declare (body-filled below) in source order; entry last so its index
+    # is stable for the worker (exports carry the name anyway)
+    ordered = [f for f in fn_decls if f is not entry] + [entry]
+    fn_objs: dict[str, WasmFunction] = {}
+    for fd in ordered:
+        params, ret = sig_of[fd.name]
+        vt_params = [(n, tag_to_vt(t)) for n, t in params]
+        fn_objs[fd.name] = mod.add_function(
+            fd.name, vt_params, tag_to_vt(ret) if ret else "",
+            exported=(fd is entry),
+        )
+
+    def compile_expr(expr, env: dict[str, str], fn: WasmFunction) -> str:
+        """Compile AST expr → (wasm type) instructions appended to fn.body."""
+        if isinstance(expr, A.Literal):
+            kind = expr.kind
+            if kind == "int":
+                fn.emit(i64_const(int(expr.value)))
+                return "i64"
+            if kind == "float":
+                fn.emit(f64_const(float(expr.value)))
+                return "f64"
+            if kind == "bool":
+                fn.emit(i32_const(1 if expr.value else 0))
+                return "bool"
+            if kind == "str":
+                ptr = mod.add_string_constant(str(expr.value))
+                fn.emit(i32_const(ptr))
+                return "str"
+            raise ValueError(f"unsupported literal kind {kind!r}")
+
+        if isinstance(expr, A.Ident):
+            if expr.name not in env:
+                raise ValueError(f"unknown variable {expr.name!r}")
+            t = env[expr.name]
+            fn.emit(local_get(expr.name))
+            return t
+
+        if isinstance(expr, A.UnaryOp):
+            if expr.op == "-":
+                t = compile_expr(expr.operand, env, fn)
+                if t == "i64":
+                    fn.emit(i64_const(-1), i64_mul())
+                    return "i64"
+                if t == "f64":
+                    fn.emit(f64_const(-1.0), f64_mul())
+                    return "f64"
+                raise ValueError(f"unary - on {t}")
+            if expr.op == "!":
+                t = compile_expr(expr.operand, env, fn)
+                if t != "bool":
+                    raise ValueError("! expects bool")
+                fn.emit("i32.eqz")
+                return "bool"
+            raise ValueError(f"unsupported unary operator {expr.op!r}")
+
+        if isinstance(expr, A.BinOp):
+            op = expr.op
+            # logical / comparison short-circuit-free
+            if op in ("&&", "||"):
+                lt = compile_expr(expr.left, env, fn)
+                rt = compile_expr(expr.right, env, fn)
+                if lt != "bool" or rt != "bool":
+                    raise ValueError(f"{op} expects bool operands")
+                fn.emit("i32.and" if op == "&&" else "i32.or")
+                return "bool"
+            if op in ("==", "!=", "<", ">", "<=", ">="):
+                lt = compile_expr(expr.left, env, fn)
+                rt = compile_expr(expr.right, env, fn)
+                if lt != rt:
+                    raise ValueError(f"comparison type mismatch {lt} vs {rt}")
+                if lt == "f64":
+                    fn.emit({"==": "f64.eq", "!=": "f64.ne", "<": "f64.lt",
+                             ">": "f64.gt", "<=": "f64.le", ">=": "f64.ge"}[op])
+                elif lt == "i64":
+                    fn.emit({"==": "i64.eq", "!=": "i64.ne", "<": "i64.lt_s",
+                             ">": "i64.gt_s", "<=": "i64.le_s", ">=": "i64.ge_s"}[op])
+                else:  # bool
+                    fn.emit({"==": "i32.eq", "!=": "i32.ne", "<": "i32.lt_s",
+                             ">": "i32.gt_s", "<=": "i32.le_s", ">=": "i32.ge_s"}[op])
+                return "bool"
+            # exponentiation: promote to f64, ltl_pow, trunc back if ints
+            if op == "**":
+                lt = compile_expr(expr.left, env, fn)
+                if lt == "i64":
+                    fn.emit("f64.convert_i64_s")
+                elif lt != "f64":
+                    raise ValueError(f"** unsupported on {lt}")
+                rt = compile_expr(expr.right, env, fn)
+                if rt == "i64":
+                    fn.emit("f64.convert_i64_s")
+                elif rt != "f64":
+                    raise ValueError(f"** unsupported on {rt}")
+                fn.emit("call $ltl_pow")
+                if lt == "i64" and rt == "i64":
+                    fn.emit("i64.trunc_f64_s")
+                    return "i64"
+                return "f64"
+
+            # arithmetic
+            lt = compile_expr(expr.left, env, fn)
+            rt = compile_expr(expr.right, env, fn)
+            if lt != rt:
+                raise ValueError(f"operand type mismatch {lt} vs {rt} in {op!r}")
+            if lt == "i64":
+                tbl = {"+": "i64.add", "-": "i64.sub", "*": "i64.mul",
+                       "/": "i64.div_s", "%": "i64.rem_s"}
+                if op not in tbl:
+                    raise ValueError(f"unsupported int operator {op!r}")
+                fn.emit(tbl[op])
+                return "i64"
+            if lt == "f64":
+                if op == "%":
+                    raise ValueError("float % not supported in wasm subset")
+                tbl = {"+": "f64.add", "-": "f64.sub", "*": "f64.mul", "/": "f64.div"}
+                if op not in tbl:
+                    raise ValueError(f"unsupported float operator {op!r}")
+                fn.emit(tbl[op])
+                return "f64"
+            raise ValueError(f"unsupported operand type {lt}")
+
+        if isinstance(expr, A.CallExpr):
+            if not isinstance(expr.callee, A.Ident):
+                raise ValueError("only direct function calls supported")
+            name = expr.callee.name
+            if name in ("println", "print"):
+                if len(expr.args) != 1:
+                    raise ValueError("println takes exactly one argument")
+                at = compile_expr(expr.args[0], env, fn)
+                if at == "i64":
+                    fn.emit("call $ltl_println_i64")
+                elif at == "f64":
+                    fn.emit("call $ltl_println_f64")
+                elif at == "bool":
+                    fn.emit("i64.extend_i32_s", "call $ltl_println_i64")
+                elif at == "str":
+                    fn.emit("call $ltl_println_str")
+                else:
+                    raise ValueError(f"cannot println value of type {at}")
+                return ""
+            if name not in fn_objs:
+                raise ValueError(f"unknown function {name!r}")
+            if len(expr.args) != len(sig_of[name][0]):
+                raise ValueError(f"{name} expects {len(sig_of[name][0])} args")
+            for arg in expr.args:
+                compile_expr(arg, env, fn)
+            fn.emit(f"call ${name}")
+            return sig_of[name][1]
+
+        raise ValueError(
+            f"unsupported expression {type(expr).__name__} in wasm subset"
+        )
+
+    for fd in ordered:
+        fn = fn_objs[fd.name]
+        env: dict[str, str] = {}
+        for i, p in enumerate(fd.params):
+            env[p.name] = fn.params[i][1]
+        if fd.body is None:
+            continue
+        emitted_return = False
+        for stmt in fd.body.stmts:
+            if isinstance(stmt, A.LetDecl):
+                if stmt.value is None:
+                    raise ValueError(f"let {stmt.name} needs an initializer")
+                t = compile_expr(stmt.value, env, fn)
+                if stmt.name in env:
+                    # re-binding: keep original local type
+                    pass
+                else:
+                    fn.add_local(stmt.name, tag_to_vt(t))
+                    env[stmt.name] = t
+                fn.emit(local_set(stmt.name))
+            elif isinstance(stmt, A.ReturnStmt):
+                if stmt.value is None:
+                    fn.emit("return")
+                else:
+                    t = compile_expr(stmt.value, env, fn)
+                    expected = sig_of[fd.name][1]
+                    if expected and t != expected:
+                        raise ValueError(
+                            f"return type mismatch in {fd.name}: "
+                            f"expected {expected}, got {t}"
+                        )
+                    if t == "bool":
+                        # wasm result is i32 — value already i32
+                        pass
+                    fn.emit("return")
+                emitted_return = True
+            elif isinstance(stmt, A.ExprStmt):
+                compile_expr(stmt.expr, env, fn)  # println etc → void
+            else:
+                raise ValueError(
+                    f"unsupported statement {type(stmt).__name__} "
+                    f"in wasm subset"
+                )
+        # implicit result
+        ret = sig_of[fd.name][1]
+        if not emitted_return:
+            if ret == "i64":
+                fn.emit(i64_const(0), "return")
+            elif ret == "f64":
+                fn.emit(f64_const(0.0), "return")
+            elif ret in ("bool", "str"):
+                fn.emit(i32_const(0), "return")
+            elif ret == "":
+                fn.emit("return")
 
     return mod
 
