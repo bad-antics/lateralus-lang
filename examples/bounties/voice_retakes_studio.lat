@@ -1,0 +1,104 @@
+--- FILE: examples/bounties/voice_retakes_studio.lat
+--- TITLE: Batching Voice Retakes into Studio Sessions
+--- DESCRIPTION:
+---   Packs per-speaker voice retake cues into fixed-length recording sessions,
+---   preserving cue order, separating oversized cues, and computing unused session seconds.
+---   Demonstrates Lateralus pipeline semantics, structs, enums, and methods.
+
+module voice_retakes
+
+struct Cue {
+    id: str,
+    speaker: str,
+    duration: int
+}
+
+struct Session {
+    speaker: str,
+    cues: list[Cue],
+    total_duration: int,
+    limit: int
+}
+
+impl Session {
+    fn new(speaker: str, limit: int) -> Session {
+        Session {
+            speaker: speaker,
+            cues: [],
+            total_duration: 0,
+            limit: limit
+        }
+    }
+
+    fn remaining(self) -> int {
+        self.limit - self.total_duration
+    }
+
+    fn add_cue(self, cue: Cue) -> Session {
+        Session {
+            speaker: self.speaker,
+            cues: self.cues + [cue],
+            total_duration: self.total_duration + cue.duration,
+            limit: self.limit
+        }
+    }
+}
+
+struct BatchResult {
+    sessions: list[Session],
+    oversized: list[Cue]
+}
+
+fn batch_sessions(cues: list[Cue], limit: int) -> BatchResult {
+    let mut sessions: list[Session] = [];
+    let mut oversized: list[Cue] = [];
+
+    -- Group or process cues preserving order
+    for cue in cues {
+        if cue.duration > limit {
+            let _ = oversized.push(cue);
+        } else {
+            let mut placed = false;
+            let mut new_sessions: list[Session] = [];
+            
+            for s in sessions {
+                if s.speaker == cue.speaker and s.remaining() >= cue.duration {
+                    let _ = new_sessions.push(s.add_cue(cue));
+                    placed = true;
+                } else {
+                    let _ = new_sessions.push(s);
+                }
+            }
+            
+            if not placed {
+                let mut s = Session::new(cue.speaker, limit);
+                let _ = new_sessions.push(s.add_cue(cue));
+            }
+            
+            sessions = new_sessions;
+        }
+    }
+
+    BatchResult {
+        sessions: sessions,
+        oversized: oversized
+    }
+}
+
+fn main() -> int {
+    let limit = 60;
+    let cues = [
+        Cue { id: "a1", speaker: "A", duration: 35 },
+        Cue { id: "a2", speaker: "A", duration: 25 },
+        Cue { id: "a3", speaker: "A", duration: 40 },
+        Cue { id: "b1", speaker: "B", duration: 61 },
+        Cue { id: "b2", speaker: "B", duration: 20 }
+    ];
+
+    let result = batch_sessions(cues, limit);
+    
+    emit session_count = result.sessions.len();
+    emit oversized_count = result.oversized.len();
+
+    0
+}
