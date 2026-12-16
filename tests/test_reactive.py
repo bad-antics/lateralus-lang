@@ -6,6 +6,8 @@ Tests for lateralus_lang.reactive — Signals, Observables, Subjects, Store
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from lateralus_lang.reactive import (
@@ -239,6 +241,37 @@ class TestObservable:
         result = []
         Observable.range(1, 5).subscribe(lambda v: result.append(v))
         assert result == [1, 2, 3, 4, 5]
+
+    def test_range_descending_includes_endpoints(self):
+        cases = [
+            ((3, 1, -1), [3, 2, 1]),
+            ((3, 3, -1), [3]),
+            ((5, 1, -2), [5, 3, 1]),
+            ((3, -1, -1), [3, 2, 1, 0, -1]),
+            ((1, 3, 2), [1, 3]),
+            ((1, 4, 2), [1, 3]),
+        ]
+        for args, expected in cases:
+            assert Observable.range(*args).to_list() == expected
+
+    def test_range_against_counted_loop(self):
+        for start, stop, step in [
+            (1, 3, 1),
+            (3, 1, -1),
+            (5, 1, -2),
+            (3, -1, -1),
+            (1, 4, 2),
+        ]:
+            expected = []
+            value = start
+            while (step > 0 and value <= stop) or (step < 0 and value >= stop):
+                expected.append(value)
+                value += step
+            assert Observable.range(start, stop, step).to_list() == expected
+
+    def test_range_zero_step_still_raises(self):
+        with pytest.raises(ValueError):
+            Observable.range(1, 3, 0).to_list()
 
     def test_merge(self):
         a = Observable.of(1, 3)

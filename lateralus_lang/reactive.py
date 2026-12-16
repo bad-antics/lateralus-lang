@@ -467,7 +467,7 @@ class Observable(Generic[T]):
     @staticmethod
     def range(start: int, stop: int, step: int = 1) -> "Observable[int]":
         """Inclusive range from start to stop."""
-        return Observable.from_iterable(range(start, stop + 1, step))
+        return Observable.from_iterable(range(start, stop + (1 if step > 0 else -1), step))
 
     @staticmethod
     def merge(*observables: "Observable[T]") -> "Observable[T]":
