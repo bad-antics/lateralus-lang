@@ -402,11 +402,18 @@ class Observable(Generic[T]):
         def subscribe(observer: "Observer[tuple[T, U]]") -> None:
             left_buf: deque[T] = deque()
             right_buf: deque[U] = deque()
+            completed = [0]
             def emit_if_paired() -> None:
                 while left_buf and right_buf:
                     observer.on_next((left_buf.popleft(), right_buf.popleft()))
-            self.subscribe(on_next=lambda v: (left_buf.append(v), emit_if_paired()))
-            other.subscribe(on_next=lambda v: (right_buf.append(v), emit_if_paired()))
+            def on_complete() -> None:
+                completed[0] += 1
+                if completed[0] == 2:
+                    observer.on_complete()
+            def on_error(err) -> None:
+                observer.on_error(err)
+            self.subscribe(on_next=lambda v: (left_buf.append(v), emit_if_paired()), on_error=on_error, on_complete=on_complete)
+            other.subscribe(on_next=lambda v: (right_buf.append(v), emit_if_paired()), on_error=on_error, on_complete=on_complete)
         return Observable(subscribe)
 
     def tap(self, fn: Callable[[T], None]) -> "Observable[T]":
