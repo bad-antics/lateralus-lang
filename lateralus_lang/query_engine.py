@@ -455,6 +455,45 @@ def _project(record: Record, columns: list[str]) -> Record:
 # Simple expression parser (for string-based WHERE clauses)
 # ---------------------------------------------------------------------------
 
+def _split_sql_list(value: str) -> list[str]:
+    """Split a SQL list on top-level commas while preserving quoted commas."""
+    items: list[str] = []
+    current: list[str] = []
+    quote = ""
+    escaped = False
+    depth = 0
+    for char in value:
+        if quote:
+            current.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+        elif char == "(":
+            depth += 1
+            current.append(char)
+        elif char == ")":
+            depth = max(0, depth - 1)
+            current.append(char)
+        elif char == "," and depth == 0:
+            item = "".join(current).strip()
+            if item:
+                items.append(item)
+            current = []
+        else:
+            current.append(char)
+    final = "".join(current).strip()
+    if final:
+        items.append(final)
+    return items
+
+
 _COMPARE_OPS = {
     "==": operator.eq,
     "!=": operator.ne,
@@ -504,7 +543,7 @@ def _parse_condition(expr: str) -> Predicate:
     m = re.match(r'(\w+)\s+IN\s+\((.+)\)', expr, re.IGNORECASE)
     if m:
         field_name = m.group(1)
-        vals = [_parse_literal(v.strip()) for v in m.group(2).split(",")]
+        vals = [_parse_literal(v) for v in _split_sql_list(m.group(2))]
         return lambda r, f=field_name, vs=vals: _get_field(r, f) in vs
 
     # IS NULL / IS NOT NULL
