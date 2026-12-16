@@ -1,0 +1,102 @@
+---
+Title: SRT Subtitle Retimer in Lateralus
+Description: Shifts cue times by a signed millisecond offset, clamps negative times to zero.
+---
+
+module srt_retimer
+
+pub struct Cue {
+    id: int,
+    start_ms: int,
+    end_ms: int,
+    text: list[str]
+}
+
+pub fn parse_timestamp(s: str) -> int {
+    -- Format: HH:MM:SS,mmm
+    let parts = s.split(":")
+    if parts.len() < 3 {
+        return 0
+    }
+    let h = parts[0].to_int()
+    let m = parts[1].to_int()
+    let sec_parts = parts[2].split(",")
+    if sec_parts.len() < 2 {
+        return 0
+    }
+    let s_val = sec_parts[0].to_int()
+    let ms_val = sec_parts[1].to_int()
+
+    return ((h * 3600 + m * 60 + s_val) * 1000) + ms_val
+}
+
+pub fn format_timestamp(ms: int) -> str {
+    let mut clamped = ms
+    if clamped < 0 {
+        clamped = 0
+    }
+
+    let total_secs = clamped / 1000
+    let rem_ms = clamped % 1000
+    let hours = total_secs / 3600
+    let minutes = (total_secs % 3600) / 60
+    let seconds = total_secs % 60
+
+    let h_str = if hours < 10 { "0" + hours.to_string() } else { hours.to_string() }
+    let m_str = if minutes < 10 { "0" + minutes.to_string() } else { minutes.to_string() }
+    let s_str = if seconds < 10 { "0" + seconds.to_string() } else { seconds.to_string() }
+    
+    let ms_str = if rem_ms < 10 {
+        "00" + rem_ms.to_string()
+    } else if rem_ms < 100 {
+        "0" + rem_ms.to_string()
+    } else {
+        rem_ms.to_string()
+    }
+
+    return h_str + ":" + m_str + ":" + s_str + "," + ms_str
+}
+
+pub fn retime_srt(content: str, offset_ms: int) -> str {
+    let lines = content.split("\n")
+    let mut result_lines = []
+    let mut i = 0
+
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line == "" {
+            result_lines.push(lines[i])
+            i = i + 1
+            continue
+        }
+
+        -- Check if line is a cue index or contains '-->'
+        if i + 1 < lines.len() and lines[i + 1].contains("-->") {
+            -- Index line
+            result_lines.push(lines[i])
+            i = i + 1
+            
+            -- Timestamp line
+            let time_line = lines[i]
+            let arrow_parts = time_line.split("-->")
+            if arrow_parts.len() == 2 {
+                let start_str = arrow_parts[0].trim()
+                let end_str = arrow_parts[1].trim()
+                
+                let start_ms = parse_timestamp(start_str) + offset_ms
+                let end_ms = parse_timestamp(end_str) + offset_ms
+
+                let new_time_line = format_timestamp(start_ms) + " --> " + format_timestamp(end_ms)
+                result_lines.push(new_time_line)
+            } else {
+                result_lines.push(time_line)
+            }
+            i = i + 1
+        } else {
+            result_lines.push(lines[i])
+            i = i + 1
+        }
+    }
+
+    return result_lines.join("\n")
+}
