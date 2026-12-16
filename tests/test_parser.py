@@ -3,6 +3,7 @@ tests/test_parser.py  -  Parser unit tests
 """
 import pathlib
 import sys
+from unittest import TestCase
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -19,7 +20,7 @@ from lateralus_lang.ast_nodes import (
     TryStmt,
     WhileStmt,
 )
-from lateralus_lang.parser import parse
+from lateralus_lang.parser import ParseError, parse
 
 
 def ast(src):
@@ -139,6 +140,11 @@ class TestIfStmt:
 
 
 class TestTryStmt:
+    def test_try_requires_handler(self):
+        for source in ("try { }", "try { } let x = 1"):
+            with TestCase().assertRaisesRegex(ParseError, "expected recover or ensure"):
+                ast(source)
+
     def test_try_recover(self):
         p = ast("try { } recover MyError(e) { }")
         stmt = p.body[0]
