@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSV in Lateralus: Parsing and Generating Spreadsheets with stdlib.csv</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "CSV in Lateralus: Parsing and Generating Spreadsheets with stdlib.csv"
+author: rjrajput-web3
+date: 2026-12-12
+abstract: Four small functions cover the whole CSV round-trip: parse a file into rows, read it as records, write rows back out, and generate from records. This post shows each one with exact vectors you can run.
+---
+
+## The four functions
+
+`stdlib/csv.ltl` (v2.2.0) exposes four public functions. Everything else in
+the file is a private helper.
+
+| Function | What it does |
+|---|---|
+| `parse(text, delimiter)` | Text into a list of rows; each row is a list of strings |
+| `parse_dict(text, delimiter)` | Text into a list of maps, using the first row as headers |
+| `generate(rows, delimiter)` | Rows back into CSV text |
+| `generate_dict(records, headers, delimiter)` | A list of maps into CSV text with a header row |
+
+The companion example, `examples/csv_tutorial.ltl`, is runnable end to end
+and pins every vector in this post as `@test` functions:
+
+```
+PYTHONPATH=. python3 -m lateralus_lang run examples/csv_tutorial.ltl
+```
+
+## Parsing: parse
+
+`parse` splits the text on newlines, trims each line, skips empty lines, and
+splits each line on the delimiter. A comma inside a quoted field is data, not
+a separator, and two double-quotes inside a quoted field mean one literal
+quote:
+
+```
+let rows = parse("name,age\nAlice,30\nBob,25\n", ",")
+// rows => [["name", "age"], ["Alice", "30"], ["Bob", "25"]]
+
+let q = parse("city,note\n\"New York, NY\",x\n", ",")
+// q[1][0] => "New York, NY"
+
+let e = parse("\"a\"\"b\",c\n", ",")
+// e[0][0] => "a\"b"
+```
+
+The delimiter is a parameter, so semicolon files work the same way:
+
+```
+let s = parse("a;b;c\n1;2;3\n", ";")
+// s[1][2] => "3"
+```
+
+## Records: parse_dict
+
+When the first row is a header, `parse_dict` returns a list of maps keyed by
+the header names. A row shorter than the header gets `""` for the missing
+fields:
+
+```
+let recs = parse_dict("name,age\nAlice,30\nBob,25\n", ",")
+// recs[0]["name"] => "Alice"
+// recs[0]["age"]  => "30"
+// recs[1]["name"] => "Bob"
+```
+
+## Writing: generate and generate_dict
+
+`generate` joins each row on the delimiter and terminates every line with a
+newline. A field is quoted only when it needs it: when it contains the
+delimiter, a double-quote, or a newline. Quotes inside a quoted field are
+doubled:
+
+```
+generate([["a", "b"], ["1", "2"]], ",")  // => "a,b\n1,2\n"
+generate([["x", "y,z"]], ",")            // => "x,\"y,z\"\n"
+```
+
+`generate_dict` takes records and an explicit header list, and writes the
+header row first. A record missing a header key contributes `""`:
+
+```
+let rec = map_new()
+rec["name"] = "Alice"
+rec["age"] = "30"
+generate_dict([rec], ["name", "age"], ",")
+// => "name,age\nAlice,30\n"
+```
+
+## The round-trip
+
+Parsing what `generate` wrote gives the rows back, including quoted fields:
+
+```
+let rows = [["x", "y,z"], ["3", "4"]]
+let back = parse(generate(rows, ","), ",")
+// back[0][1] => "y,z"
+// back[1][0] => "3"
+```
+
+## Two things to know before you use it
+
+**Quoted fields cannot span lines.** `parse` splits the text on `"\n"`
+before it looks at quotes, so a quoted field containing a real newline is cut
+into two rows (verified: parsing `"a,b\n\"line1\nline2\",2\n"` yields 3 rows
+with the field cut to `"line1"`). Keep multi-line values out of your CSV, or
+pre-process them first.
+
+**The example carries the functions with it.** On this checkout the toolchain
+cannot import a `.ltl` stdlib module into another file yet: `import csv`
+binds Python's own `csv` module on the Python backend, and
+`from stdlib.csv import ...` binds nothing. The example therefore contains
+the four functions copied verbatim from `stdlib/csv.ltl`, plus four one-line
+shims (`split`, `trim`, `replace`, `has_key`) that the Python backend's
+preamble does not define as bare names; without them the stdlib itself fails
+at runtime with `NameError: name 'split' is not defined`. When the toolchain
+learns to import `.ltl` modules, the copies can be replaced with a single
+`from stdlib.csv import ...` line. The `@test` functions are also called from
+`main()` so the vectors execute under `lateralus run`, because the
+`lateralus test` subcommand errors on this checkout (`CompileResult` has no
+`.code`).
+
+</script>
+</body>
+</html>
