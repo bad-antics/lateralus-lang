@@ -244,6 +244,10 @@ class TaskGroup:
         future = done.pop()
         idx = self._futures.index(future)
         tid = self._task_ids[idx]
+        # Remove the completed task so a subsequent wait_first() waits for
+        # the next one instead of immediately returning this same result.
+        self._futures.pop(idx)
+        self._task_ids.pop(idx)
 
         try:
             value = future.result()
