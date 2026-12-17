@@ -104,6 +104,75 @@ class TestPythonTranspiler:
         assert "None" in r.python_src
 
 
+class TestGoldenSectionRuntime:
+    @staticmethod
+    def golden_section():
+        r = check("let x = 1")
+        start = r.python_src.index("def golden_section")
+        end = r.python_src.index("\n# ──", start)
+        namespace = {}
+        exec(r.python_src[start:end], namespace)
+        return namespace["golden_section"]
+
+    def test_default_tolerance_finds_quadratic_minimum(self):
+        golden = self.golden_section()
+        f = lambda x: (x - 100000000.0) ** 2
+        result = golden(f, 99999999.0, 100000001.0)
+        assert abs(result - 100000000.0) < 1e-6
+
+    def test_zero_tolerance_terminates(self):
+        golden = self.golden_section()
+        result = golden(lambda x: abs(x), -1.0, 1.0, 0)
+        assert abs(result) < 1e-12
+
+    def test_negative_tolerance_uses_no_forced_width(self):
+        golden = self.golden_section()
+        result = golden(lambda x: (x - 2.0) ** 2, 0.0, 4.0, -1.0)
+        assert abs(result - 2.0) < 1e-12
+
+    def test_wide_opposite_sign_bracket_does_not_overflow(self):
+        golden = self.golden_section()
+        result = golden(lambda x: abs(x), -1.0e308, 1.0e308)
+        assert abs(result) < 1e298
+
+    def test_equal_large_bounds_returns_the_bound(self):
+        golden = self.golden_section()
+        bound = 1.0e308
+        assert golden(lambda x: x * x, bound, bound) == bound
+
+    def test_reverse_bracket_is_normalized(self):
+        golden = self.golden_section()
+        result = golden(lambda x: (x - 3.0) ** 2, 5.0, 1.0)
+        assert abs(result - 3.0) < 1e-8
+
+    def test_ulp_scale_stalls_terminate(self):
+        golden = self.golden_section()
+        minimum = 100000000.0
+        result = golden(lambda x: (x - minimum) ** 2, minimum - 0.001, minimum + 0.001)
+        assert abs(result - minimum) < 1e-7
+
+    def test_custom_tolerance_is_respected(self):
+        golden = self.golden_section()
+        tol = 1e-4
+        result = golden(lambda x: (x - 0.25) ** 2, 0.0, 1.0, tol)
+        assert abs(result - 0.25) <= tol
+
+    def test_left_boundary_minimum(self):
+        golden = self.golden_section()
+        result = golden(lambda x: x, 2.0, 10.0)
+        assert abs(result - 2.0) < 1e-8
+
+    def test_right_boundary_minimum(self):
+        golden = self.golden_section()
+        result = golden(lambda x: -x, 2.0, 10.0)
+        assert abs(result - 10.0) < 1e-8
+
+    def test_none_tolerance_terminates(self):
+        golden = self.golden_section()
+        result = golden(lambda x: (x - 1.0) ** 2, 0.0, 2.0, None)
+        assert abs(result - 1.0) < 1e-12
+
+
 # --- Error reporting ----------------------------------------------------------
 
 class TestErrorReporting:
