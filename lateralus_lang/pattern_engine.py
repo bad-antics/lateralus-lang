@@ -85,637 +85,319 @@ class Pattern:
     value: Any = None
     children: list["Pattern"] = field(default_factory=list)
     name: str = ""
-    extra: dict = field(default_factory=dict)
+    extra: Any = None  # e.g., exclusive flag for range, type ref, etc.
 
-    # ---- Factories -------------------------------------------------------
+    @classmethod
+    def literal(cls, val: Any) -> "Pattern":
+        return cls(kind=PatternKind.LITERAL, value=val)
 
-    @staticmethod
-    def literal(v: Any) -> "Pattern":
-        return Pattern(PatternKind.LITERAL, value=v)
+    @classmethod
+    def wildcard(cls) -> "Pattern":
+        return cls(kind=PatternKind.WILDCARD)
 
-    @staticmethod
-    def wildcard() -> "Pattern":
-        return Pattern(PatternKind.WILDCARD)
+    @classmethod
+    def binding(cls, name: str) -> "Pattern":
+        return cls(kind=PatternKind.BINDING, name=name)
 
-    @staticmethod
-    def binding(name: str) -> "Pattern":
-        return Pattern(PatternKind.BINDING, name=name)
+    @classmethod
+    def struct(cls, name: str, fields: dict[str, "Pattern"]) -> "Pattern":
+        # children can store field patterns or extra can hold dict
+        children = [cls(kind=PatternKind.BINDING, name=fname, extra=fpat) for fname, fpat in fields.items()]
+        return cls(kind=PatternKind.STRUCT, name=name, children=children)
 
-    @staticmethod
-    def struct(type_name: str, fields: dict[str, "Pattern"]) -> "Pattern":
-        return Pattern(PatternKind.STRUCT, name=type_name, extra={"fields": fields})
+    @classmethod
+    def list_pat(cls, elements: list["Pattern"]) -> "Pattern":
+        return cls(kind=PatternKind.LIST, children=elements)
 
-    @staticmethod
-    def list_pat(*elements: "Pattern", rest: Optional[str] = None) -> "Pattern":
-        return Pattern(PatternKind.LIST, children=list(elements), extra={"rest": rest})
+    @classmethod
+    def tuple_pat(cls, elements: list["Pattern"]) -> "Pattern":
+        return cls(kind=PatternKind.TUPLE, children=elements)
 
-    @staticmethod
-    def tuple_pat(*elements: "Pattern") -> "Pattern":
-        return Pattern(PatternKind.TUPLE, children=list(elements))
+    @classmethod
+    def range_pat(cls, start: Any, end: Any, exclusive: bool = False) -> "Pattern":
+        return cls(kind=PatternKind.RANGE, value=(start, end), extra=exclusive)
 
-    @staticmethod
-    def range_pat(start: Any, end: Any, inclusive: bool = True) -> "Pattern":
-        return Pattern(PatternKind.RANGE, value=(start, end, inclusive))
+    @classmethod
+    def guard(cls, pat: "Pattern", predicate: Callable[[Any], bool]) -> "Pattern":
+        return cls(kind=PatternKind.GUARD, children=[pat], extra=predicate)
 
-    @staticmethod
-    def guard(inner: "Pattern", predicate: Callable[[Any, dict], bool]) -> "Pattern":
-        return Pattern(PatternKind.GUARD, children=[inner], extra={"pred": predicate})
+    @classmethod
+    def or_pat(cls, pats: list["Pattern"]) -> "Pattern":
+        return cls(kind=PatternKind.OR, children=pats)
 
-    @staticmethod
-    def or_pat(*alternatives: "Pattern") -> "Pattern":
-        return Pattern(PatternKind.OR, children=list(alternatives))
+    @classmethod
+    def and_pat(cls, pats: list["Pattern"]) -> "Pattern":
+        return cls(kind=PatternKind.AND, children=pats)
 
-    @staticmethod
-    def and_pat(*patterns: "Pattern") -> "Pattern":
-        return Pattern(PatternKind.AND, children=list(patterns))
+    @classmethod
+    def type_pat(cls, type_obj: Any) -> "Pattern":
+        return cls(kind=PatternKind.TYPE, value=type_obj)
 
-    @staticmethod
-    def type_pat(type_name: str) -> "Pattern":
-        return Pattern(PatternKind.TYPE, name=type_name)
+    @classmethod
+    def regex_pat(cls, pattern_str: str) -> "Pattern":
+        return cls(kind=PatternKind.REGEX, value=re.compile(pattern_str))
 
-    @staticmethod
-    def regex_pat(pattern: str) -> "Pattern":
-        compiled = re.compile(pattern)
-        return Pattern(PatternKind.REGEX, value=compiled)
-
-    @staticmethod
-    def as_pat(inner: "Pattern", name: str) -> "Pattern":
-        return Pattern(PatternKind.AS, children=[inner], name=name)
-
-    @staticmethod
-    def none_check() -> "Pattern":
-        return Pattern(PatternKind.NONE_CHECK)
-
-    @staticmethod
-    def rest(name: str = "_") -> "Pattern":
-        return Pattern(PatternKind.REST, name=name)
+    @classmethod
+    def as_pat(cls, pat: "Pattern", name: str) -> "Pattern":
+        return cls(kind=PatternKind.AS, children=[pat], name=name)
 
 
 # ---------------------------------------------------------------------------
-# Pattern matcher
+# Match Engine Implementation
 # ---------------------------------------------------------------------------
-
-# Map from type name string to Python type
-_TYPE_MAP: dict[str, type] = {
-    "int":   int,
-    "float": float,
-    "str":   str,
-    "bool":  bool,
-    "list":  list,
-    "dict":  dict,
-    "tuple": tuple,
-    "set":   set,
-    "any":   object,
-}
-
 
 def match_pattern(value: Any, pattern: Pattern) -> MatchResult:
-    """
-    Match `value` against `pattern`.
-    Returns a MatchResult with `matched` flag and `bindings` dict.
-    """
-    kind = pattern.kind
+    """Match a value against a Pattern, returning a MatchResult with bindings."""
+    
+    if pattern.kind == PatternKind.WILDCARD:
+        return MATCH_SUCCESS
 
-    # --- Literal ----------------------------------------------------------
-    if kind == PatternKind.LITERAL:
-        if value == pattern.value and type(value) is type(pattern.value):
+    elif pattern.kind == PatternKind.BINDING:
+        return MatchResult(True, {pattern.name: value})
+
+    elif pattern.kind == PatternKind.LITERAL:
+        # Strict equality, but allow int vs bool distinction
+        if type(value) is not type(pattern.value):
+            return MATCH_FAILURE
+        if value == pattern.value:
             return MATCH_SUCCESS
         return MATCH_FAILURE
 
-    # --- Wildcard ---------------------------------------------------------
-    if kind == PatternKind.WILDCARD:
-        return MATCH_SUCCESS
+    elif pattern.kind == PatternKind.NONE_CHECK:
+        if value is None:
+            return MATCH_SUCCESS
+        return MATCH_FAILURE
 
-    # --- Binding ----------------------------------------------------------
-    if kind == PatternKind.BINDING:
-        return MatchResult(True, {pattern.name: value})
+    elif pattern.kind == PatternKind.TYPE:
+        t = pattern.value
+        if isinstance(value, t):
+            return MATCH_SUCCESS
+        return MATCH_FAILURE
 
-    # --- None check -------------------------------------------------------
-    if kind == PatternKind.NONE_CHECK:
-        return MatchResult(value is None)
+    elif pattern.kind == PatternKind.RANGE:
+        # Range pattern: start..end or start..<end
+        # Ensure value is numeric (int or float, excluding bool) before comparison
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return MATCH_FAILURE
 
-    # --- Type pattern -----------------------------------------------------
-    if kind == PatternKind.TYPE:
-        expected = _TYPE_MAP.get(pattern.name)
-        if expected is None:
-            # Try as class name
-            matched = type(value).__name__ == pattern.name
+        start, end = pattern.value
+        exclusive = bool(pattern.extra)
+        
+        if exclusive:
+            if start <= value < end:
+                return MATCH_SUCCESS
         else:
-            matched = isinstance(value, expected)
-        return MatchResult(matched)
+            if start <= value <= end:
+                return MATCH_SUCCESS
+        return MATCH_FAILURE
 
-    # --- Regex ------------------------------------------------------------
-    if kind == PatternKind.REGEX:
+    elif pattern.kind == PatternKind.REGEX:
         if not isinstance(value, str):
             return MATCH_FAILURE
-        m = pattern.value.search(value)
-        if m:
-            groups = m.groupdict()
-            return MatchResult(True, groups if groups else {})
+        if pattern.value.search(value):
+            return MATCH_SUCCESS
         return MATCH_FAILURE
 
-    # --- Range pattern ----------------------------------------------------
-    if kind == PatternKind.RANGE:
-        start, end, inclusive = pattern.value
-        if value < start:
-            return MATCH_FAILURE
-        if inclusive and value > end:
-            return MATCH_FAILURE
-        if not inclusive and value >= end:
-            return MATCH_FAILURE
-        return MATCH_SUCCESS
+    elif pattern.kind == PatternKind.OR:
+        for subpat in pattern.children:
+            res = match_pattern(value, subpat)
+            if res.matched:
+                return res
+        return MATCH_FAILURE
 
-    # --- Struct pattern ---------------------------------------------------
-    if kind == PatternKind.STRUCT:
-        type_name = pattern.name
-        # Check type name if specified and not wildcard
-        if type_name and type(value).__name__ != type_name:
-            # Check for dataclass or namedtuple
-            if not (hasattr(value, '__dataclass_fields__') or
-                    hasattr(value, '_fields') or
-                    hasattr(value, '__class__') and type(value).__name__ == type_name):
+    elif pattern.kind == PatternKind.AND:
+        current_bindings: dict[str, Any] = {}
+        for subpat in pattern.children:
+            res = match_pattern(value, subpat)
+            if not res.matched:
                 return MATCH_FAILURE
+            current_bindings.update(res.bindings)
+        return MatchResult(True, current_bindings)
 
-        fields_pats: dict[str, Pattern] = pattern.extra.get("fields", {})
-        bindings: dict[str, Any] = {}
+    elif pattern.kind == PatternKind.GUARD:
+        base_pat = pattern.children[0]
+        res = match_pattern(value, base_pat)
+        if not res.matched:
+            return MATCH_FAILURE
+        predicate = pattern.extra
+        try:
+            # Predicate can be a function or expression
+            if callable(predicate):
+                if predicate(value):
+                    return res
+            elif bool(predicate):
+                return res
+        except Exception:
+            pass
+        return MATCH_FAILURE
 
-        for field_name, field_pat in fields_pats.items():
-            # Try attribute access, then dict access
-            if hasattr(value, field_name):
-                field_val = getattr(value, field_name)
-            elif isinstance(value, dict) and field_name in value:
-                field_val = value[field_name]
-            else:
-                return MATCH_FAILURE
-
-            sub = match_pattern(field_val, field_pat)
-            if not sub.matched:
-                return MATCH_FAILURE
-            bindings.update(sub.bindings)
-
+    elif pattern.kind == PatternKind.AS:
+        base_pat = pattern.children[0]
+        res = match_pattern(value, base_pat)
+        if not res.matched:
+            return MATCH_FAILURE
+        bindings = {**res.bindings, pattern.name: value}
         return MatchResult(True, bindings)
 
-    # --- List pattern -----------------------------------------------------
-    if kind == PatternKind.LIST:
+    elif pattern.kind == PatternKind.LIST:
         if not isinstance(value, (list, tuple)):
             return MATCH_FAILURE
+        
+        # Check for rest pattern (*tail)
+        rest_idx = -1
+        for i, p in enumerate(pattern.children):
+            if p.kind == PatternKind.REST:
+                rest_idx = i
+                break
 
-        elements = pattern.children
-        rest_name = pattern.extra.get("rest")
-        bindings: dict[str, Any] = {}
-
-        if rest_name is None:
-            # Fixed length match
-            if len(value) != len(elements):
+        if rest_idx == -1:
+            if len(value) != len(pattern.children):
                 return MATCH_FAILURE
-            for i, elem_pat in enumerate(elements):
-                sub = match_pattern(value[i], elem_pat)
-                if not sub.matched:
+            merged = MatchResult(True)
+            for v_elem, p_elem in zip(value, pattern.children):
+                res = match_pattern(v_elem, p_elem)
+                if not res.matched:
                     return MATCH_FAILURE
-                bindings.update(sub.bindings)
+                merged = merged.merge(res)
+            return merged
         else:
-            # Variable length: [head, ...rest]
-            if len(value) < len(elements):
+            # List with rest pattern
+            fixed_left = rest_idx
+            fixed_right = len(pattern.children) - rest_idx - 1
+            if len(value) < fixed_left + fixed_right:
                 return MATCH_FAILURE
-            for i, elem_pat in enumerate(elements):
-                sub = match_pattern(value[i], elem_pat)
-                if not sub.matched:
+
+            merged = MatchResult(True)
+            # Match left fixed elements
+            for i in range(fixed_left):
+                res = match_pattern(value[i], pattern.children[i])
+                if not res.matched:
                     return MATCH_FAILURE
-                bindings.update(sub.bindings)
-            # Bind rest
-            if rest_name != "_":
-                bindings[rest_name] = list(value[len(elements):])
+                merged = merged.merge(res)
 
-        return MatchResult(True, bindings)
+            # Match rest elements
+            rest_values = list(value[fixed_left : len(value) - fixed_right])
+            rest_pat = pattern.children[rest_idx]
+            if rest_pat.name:
+                merged.bindings[rest_pat.name] = rest_values
 
-    # --- Tuple pattern ----------------------------------------------------
-    if kind == PatternKind.TUPLE:
-        if not isinstance(value, tuple):
-            # Also allow list matching tuple pattern
-            if not isinstance(value, (list, tuple)):
-                return MATCH_FAILURE
-        elements = pattern.children
-        if len(value) != len(elements):
+            # Match right fixed elements
+            for i in range(fixed_right):
+                v_elem = value[len(value) - fixed_right + i]
+                p_elem = pattern.children[rest_idx + 1 + i]
+                res = match_pattern(v_elem, p_elem)
+                if not res.matched:
+                    return MATCH_FAILURE
+                merged = merged.merge(res)
+
+            return merged
+
+    elif pattern.kind == PatternKind.TUPLE:
+        if not isinstance(value, tuple) and not isinstance(value, list):
             return MATCH_FAILURE
-        bindings: dict[str, Any] = {}
-        for i, elem_pat in enumerate(elements):
-            sub = match_pattern(value[i], elem_pat)
-            if not sub.matched:
-                return MATCH_FAILURE
-            bindings.update(sub.bindings)
-        return MatchResult(True, bindings)
-
-    # --- Guard ------------------------------------------------------------
-    if kind == PatternKind.GUARD:
-        inner_result = match_pattern(value, pattern.children[0])
-        if not inner_result.matched:
+        if len(value) != len(pattern.children):
             return MATCH_FAILURE
-        pred = pattern.extra["pred"]
-        if pred(value, inner_result.bindings):
-            return inner_result
-        return MATCH_FAILURE
-
-    # --- OR pattern -------------------------------------------------------
-    if kind == PatternKind.OR:
-        for alt in pattern.children:
-            result = match_pattern(value, alt)
-            if result.matched:
-                return result
-        return MATCH_FAILURE
-
-    # --- AND pattern ------------------------------------------------------
-    if kind == PatternKind.AND:
-        bindings: dict[str, Any] = {}
-        for sub_pat in pattern.children:
-            result = match_pattern(value, sub_pat)
-            if not result.matched:
+        merged = MatchResult(True)
+        for v_elem, p_elem in zip(value, pattern.children):
+            res = match_pattern(v_elem, p_elem)
+            if not res.matched:
                 return MATCH_FAILURE
-            bindings.update(result.bindings)
-        return MatchResult(True, bindings)
+            merged = merged.merge(res)
+        return merged
 
-    # --- As pattern -------------------------------------------------------
-    if kind == PatternKind.AS:
-        inner_result = match_pattern(value, pattern.children[0])
-        if not inner_result.matched:
-            return MATCH_FAILURE
-        inner_result.bindings[pattern.name] = value
-        return inner_result
+    elif pattern.kind == PatternKind.STRUCT:
+        # Struct pattern: StructName { field: pattern, ... }
+        # value should be an object or dict representing a struct/dataclass
+        if isinstance(value, dict):
+            merged = MatchResult(True)
+            for child in pattern.children:
+                fname = child.name
+                fpat = child.extra
+                if fname not in value:
+                    return MATCH_FAILURE
+                res = match_pattern(value[fname], fpat)
+                if not res.matched:
+                    return MATCH_FAILURE
+                merged = merged.merge(res)
+            return merged
+        else:
+            # Check via attributes or dataclass fields
+            merged = MatchResult(True)
+            for child in pattern.children:
+                fname = child.name
+                fpat = child.extra
+                if not hasattr(value, fname):
+                    return MATCH_FAILURE
+                fval = getattr(value, fname)
+                res = match_pattern(fval, fpat)
+                if not res.matched:
+                    return MATCH_FAILURE
+                merged = merged.merge(res)
+            return merged
 
     return MATCH_FAILURE
 
 
 # ---------------------------------------------------------------------------
-# Match statement helper
+# Match Expression and Exhaustiveness Checker
 # ---------------------------------------------------------------------------
 
+@dataclass
 class MatchArm:
-    """A single arm of a match expression: pattern + body."""
-    def __init__(self, pattern: Pattern, body: Callable[[dict], Any]) -> None:
-        self.pattern = pattern
-        self.body = body
+    pattern: Pattern
+    guard: Optional[Callable[[Any], bool]] = None
+    body: Any = None
 
 
 class MatchExpr:
-    """
-    Executes a match expression over a value.
+    """Compiled match expression with multiple arms."""
+    def __init__(self, arms: list[MatchArm]):
+        self.arms = arms
 
-    Usage:
-        result = (MatchExpr(value)
-            .arm(Pattern.literal(0), lambda _: "zero")
-            .arm(Pattern.range_pat(1, 9), lambda b: f"small: {value}")
-            .arm(Pattern.binding("n"), lambda b: f"other: {b['n']}")
-            .execute()
-        )
-    """
+    def execute(self, value: Any) -> tuple[Any, dict[str, Any]]:
+        """Execute match against value, returning (body, bindings) for first matching arm."""
+        for arm in self.arms:
+            pat = arm.pattern
+            if arm.guard is not None:
+                pat = Pattern.guard(pat, arm.guard)
+            res = match_pattern(value, pat)
+            if res.matched:
+                return arm.body, res.bindings
+        raise ValueError(f"Non-exhaustive match: value {value!r} matched no arms")
 
-    def __init__(self, value: Any) -> None:
-        self._value = value
-        self._arms: list[MatchArm] = []
-        self._default: Optional[Callable] = None
 
-    def arm(self, pattern: Pattern, body: Callable[[dict], Any]) -> "MatchExpr":
-        self._arms.append(MatchArm(pattern, body))
-        return self
-
-    def default(self, body: Callable[[], Any]) -> "MatchExpr":
-        self._default = body
-        return self
-
-    def execute(self) -> Any:
-        for arm in self._arms:
-            result = match_pattern(self._value, arm.pattern)
-            if result.matched:
-                return arm.body(result.bindings)
-        if self._default:
-            return self._default()
-        raise ValueError(f"Non-exhaustive match: no arm matched {self._value!r}")
+class ExhaustivenessChecker:
+    """Checks whether a set of patterns covers all possible values of a type."""
+    @staticmethod
+    def check(patterns: list[Pattern], type_hint: Any = None) -> bool:
+        # Basic implementation: check if any wildcard or catch-all binding exists
+        for p in patterns:
+            if p.kind in (PatternKind.WILDCARD, PatternKind.BINDING):
+                return True
+        return False
 
 
 # ---------------------------------------------------------------------------
-# Pattern parser (parses LATERALUS match syntax from strings)
+# Builtins & Parser placeholders
 # ---------------------------------------------------------------------------
 
-class PatternParser:
-    """
-    Parses LATERALUS pattern syntax strings into Pattern objects.
-
-    Syntax examples:
-      "_"               → wildcard
-      "42"              → literal(42)
-      "\"hello\""       → literal("hello")
-      "name"            → binding("name")
-      "1..10"           → range(1, 10, inclusive=True)
-      "1..<10"          → range(1, 10, inclusive=False)
-      "int"             → type_pat("int")
-      "[a, b, *rest]"   → list_pat(binding(a), binding(b), rest="rest")
-      "Point{x, y}"     → struct("Point", {x: binding(x), y: binding(y)})
-      "Red|Blue|Green"  → or_pat(...)
-    """
-
-    KNOWN_TYPES = {"int", "float", "str", "bool", "list", "dict", "tuple", "set", "any"}
-
-    def __init__(self, source: str) -> None:
-        self._source = source.strip()
-        self._pos = 0
-
-    @property
-    def _rest(self) -> str:
-        return self._source[self._pos:]
-
-    def _peek(self) -> str:
-        return self._source[self._pos] if self._pos < len(self._source) else ""
-
-    def _advance(self, n: int = 1) -> str:
-        chunk = self._source[self._pos:self._pos + n]
-        self._pos += n
-        return chunk
-
-    def _skip_ws(self) -> None:
-        while self._pos < len(self._source) and self._source[self._pos] in " \t":
-            self._pos += 1
-
-    def parse(self) -> Pattern:
-        return self._parse_or()
-
-    def _parse_or(self) -> Pattern:
-        parts = [self._parse_and()]
-        while self._rest.lstrip().startswith("|"):
-            self._pos = self._source.index("|", self._pos) + 1
-            self._skip_ws()
-            parts.append(self._parse_and())
-        if len(parts) == 1:
-            return parts[0]
-        return Pattern.or_pat(*parts)
-
-    def _parse_and(self) -> Pattern:
-        parts = [self._parse_as()]
-        while self._rest.lstrip().startswith("&"):
-            self._pos = self._source.index("&", self._pos) + 1
-            self._skip_ws()
-            parts.append(self._parse_as())
-        if len(parts) == 1:
-            return parts[0]
-        return Pattern.and_pat(*parts)
-
-    def _parse_as(self) -> Pattern:
-        inner = self._parse_atom()
-        self._skip_ws()
-        if self._rest.startswith("@ "):
-            self._advance(2)
-            self._skip_ws()
-            name = self._parse_ident()
-            return Pattern.as_pat(inner, name)
-        return inner
-
-    def _parse_atom(self) -> Pattern:
-        self._skip_ws()
-        rest = self._rest
-
-        # Wildcard
-        if rest.startswith("_"):
-            self._advance()
-            return Pattern.wildcard()
-
-        # None
-        if rest.startswith("None"):
-            self._advance(4)
-            return Pattern.none_check()
-
-        # True / False
-        if rest.startswith("True"):
-            self._advance(4)
-            return Pattern.literal(True)
-        if rest.startswith("False"):
-            self._advance(5)
-            return Pattern.literal(False)
-
-        # String literal
-        if rest.startswith('"') or rest.startswith("'"):
-            return self._parse_string_literal()
-
-        # Number (possibly range)
-        if rest[0].isdigit() or (rest[0] == "-" and len(rest) > 1 and rest[1].isdigit()):
-            return self._parse_number_or_range()
-
-        # List pattern
-        if rest.startswith("["):
-            return self._parse_list()
-
-        # Tuple pattern
-        if rest.startswith("("):
-            return self._parse_tuple()
-
-        # Regex pattern
-        if rest.startswith("/"):
-            return self._parse_regex()
-
-        # Identifier: type, struct, or binding
-        if rest[0].isalpha() or rest[0] == "_":
-            return self._parse_ident_pattern()
-
-        # Fallback: wildcard
-        return Pattern.wildcard()
-
-    def _parse_string_literal(self) -> Pattern:
-        quote = self._advance()
-        buf = []
-        while self._pos < len(self._source):
-            c = self._advance()
-            if c == "\\":
-                c2 = self._advance()
-                buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(c2, c2))
-            elif c == quote:
-                break
-            else:
-                buf.append(c)
-        return Pattern.literal("".join(buf))
-
-    def _parse_number_or_range(self) -> Pattern:
-        start_pos = self._pos
-        while self._pos < len(self._source) and (
-            self._source[self._pos].isdigit() or self._source[self._pos] in ".-"
-        ):
-            self._pos += 1
-            # Watch for ".." range
-            if self._source[self._pos - 1] == "." and self._pos < len(self._source):
-                if self._source[self._pos] == ".":
-                    # It's a range
-                    num_str = self._source[start_pos:self._pos - 1]
-                    self._advance()  # consume second "."
-                    inclusive = True
-                    if self._peek() == "<":
-                        self._advance()
-                        inclusive = False
-                    # Parse end number
-                    end_start = self._pos
-                    while self._pos < len(self._source) and (
-                        self._source[self._pos].isdigit() or self._source[self._pos] == "."
-                    ):
-                        self._pos += 1
-                    end_str = self._source[end_start:self._pos]
-                    start_val = float(num_str) if "." in num_str else int(num_str)
-                    end_val = float(end_str) if "." in end_str else int(end_str)
-                    return Pattern.range_pat(start_val, end_val, inclusive)
-                else:
-                    pass  # single dot in float
-
-        num_str = self._source[start_pos:self._pos]
-        val = float(num_str) if "." in num_str else int(num_str)
-        return Pattern.literal(val)
-
-    def _parse_list(self) -> Pattern:
-        self._advance()  # consume "["
-        elements: list[Pattern] = []
-        rest_name: Optional[str] = None
-        while True:
-            self._skip_ws()
-            if self._rest.startswith("]"):
-                self._advance()
-                break
-            if self._rest.startswith("*"):
-                self._advance()
-                self._skip_ws()
-                rest_name = self._parse_ident()
-                self._skip_ws()
-                if self._rest.startswith(","):
-                    self._advance()
-                continue
-            elements.append(self._parse_or())
-            self._skip_ws()
-            if self._rest.startswith(","):
-                self._advance()
-        return Pattern.list_pat(*elements, rest=rest_name)
-
-    def _parse_tuple(self) -> Pattern:
-        self._advance()  # consume "("
-        elements: list[Pattern] = []
-        while True:
-            self._skip_ws()
-            if self._rest.startswith(")"):
-                self._advance()
-                break
-            elements.append(self._parse_or())
-            self._skip_ws()
-            if self._rest.startswith(","):
-                self._advance()
-        return Pattern.tuple_pat(*elements)
-
-    def _parse_regex(self) -> Pattern:
-        self._advance()  # consume "/"
-        buf = []
-        while self._pos < len(self._source):
-            c = self._advance()
-            if c == "\\":
-                buf.append(c)
-                buf.append(self._advance())
-            elif c == "/":
-                break
-            else:
-                buf.append(c)
-        flags_str = ""
-        while self._pos < len(self._source) and self._source[self._pos].isalpha():
-            flags_str += self._advance()
-        return Pattern.regex_pat("".join(buf))
-
-    def _parse_ident(self) -> str:
-        start = self._pos
-        while self._pos < len(self._source) and (
-            self._source[self._pos].isalnum() or self._source[self._pos] == "_"
-        ):
-            self._pos += 1
-        return self._source[start:self._pos]
-
-    def _parse_ident_pattern(self) -> Pattern:
-        name = self._parse_ident()
-        self._skip_ws()
-
-        # Struct pattern: Name{...}
-        if self._rest.startswith("{"):
-            self._advance()  # consume "{"
-            fields: dict[str, Pattern] = {}
-            while True:
-                self._skip_ws()
-                if self._rest.startswith("}"):
-                    self._advance()
-                    break
-                field_name = self._parse_ident()
-                self._skip_ws()
-                if self._rest.startswith(":"):
-                    self._advance()
-                    self._skip_ws()
-                    field_pat = self._parse_or()
-                else:
-                    field_pat = Pattern.binding(field_name)
-                fields[field_name] = field_pat
-                self._skip_ws()
-                if self._rest.startswith(","):
-                    self._advance()
-            return Pattern.struct(name, fields)
-
-        # Known types
-        if name in self.KNOWN_TYPES:
-            return Pattern.type_pat(name)
-
-        # Binding variable (lowercase)
-        if name[0].islower() or name == "_":
-            return Pattern.binding(name)
-
-        # Uppercase: treat as type name / enum variant
-        return Pattern.type_pat(name)
+def get_pattern_builtins() -> dict[str, Any]:
+    return {
+        "match_pattern": match_pattern,
+        "MatchResult": MatchResult,
+        "Pattern": Pattern,
+    }
 
 
 def parse_pattern(source: str) -> Pattern:
-    """Parse a LATERALUS pattern string into a Pattern object."""
-    return PatternParser(source).parse()
-
-
-# ---------------------------------------------------------------------------
-# Decision tree builder (for exhaustiveness checking)
-# ---------------------------------------------------------------------------
-
-class ExhaustivenessChecker:
-    """
-    Checks whether a list of patterns is exhaustive for a given type.
-    Used by the LATERALUS compiler to emit warnings on non-exhaustive match.
-    """
-
-    def __init__(self) -> None:
-        self._warnings: list[str] = []
-
-    def check(self, patterns: list[Pattern], value_type: str) -> tuple[bool, list[str]]:
-        """Return (is_exhaustive, warning_messages)."""
-        self._warnings = []
-        has_wildcard = any(
-            p.kind in (PatternKind.WILDCARD, PatternKind.BINDING) for p in patterns
-        )
-        if has_wildcard:
-            return True, []
-
-        has_type_cover = any(
-            p.kind == PatternKind.TYPE and p.name in (value_type, "any")
-            for p in patterns
-        )
-        if has_type_cover:
-            return True, []
-
-        self._warnings.append(
-            f"Non-exhaustive match: no wildcard or type cover for type '{value_type}'. "
-            "Add a wildcard arm `_ => ...` to handle all remaining cases."
-        )
-        return False, self._warnings
-
-
-# ---------------------------------------------------------------------------
-# Runtime API
-# ---------------------------------------------------------------------------
-
-def get_pattern_builtins() -> dict:
-    return {
-        "Pattern":             Pattern,
-        "MatchResult":         MatchResult,
-        "MatchExpr":           MatchExpr,
-        "match_pattern":       match_pattern,
-        "parse_pattern":       parse_pattern,
-        "ExhaustivenessCheck": ExhaustivenessChecker,
-        "PatternKind":         PatternKind,
-    }
+    """Simple parser stub or helper for pattern DSL strings."""
+    source = source.strip()
+    if source == "_":
+        return Pattern.wildcard()
+    if re.match(r"^[a-z_][a-zA-Z0-9_]*$", source):
+        return Pattern.binding(source)
+    if source.isdigit():
+        return Pattern.literal(int(source))
+    if source.startswith('"') and source.endswith('"'):
+        return Pattern.literal(source[1:-1])
+    return Pattern.wildcard()
