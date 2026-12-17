@@ -137,7 +137,9 @@ class TestStdlibSignatureParser:
 
     def test_real_stdlib_entries(self):
         assert "clamp" in STDLIB_SIGNATURES
-        signature, doc = STDLIB_SIGNATURES["clamp"]
+        entries = STDLIB_SIGNATURES["clamp"]
+        assert isinstance(entries, list) and len(entries) >= 1
+        module, signature, doc = entries[0]
         assert signature == "fn clamp(x: float, lo: float, hi: float) -> float"
         assert doc == "Clamp x to the range [lo, hi]"
 
@@ -167,13 +169,31 @@ class TestStdlibSignatureParser:
             "}\n"
         )
         index = parse_stdlib_signatures([tmp_path])
-        assert index["encode"] == (
-            "fn encode(value: any, mode: str) -> str", "Encode a value."
-        )
-        assert index["decode"] == (
-            "fn decode(data: str, strict: bool) -> any", "Decode a value."
-        )
+        assert index["encode"] == [
+            ("demo", "fn encode(value: any, mode: str) -> str", "Encode a value.")
+        ]
+        assert index["decode"] == [
+            ("demo", "fn decode(data: str, strict: bool) -> any", "Decode a value.")
+        ]
         assert "private_helper" not in index
+
+    def test_block_comment_fake_fn_not_indexed(self, tmp_path):
+        (tmp_path / "fake.ltl").write_text(
+            "/*\n"
+            "pub fn hidden(z: int) -> int { return z }\n"
+            "*/\n"
+            "pub fn real(a: int) -> int { return a }\n"
+        )
+        index = parse_stdlib_signatures([tmp_path])
+        assert "hidden" not in index
+        assert "real" in index
+
+    def test_duplicate_names_keep_all_modules(self, tmp_path):
+        (tmp_path / "a.ltl").write_text("pub fn make(x: int) -> int { return x }\n")
+        (tmp_path / "b.ltl").write_text("pub fn make() -> list { return [] }\n")
+        index = parse_stdlib_signatures([tmp_path])
+        assert len(index["make"]) == 2
+        assert {e[0] for e in index["make"]} == {"a", "b"}
 
     def test_empty_dir(self, tmp_path):
         assert parse_stdlib_signatures([tmp_path]) == {}

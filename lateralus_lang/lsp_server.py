@@ -504,18 +504,18 @@ def _stdlib_dirs() -> list[Path]:
     return dirs
 
 
-def parse_stdlib_signatures(stdlib_dirs: Optional[list] = None) -> dict[str, tuple[str, str]]:
-    """Scan stdlib/*.ltl and build ``{name: (signature, docstring)}``.
+def parse_stdlib_signatures(stdlib_dirs: Optional[list] = None) -> dict[str, list[tuple[str, str, str]]]:
+    """Scan stdlib/*.ltl and build ``{name: [(module, signature, docstring)]}``.
 
     Only ``pub fn`` declarations are indexed: those are the standard library's
-    exported API.  When several modules export the same name, the first
-    occurrence (modules sorted by filename) wins, keeping the map deterministic.
-    ``stdlib_dirs`` may be supplied to scan custom locations.
+    exported API. Every declaration is retained so that names shared by several
+    modules (e.g. ``new``) can all be shown on hover instead of an arbitrary
+    first-wins pick. ``stdlib_dirs`` may be supplied to scan custom locations.
     """
     if stdlib_dirs is None:
         stdlib_dirs = _stdlib_dirs()
 
-    index: dict[str, tuple[str, str]] = {}
+    index: dict[str, list[tuple[str, str, str]]] = {}
     for directory in stdlib_dirs:
         directory = Path(directory)
         if not directory.is_dir():
@@ -526,15 +526,27 @@ def parse_stdlib_signatures(stdlib_dirs: Optional[list] = None) -> dict[str, tup
             except OSError as exc:  # pragma: no cover - unreadable file
                 log.debug("Cannot read stdlib file %s: %s", path, exc)
                 continue
+            in_block_comment = False
             for i, line in enumerate(lines):
+                # Skip lines that live inside a /* ... */ block comment so a
+                # commented-out `pub fn` is never indexed as a real API.
+                stripped = line.strip()
+                if in_block_comment:
+                    if "*/" in line:
+                        in_block_comment = False
+                    continue
+                if stripped.startswith("/*") and "*/" not in line:
+                    in_block_comment = True
+                    continue
+                if stripped.startswith("/*") and "*/" in line and not _STDLIB_FN_RE.match(line):
+                    continue
                 match = _STDLIB_FN_RE.match(line)
                 if not match:
                     continue
                 name, rest = match.group(1), match.group(2)
-                if name in index:
-                    continue
                 signature = _collect_signature(lines, i, rest, name)
-                index[name] = (signature, _first_docstring_line(lines, i))
+                doc = _first_docstring_line(lines, i)
+                index.setdefault(name, []).append((path.stem, signature, doc))
     return index
 
 
@@ -551,10 +563,22 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     # Check standard-library functions (parsed from stdlib/*.ltl).  Existing
     # builtin/keyword hovers take priority to preserve current behaviour.
     if word not in LATERALUS_BUILTINS and word in STDLIB_SIGNATURES:
-        signature, docstring = STDLIB_SIGNATURES[word]
-        value = f"```lateralus\n{signature}\n```"
-        if docstring:
-            value += f"\n\n{docstring}"
+        entries = STDLIB_SIGNATURES[word]
+        if len(entries) == 1:
+            module, signature, docstring = entries[0]
+            value = f"```lateralus\n{signature}\n```"
+            if docstring:
+                value += f"\n\n{docstring}"
+        else:
+            # Several stdlib modules export this name; show every candidate
+            # with its module so the caller can pick the right one instead of
+            # being misled by an arbitrary first-wins signature.
+            parts = [f"*{word}* is defined in {len(entries)} stdlib modules:"]
+            for module, signature, docstring in entries:
+                parts.append(f"`stdlib.{module}`  \n```lateralus\n{signature}\n```")
+                if docstring:
+                    parts.append(docstring)
+            value = "\n\n".join(parts)
         return {
             "contents": {
                 "kind": "markdown",
