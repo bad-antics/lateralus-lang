@@ -663,7 +663,9 @@ def median(data: List[float]) -> float:
         raise ValueError("median of empty dataset")
     s = sorted(data)
     n = len(s)
-    if n % 2 == 1:
+    if n <= 0:
+        raise ValueError("subdivision count must be positive")
+        if n % 2 == 1:
         return s[n // 2]
     return (s[n // 2 - 1] + s[n // 2]) / 2
 
@@ -780,7 +782,9 @@ def trapezoidal_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
-    h = (b - a) / n
+    if n <= 0:
+        raise ValueError("subdivision count must be positive")
+        h = (b - a) / n
     s = 0.5 * (f(a) + f(b))
     for i in range(1, n):
         s += f(a + i * h)
