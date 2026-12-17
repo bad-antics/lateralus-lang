@@ -361,7 +361,7 @@ class RateLimiter:
         Acquire a token. Blocks until available or timeout.
         Returns True if token acquired, False on timeout.
         """
-        deadline = time.monotonic() + timeout if timeout else float("inf")
+        deadline = time.monotonic() + timeout if timeout is not None else float("inf")
 
         while True:
             with self._lock:
@@ -642,7 +642,7 @@ def select(*channels: Channel, timeout: Optional[float] = None) -> Optional[dict
         if result:
             print(result["value"])
     """
-    deadline = time.monotonic() + timeout if timeout else None
+    deadline = time.monotonic() + timeout if timeout is not None else None
     while True:
         for i, ch in enumerate(channels):
             ok, val = ch.try_recv_result()
