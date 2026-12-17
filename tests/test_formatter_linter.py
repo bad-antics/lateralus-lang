@@ -105,6 +105,18 @@ class TestFormatter:
                     assert lines[i - 1].strip() == "", "Expected blank line before pub fn"
 
 
+    def test_quoted_brace_does_not_indent_next_line(self):
+        """#2242: braces inside string literals must not change indent level."""
+        for text in ("abc", "{", "}"):
+            source = f'let marker = "{text}"\nlet n = 1\n'
+            result = self.fmt.format(source)
+            second = result.split("\n")[1]
+            assert second == "let n = 1", (text, result)
+
+    def test_structural_braces_still_indent(self):
+        result = self.fmt.format("fn hello() {\nprintln(42)\n}\n")
+        assert any(line.startswith("    ") and "println" in line for line in result.split("\n"))
+
 class TestLinter:
     def setup_method(self):
         self.linter = LateralusLinter()
