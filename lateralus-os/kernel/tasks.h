@@ -4,7 +4,7 @@
  * Simple periodic task scheduler — tasks are callback-based and run
  * cooperatively (no preemption, no context switching).
  *
- * Copyright (c) 2025 bad-antics. All rights reserved.
+ * Copyright (c) 2025-2026 bad-antics. All rights reserved.
  * ======================================================================= */
 
 #ifndef LATERALUS_TASKS_H
@@ -30,6 +30,7 @@ typedef struct {
     uint64_t next_run;    /* next tick to run */
     uint8_t  active;
     uint8_t  oneshot;     /* 1 = remove after first execution */
+    uint8_t  completed;   /* 1 = execution finished, pending collection */
     uint64_t run_count;   /* how many times this task has run */
     uint64_t last_run;    /* tick of last execution */
 } Task;
@@ -52,6 +53,9 @@ void task_remove(int id);
 
 /* Run all due tasks. Call from timer/main loop at 1kHz. */
 void tasks_tick(uint64_t current_tick);
+
+/* Wait for and return the first completed task, advancing past it */
+int task_wait_first(void);
 
 /* Get number of active tasks */
 int tasks_active_count(void);
