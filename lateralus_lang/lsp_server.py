@@ -950,7 +950,7 @@ class LateralusLSP:
                 })
 
             # Quick fix: remove unnecessary semicolon
-            elif "Unnecessary semicolon" in msg:
+            elif "Unnecessary semicolon" in msg or "Semicolons are optional" in msg:
                 new_text = line_text.rstrip().rstrip(";")
                 actions.append({
                     "title": "Remove semicolon",
