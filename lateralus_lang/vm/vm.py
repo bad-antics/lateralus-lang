@@ -343,7 +343,15 @@ class VM:
             dst = self._read_u8(code); src = self._read_u8(code)
             self.regs[dst] = self.regs[src]
         elif op == Op.MOV_IMM:
-            r = self._read_u8(code); imm = self._read_u64(code)
+            r = self._read_u8(code)
+            # The assembler emits immediate operands big-endian (emit_u64 /
+            # struct.pack(">Q")), as does PUSH_IMM. Read MOV_IMM the same way
+            # instead of the little-endian _read_u64.
+            raw_bytes = code[self.pc:self.pc+8]
+            self.pc += 8
+            imm = int.from_bytes(raw_bytes, "big", signed=False)
+            if imm >= (1 << 63):
+                imm -= (1 << 64)
             self.regs[r] = imm
         elif op == Op.LOAD_IDX:
             dst = self._read_u8(code); base = self._read_u8(code); idx_r = self._read_u8(code)
