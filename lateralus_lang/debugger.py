@@ -101,6 +101,7 @@ class LateralusDebugger:
         self.running: bool = False
         self.paused: bool = False
         self._step_depth: int = 0
+        self._watch_counter: int = 0
         self._on_break: Optional[Callable] = None
         self._source_cache: dict[str, list[str]] = {}
         self.source_lines: list[str] = []
@@ -140,8 +141,9 @@ class LateralusDebugger:
     # --- Watch Expressions -----------------------------------------
 
     def add_watch(self, expression: str) -> WatchExpression:
-        """Add a watch expression."""
-        watch = WatchExpression(expression=expression)
+        """Add a watch expression with a unique, incrementing id."""
+        self._watch_counter += 1
+        watch = WatchExpression(expression=expression, id=self._watch_counter)
         self.watches.append(watch)
         return watch
 
