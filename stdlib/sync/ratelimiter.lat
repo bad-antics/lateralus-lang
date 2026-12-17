@@ -1,0 +1,78 @@
+-- stdlib/sync/ratelimiter.lat
+-- RateLimiter and select timeout=0 infinite wait fix
+
+module std::sync
+
+pub record RateLimiter {
+    tokens: Int,
+    max_tokens: Int,
+    refill_rate: Int,
+    last_refill: Int
+}
+
+impl RateLimiter {
+    pub fn new(max_tokens: Int, refill_rate: Int) -> RateLimiter {
+        RateLimiter {
+            tokens: max_tokens,
+            max_tokens: max_tokens,
+            refill_rate: refill_rate,
+            last_refill: sys::now_ms()
+        }
+    }
+
+    --- Acquire a token from the rate limiter.
+    --- If timeout is 0, it treats 0 as an infinite wait.
+    pub fn acquire(mut self, timeout: Int) -> Bool {
+        let effective_timeout = if timeout == 0 { -1 } else { timeout };
+        
+        let start_time = sys::now_ms();
+        while self.tokens <= 0 {
+            self.refill();
+            if self.tokens > 0 {
+                break;
+            }
+            
+            let elapsed = sys::now_ms() - start_time;
+            if effective_timeout > 0 and elapsed >= effective_timeout {
+                return false;
+            }
+            sys::sleep_ms(10);
+        }
+        
+        self.tokens -= 1;
+        true
+    }
+
+    fn refill(mut self) {
+        let now = sys::now_ms();
+        let elapsed = now - self.last_refill;
+        if elapsed > 1000 {
+            let new_tokens = (elapsed * self.refill_rate) / 1000;
+            if new_tokens > 0 {
+                self.tokens = std::cmp::min(self.max_tokens, self.tokens + new_tokens);
+                self.last_refill = now;
+            }
+        }
+    }
+}
+
+--- Select helper supporting timeout=0 as infinite wait
+pub fn select_with_timeout(channels: List<Channel>, timeout: Int) -> Option<Message> {
+    let effective_timeout = if timeout == 0 { -1 } else { timeout };
+    let start_time = sys::now_ms();
+    
+    loop {
+        for chan in channels {
+            if chan.has_pending() {
+                return Some(chan.recv());
+            }
+        }
+        
+        let elapsed = sys::now_ms() - start_time;
+        if effective_timeout > 0 and elapsed >= effective_timeout {
+            return None;
+        }
+        
+        sys::sleep_ms(1);
+    }
+}
