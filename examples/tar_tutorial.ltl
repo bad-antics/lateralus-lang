@@ -1,0 +1,93 @@
+// examples/tar_tutorial.ltl — demo for stdlib/tar.ltl
+// Inline mirror (bytes_of not shimmed → ord loop; own octal itoa).
+
+fn make_zeros(n: int) -> list {
+    let out = []
+    let mut i = 0
+    while i < n { out = out + [0]; i = i + 1 }
+    return out
+}
+
+fn str_bytes(s: str) -> list {
+    let out = []
+    let mut i = 0
+    while i < len(s) { out = out + [ord(s[i])]; i = i + 1 }
+    return out
+}
+
+fn put_str(buf: list, off: int, n: int, s: str) -> list {
+    let bs = str_bytes(s)
+    let mut i = 0
+    while i < n {
+        if i < len(bs) { buf[off + i] = bs[i] }
+        else { buf[off + i] = 0 }
+        i = i + 1
+    }
+    return buf
+}
+
+fn itoa8(v: int) -> str {
+    if v == 0 { return "0" }
+    let digits = "01234567"
+    let mut out = ""
+    let mut x = v
+    while x > 0 {
+        let d = x - idiv(x, 8) * 8
+        out = slice(digits, d, d + 1) + out
+        x = idiv(x, 8)
+    }
+    return out
+}
+
+fn put_oct(buf: list, off: int, n: int, v: int) -> list {
+    let body = itoa8(v)
+    let mut pad = ""
+    let mut i = len(body)
+    while i < n - 1 { pad = pad + "0"; i = i + 1 }
+    return put_str(buf, off, n, pad + body + " ")
+}
+
+fn write_entry(e: map) -> list {
+    let bs = 512
+    let name = e["name"]
+    let data = []
+    if contains(keys(e), "bytes") {
+        let src = e["bytes"]
+        let mut i = 0
+        while i < len(src) { data = data + [src[i]]; i = i + 1 }
+    }
+    let size = len(data)
+    let hdr = make_zeros(bs)
+    hdr = put_str(hdr, 0,   100, name)
+    hdr = put_oct(hdr, 100, 8,   420)     // mode0644
+    hdr = put_oct(hdr, 124, 12,  size)
+    hdr = put_str(hdr, 148, 8,   "        ")
+    hdr = put_str(hdr, 156, 1,   "0")
+    hdr = put_str(hdr, 257, 6,   "ustar")
+    hdr = put_str(hdr, 263, 2,   "00")
+    let mut sum = 0
+    for b in hdr { sum = sum + b }
+    hdr = put_oct(hdr, 148, 7, sum)
+    hdr[155] = 32
+    let result = hdr
+    if size > 0 {
+        result = result + data
+        let rem = size % bs
+        if rem != 0 {
+            let zpad = make_zeros(bs - rem)
+            result = result + zpad
+        }
+    }
+    return result
+}
+
+fn main() {
+    let entry = {}
+    entry["name"] = "a.txt"
+    entry["bytes"] = [65]
+    let rec = write_entry(entry)
+    println(len(rec))          //1024
+    println(rec[0])            //97 'a'
+    println(rec[156])          //48 '0'
+    println(rec[257])          //117 'u'
+}
