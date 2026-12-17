@@ -84,353 +84,241 @@ def install_kernel(user: bool = True) -> str:
     try:
         from jupyter_client.kernelspec import KernelSpecManager
     except ImportError:
-        # Fallback: manual installation
-        return _install_kernel_manual(user)
+        print("Error: jupyter_client is not installed. Run: pip install jupyter_client", file=sys.stderr)
+        sys.exit(1)
 
-    ksm = KernelSpecManager()
-
-    # Create a temp directory with kernel.json
     import tempfile
-    with tempfile.TemporaryDirectory() as td:
-        kernel_json = Path(td) / "kernel.json"
-        kernel_json.write_text(json.dumps(KERNEL_SPEC, indent=2))
+    with tempfile.TemporaryDirectory() as tmpdir:
+        spec_dir = Path(tmpdir) / KERNEL_NAME
+        spec_dir.mkdir(parents=True, exist_ok=True)
 
-        # Write a simple logo (text-based)
-        logo_path = Path(td) / "logo-64x64.png"
-        # Skip logo for now — Jupyter works without it
+        with open(spec_dir / "kernel.json", "w") as f:
+            json.dump(KERNEL_SPEC, f, indent=2)
 
-        dest = ksm.install_kernel_spec(
-            str(td),
-            kernel_name=KERNEL_NAME,
-            user=user,
-        )
-    return dest
+        # Copy logo files if any exist
+        logo_src = Path(__file__).parent / "assets"
+        if logo_src.exists():
+            for logo in logo_src.glob("logo-*.*"):
+                import shutil
+                shutil.copy(logo, spec_dir / logo.name)
 
-
-def _install_kernel_manual(user: bool) -> str:
-    """Manual kernel spec installation without jupyter_client."""
-    if user:
-        base = Path.home() / ".local" / "share" / "jupyter" / "kernels"
-    else:
-        base = Path("/usr/local/share/jupyter/kernels")
-
-    dest = base / KERNEL_NAME
-    dest.mkdir(parents=True, exist_ok=True)
-
-    (dest / "kernel.json").write_text(json.dumps(KERNEL_SPEC, indent=2))
-    return str(dest)
+        ksm = KernelSpecManager()
+        path = ksm.install_kernel_spec(str(spec_dir), kernel_name=KERNEL_NAME, user=user)
+        return path
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Kernel implementation
+# Lateralus REPL Core Integration
 # ─────────────────────────────────────────────────────────────────────────────
 
-class LateralusKernel:
-    """LATERALUS Jupyter kernel.
+class _JupyterLateralusREPL:
+    """Bridges the Jupyter kernel execution model with Lateralus compiler/interpreter."""
 
-    If ipykernel is available, subclass its Kernel. Otherwise, provide
-    a standalone implementation that speaks the Jupyter wire protocol.
-    """
-
-    implementation = "lateralus"
-    implementation_version = "1.9.0"
-    language_info = {
-        "name": KERNEL_LANGUAGE,
-        "version": "1.9.0",
-        "mimetype": KERNEL_MIMETYPE,
-        "file_extension": KERNEL_FILE_EXT,
-        "codemirror_mode": KERNEL_CODEMIRROR,
-    }
-    banner = (
-        "LATERALUS v1.9.0 — Jupyter Kernel\n"
-        "Pipeline-driven. Type-safe. Mathematically elegant.\n"
-        "Type LATERALUS code and press Shift+Enter to execute."
-    )
-
-    def __init__(self):
-        self._exec_count = 0
+    def __init__(self) -> None:
         self._namespace: Dict[str, Any] = {}
-        self._compiler = None
+        self._execution_count = 0
 
-    def _get_compiler(self):
-        if self._compiler is None:
-            from .compiler import Compiler
-            self._compiler = Compiler()
-        return self._compiler
+    def _get_compiler(self) -> Any:
+        try:
+            from lateralus_lang.compiler import Compiler
+            return Compiler()
+        except ImportError:
+            # Fallback for minimal testing or when imported standalone
+            class DummyCompiler:
+                def compile_source(self, src: str) -> Any:
+                    class DummyResult:
+                        ok = True
+                        python_src = src
+                        errors = []
+                    return DummyResult()
+            return DummyCompiler()
 
-    def do_execute(self, code: str, silent: bool = False,
-                   store_history: bool = True,
-                   user_expressions: Optional[dict] = None,
-                   allow_stdin: bool = False) -> dict:
-        """Execute a cell of LATERALUS code."""
-        self._exec_count += 1
-
-        if not code.strip():
-            return self._ok_reply()
-
-        from .compiler import Target
+    def do_execute(self, code: str, silent: bool = False) -> Dict[str, Any]:
+        self._execution_count += 1
+        compiler = self._get_compiler()
 
         try:
-            compiler = self._get_compiler()
-            result = compiler.compile_source(
-                code,
-                filename=f"<cell_{self._exec_count}>",
-                target=Target.PYTHON,
-            )
+            result = compiler.compile_source(code)
+        except Exception as e:
+            return {
+                "status": "error",
+                "ename": type(e).__name__,
+                "evalue": str(e),
+                "traceback": traceback.format_exc().splitlines(),
+            }
 
-            if not result.ok:
-                error_text = "\n".join(
-                    f"  {e.line}:{e.col} {e.message}" for e in result.errors
-                )
-                return self._error_reply(
-                    "CompileError",
-                    f"Compilation failed:\n{error_text}",
-                    [error_text],
-                )
+        if not getattr(result, "ok", True):
+            err_msgs = getattr(result, "errors", ["Compilation error"])
+            return {
+                "status": "error",
+                "ename": "CompileError",
+                "evalue": "\n".join(str(e) for e in err_msgs),
+                "traceback": [],
+            }
 
-            # Execute the transpiled Python
-            import io
-            from contextlib import redirect_stderr, redirect_stdout
+        python_src = getattr(result, "python_src", code)
 
-            stdout_buf = io.StringIO()
-            stderr_buf = io.StringIO()
+        if silent:
+            return {"status": "ok", "execution_count": self._execution_count}
 
-            try:
-                with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                    exec(result.python_src, self._namespace)
-            except Exception as exc:
-                tb = traceback.format_exc()
-                return self._error_reply(
-                    type(exc).__name__,
-                    str(exc),
-                    tb.splitlines(),
-                )
-
-            stdout_text = stdout_buf.getvalue()
-            stderr_text = stderr_buf.getvalue()
-
-            if stdout_text and not silent:
-                self._send_stream("stdout", stdout_text)
-            if stderr_text and not silent:
-                self._send_stream("stderr", stderr_text)
-
-            return self._ok_reply()
-
-        except Exception as exc:
+        try:
+            # Execute the compiled python source within the shared namespace
+            exec(python_src, self._namespace)
+            return {"status": "ok", "execution_count": self._execution_count}
+        except Exception as e:
             tb = traceback.format_exc()
-            return self._error_reply(
-                type(exc).__name__,
-                str(exc),
-                tb.splitlines(),
-            )
-
-    def do_complete(self, code: str, cursor_pos: int) -> dict:
-        """Provide tab completion."""
-        # Extract the word being completed
-        text = code[:cursor_pos]
-        # Find last word boundary
-        start = cursor_pos
-        while start > 0 and (text[start - 1].isalnum() or text[start - 1] == '_'):
-            start -= 1
-        prefix = text[start:cursor_pos]
-
-        if not prefix:
             return {
-                "status": "ok",
-                "matches": [],
-                "cursor_start": cursor_pos,
-                "cursor_end": cursor_pos,
+                "status": "error",
+                "ename": type(e).__name__,
+                "evalue": str(e),
+                "traceback": tb.splitlines(),
             }
 
-        matches = []
-        for kw in LATERALUS_KEYWORDS:
-            if kw.startswith(prefix):
-                matches.append(kw)
-        for bi in LATERALUS_BUILTINS:
-            if bi.startswith(prefix):
-                matches.append(bi)
-        # Also search the namespace
-        for name in self._namespace:
-            if name.startswith(prefix) and not name.startswith("_"):
-                matches.append(name)
+    def do_complete(self, code: str, cursor_pos: int) -> Dict[str, Any]:
+        # Extract word under cursor
+        line = code[:cursor_pos]
+        words = []
+        for w in LATERALUS_KEYWORDS + LATERALUS_BUILTINS + list(self._namespace.keys()):
+            words.append(w)
+
+        # Find current token
+        import re
+        match = re.search(r'([a-zA-Z_][a-zA-Z0-9_]*)$', line)
+        token = match.group(1) if match else ""
+
+        matches = [w for w in words if w.startswith(token)] if token else []
+        start = cursor_pos - len(token)
+        end = cursor_pos
 
         return {
-            "status": "ok",
-            "matches": sorted(set(matches)),
+            "matches": sorted(list(set(matches))),
             "cursor_start": start,
-            "cursor_end": cursor_pos,
+            "cursor_end": end,
+            "status": "ok",
         }
 
-    def do_inspect(self, code: str, cursor_pos: int,
-                   detail_level: int = 0) -> dict:
-        """Provide hover/inspection info."""
-        # Extract word at cursor
-        text = code[:cursor_pos]
-        start = cursor_pos
-        while start > 0 and (text[start - 1].isalnum() or text[start - 1] == '_'):
-            start -= 1
-        word = text[start:cursor_pos]
+    def do_inspect(self, code: str, cursor_pos: int, detail_level: int = 0) -> Dict[str, Any]:
+        line = code[:cursor_pos]
+        import re
+        match = re.search(r'([a-zA-Z_][a-zA-Z0-9_]*)$', line)
+        if not match:
+            return {"status": "ok", "data": {}, "found": False}
 
-        info = None
-        if word in LATERALUS_KEYWORDS:
-            info = f"**{word}** — LATERALUS keyword"
-        elif word in LATERALUS_BUILTINS:
-            info = f"**{word}** — LATERALUS built-in function"
-        elif word in self._namespace:
-            obj = self._namespace[word]
-            info = f"**{word}** : {type(obj).__name__} = {repr(obj)[:200]}"
+        name = match.group(1)
+        doc = f"Lateralus symbol: {name}"
+        if name in self._namespace:
+            doc = f"Value: {repr(self._namespace[name])}"
 
-        if info:
-            return {
-                "status": "ok",
-                "found": True,
-                "data": {"text/plain": info},
-            }
-        return {"status": "ok", "found": False, "data": {}}
-
-    def do_is_complete(self, code: str) -> dict:
-        """Check if a code cell is syntactically complete."""
-        stripped = code.strip()
-        if not stripped:
-            return {"status": "incomplete", "indent": ""}
-
-        # Quick heuristic: unbalanced braces
-        if stripped.count("{") > stripped.count("}"):
-            return {"status": "incomplete", "indent": "    "}
-        if stripped.count("(") > stripped.count(")"):
-            return {"status": "incomplete", "indent": "    "}
-
-        return {"status": "complete"}
-
-    # ── Helper methods ────────────────────────────────────────────────────
-
-    def _ok_reply(self) -> dict:
         return {
             "status": "ok",
-            "execution_count": self._exec_count,
-            "payload": [],
-            "user_expressions": {},
+            "found": True,
+            "data": {
+                "text/plain": doc,
+            },
         }
-
-    def _error_reply(self, ename: str, evalue: str,
-                     traceback_lines: List[str]) -> dict:
-        return {
-            "status": "error",
-            "execution_count": self._exec_count,
-            "ename": ename,
-            "evalue": evalue,
-            "traceback": traceback_lines,
-        }
-
-    def _send_stream(self, name: str, text: str) -> None:
-        """Send stream output. In full ipykernel, this uses send_response."""
-        # When running under ipykernel, this is overridden
-        if name == "stdout":
-            sys.stdout.write(text)
-        else:
-            sys.stderr.write(text)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# ipykernel integration (if available)
+# ipykernel subclass implementation
 # ─────────────────────────────────────────────────────────────────────────────
 
-_IpykernelKernel = None
-
+_IpykernelKernel = object
 try:
-    from ipykernel.kernelbase import Kernel as _IpykernelKernel
+    from ipykernel.kernelbase import Kernel
+    _IpykernelKernel = Kernel
 except ImportError:
     pass
 
 
-def _make_ipykernel_class():
-    """Dynamically create an ipykernel-compatible kernel class."""
-    if _IpykernelKernel is None:
+def _make_ipykernel_class() -> Any:
+    """Factory creating the IPython Kernel class if ipykernel is available."""
+    if _IpykernelKernel is object:
         return None
 
-    class LateralusIPyKernel(_IpykernelKernel):
-        implementation = LateralusKernel.implementation
-        implementation_version = LateralusKernel.implementation_version
-        language_info = LateralusKernel.language_info
-        banner = LateralusKernel.banner
+    class LateralusIPyKernel(_IpykernelKernel):  # type: ignore
+        implementation = "Lateralus"
+        implementation_version = "1.9.0"
+        language = KERNEL_LANGUAGE
+        language_version = "1.9"
+        language_info = {
+            "name": KERNEL_LANGUAGE,
+            "mimetype": KERNEL_MIMETYPE,
+            "file_extension": KERNEL_FILE_EXT,
+            "pygments_lexer": "python",
+            "codemirror_mode": KERNEL_CODEMIRROR,
+        }
+        banner = "LATERALUS v1.9 — Interactive Jupyter Kernel"
 
-        def __init__(self, **kwargs):
+        def __init__(self, **kwargs: Any) -> None:
             super().__init__(**kwargs)
-            self._ltl = LateralusKernel()
+            self._ltl = _JupyterLateralusREPL()
 
-        def do_execute(self, code, silent, store_history=True,
-                       user_expressions=None, allow_stdin=False):
-            reply = self._ltl.do_execute(
-                code, silent, store_history, user_expressions, allow_stdin
-            )
+        def do_execute(
+            self,
+            code: str,
+            silent: bool,
+            store_history: bool = True,
+            user_expressions: Optional[Dict[str, Any]] = None,
+            allow_stdin: bool = False,
+            *,
+            execution_count: Optional[int] = None,
+        ) -> Dict[str, Any]:
+            res = self._ltl.do_execute(code, silent=silent)
 
-            if reply["status"] == "error":
-                self.send_response(self.iopub_socket, "error", {
-                    "ename": reply["ename"],
-                    "evalue": reply["evalue"],
-                    "traceback": reply["traceback"],
-                })
-            else:
-                # Check if there was stdout
-                import io
-                from contextlib import redirect_stderr, redirect_stdout
-                stdout_buf = io.StringIO()
-                stderr_buf = io.StringIO()
+            if res["status"] == "error":
+                self.send_response(
+                    self.iopub_socket,
+                    "stream",
+                    {"name": "stderr", "text": res["evalue"] + "\n"}
+                )
+                return {
+                    "status": "error",
+                    "execution_count": self._ltl._execution_count,
+                    "ename": res.get("ename", "Error"),
+                    "evalue": res.get("evalue", ""),
+                    "traceback": res.get("traceback", []),
+                }
 
-                from .compiler import Target
-                compiler = self._ltl._get_compiler()
-                result = compiler.compile_source(code, target=Target.PYTHON)
+            return {
+                "status": "ok",
+                "execution_count": self._ltl._execution_count,
+                "payload": [],
+                "user_expressions": {},
+            }
 
-                if result.ok and result.python_src:
-                    try:
-                        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                            exec(result.python_src, self._ltl._namespace)
-                    except Exception:
-                        pass
-
-                    out = stdout_buf.getvalue()
-                    if out and not silent:
-                        self.send_response(self.iopub_socket, "stream", {
-                            "name": "stdout",
-                            "text": out,
-                        })
-
-            return reply
-
-        def do_complete(self, code, cursor_pos):
+        def do_complete(self, code: str, cursor_pos: int) -> Dict[str, Any]:
             return self._ltl.do_complete(code, cursor_pos)
 
-        def do_inspect(self, code, cursor_pos, detail_level=0, omit_sections=()):
+        def do_inspect(self, code: str, cursor_pos: int, detail_level: int = 0, omit_sections: Any = None) -> Dict[str, Any]:
             return self._ltl.do_inspect(code, cursor_pos, detail_level)
-
-        def do_is_complete(self, code):
-            return self._ltl.do_is_complete(code)
 
     return LateralusIPyKernel
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Entry point
+# Entry point (kernel runner)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def main():
-    """Entry point: either install kernel or start it."""
-    if len(sys.argv) > 1 and sys.argv[1] == "install":
-        user_flag = "--user" in sys.argv or "--system" not in sys.argv
-        dest = install_kernel(user=user_flag)
-        print(f"✓ LATERALUS Jupyter kernel installed → {dest}")
-        return
+def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description="Lateralus Jupyter Kernel")
+    parser.add_argument("--install", action="store_true", help="Install the kernel spec")
+    parser.add_argument("--user", action="store_true", default=True, help="Install for user")
+    parser.add_argument("-f", type=str, help="IPython connection file")
+    args = parser.parse_args()
 
-    # Start the kernel
-    IPyKernelClass = _make_ipykernel_class()
-    if IPyKernelClass is not None:
-        from ipykernel.kernelapp import IPKernelApp
-        IPKernelApp.launch_instance(kernel_class=IPyKernelClass)
-    else:
-        print("ipykernel is required to run the LATERALUS Jupyter kernel.")
-        print("Install it: pip install ipykernel")
-        print("Or install the kernel spec: python -m lateralus_lang jupyter install")
+    if args.install:
+        path = install_kernel(user=args.user)
+        print(f"Installed Lateralus Jupyter kernel to: {path}")
+        sys.exit(0)
+
+    klass = _make_ipykernel_class()
+    if klass is None:
+        print("Error: ipykernel is not installed. Run: pip install ipykernel", file=sys.stderr)
         sys.exit(1)
+
+    from ipykernel.kernelapp import IPKernelApp
+    IPKernelApp.launch_instance(kernel_class=klass)
 
 
 if __name__ == "__main__":
