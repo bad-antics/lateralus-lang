@@ -198,10 +198,40 @@ class LateralusLinter:
         if m:
             self.defined_vars[m.group(1)] = lineno
 
+    @staticmethod
+    def _strip_strings_and_comments(line: str) -> str:
+        """Replace string-literal contents and line comments with spaces."""
+        out = []
+        quote = None
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if quote:
+                if c == "\\" and i + 1 < len(line):
+                    out.append(" "); out.append(" "); i += 2; continue
+                if c == quote:
+                    quote = None
+                out.append(" ")
+            else:
+                if c in ("'", chr(34)):
+                    quote = c
+                    out.append(" ")
+                elif c == "/" and i + 1 < len(line) and line[i+1] == "/":
+                    break
+                else:
+                    out.append(c)
+            i += 1
+        return "".join(out)
+
+
     def _collect_usages(self, line: str):
         """Track variable and function usages."""
+        # Strip string literals and comments before extracting identifiers so
+        # a name appearing only inside a string is not counted as a use.
+        cleaned = self._strip_strings_and_comments(line)
+        cleaned = re.sub(r'//.*$', '', cleaned)
         # Simple identifier extraction
-        identifiers = set(re.findall(r"\b([a-zA-Z_]\w*)\b", line))
+        identifiers = set(re.findall(r"\b([a-zA-Z_]\w*)\b", cleaned))
         identifiers -= LATERALUS_KEYWORDS
         identifiers -= LATERALUS_BUILTINS
 
