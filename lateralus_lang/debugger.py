@@ -34,6 +34,7 @@ class Breakpoint:
     condition: Optional[str] = None
     hit_count: int = 0
     enabled: bool = True
+    condition_error: Optional[str] = None
 
     @property
     def id(self) -> str:
@@ -46,9 +47,14 @@ class Breakpoint:
         self.hit_count += 1
         if self.condition:
             try:
-                return bool(eval(self.condition, {}, locals_dict))
-            except Exception:
-                return True
+                result = bool(eval(self.condition, {}, locals_dict))
+                self.condition_error = None
+                return result
+            except Exception as exc:
+                # A condition that cannot be evaluated should not break on
+                # every hit; record the error so the user can see it.
+                self.condition_error = str(exc)
+                return False
         return True
 
 
