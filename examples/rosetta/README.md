@@ -23,6 +23,8 @@ reference and as discoverability ("Rosetta Code in X" searches).
 | Huffman Coding              | [`huffman.ltl`](huffman.ltl)                | trees + greedy                   |
 | JSON Mini Parser            | [`json_mini.ltl`](json_mini.ltl)            | recursive-descent parsing        |
 
+| Largest Rectangle in Histogram | [`largest_rectangle.ltl`](largest_rectangle.ltl) | monotonic stack, linear time |
+
 ## Verifying
 
 Every file ends with `main()` that exercises the reference answer. No
