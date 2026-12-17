@@ -1049,10 +1049,13 @@ class LateralusLSP:
         edits = []
         for i, ln in enumerate(doc.lines):
             for m in _re.finditer(r"\b" + _re.escape(old_name) + r"\b", ln):
+                # LSP character offsets default to UTF-16 code units.
+                start_col = len(ln[:m.start()].encode("utf-16-le", "surrogatepass")) // 2
+                end_col = len(ln[:m.end()].encode("utf-16-le", "surrogatepass")) // 2
                 edits.append({
                     "range": {
-                        "start": {"line": i, "character": m.start()},
-                        "end": {"line": i, "character": m.end()},
+                        "start": {"line": i, "character": start_col},
+                        "end": {"line": i, "character": end_col},
                     },
                     "newText": new_name,
                 })
