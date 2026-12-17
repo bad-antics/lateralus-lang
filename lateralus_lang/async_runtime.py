@@ -456,9 +456,15 @@ def run_with_timeout(fn: Callable, timeout: float, *args, **kwargs) -> TaskResul
                 value=value,
                 elapsed_ms=elapsed,
             )
-        except TimeoutError:
-            future.cancel()
+        except TimeoutError as exc:
             elapsed = (time.perf_counter() - start) * 1000
+            if future.done():
+                # The function itself raised TimeoutError — it's a normal
+                # failure, not a timeout of our future. Preserve the original
+                # exception rather than fabricating an "exceeded" error.
+                return TaskResult(status=TaskStatus.FAILED, error=exc,
+                                  elapsed_ms=elapsed)
+            future.cancel()
             return TaskResult(
                 status=TaskStatus.CANCELLED,
                 elapsed_ms=elapsed,
