@@ -14,6 +14,7 @@ from lateralus_lang.math_engine import (
     bisection,
     correlation,
     derivative,
+    gradient,
     dual_exp,
     dual_sin,
     linear_regression,
@@ -235,6 +236,29 @@ class TestDual:
         result = dual_sin(x)
         assert result.val == pytest.approx(0.0)
         assert result.dot == pytest.approx(1.0)  # cos(0) = 1
+
+    def test_pow_constant_exponent(self):
+        # regression: the conditional expressions in Dual.__pow__ used to bind
+        # looser than "+", so every constant-exponent derivative came back 0.0
+        assert derivative(lambda x: x ** 2, 3.0) == pytest.approx(6.0)
+        assert derivative(lambda x: x ** 3, 2.0) == pytest.approx(12.0)
+        x = Dual(3.0, 1.0)
+        assert (x ** 2).dot == pytest.approx(6.0)
+
+    def test_pow_variable_exponent(self):
+        # d/dx x**x at x=2 = 2**2 * (ln 2 + 1)
+        x = Dual(2.0, 1.0)
+        assert (x ** x).dot == pytest.approx(4.0 * (math.log(2.0) + 1.0))
+
+    def test_gradient_pow(self):
+        grad = gradient(lambda a, b: a ** 2 + b ** 2, [3.0, 4.0])
+        assert grad[0] == pytest.approx(6.0)
+        assert grad[1] == pytest.approx(8.0)
+
+    def test_pow_zero_base(self):
+        # at x = 0 the exponent path has no log; x**1 differentiates to 1
+        assert (Dual(0.0, 1.0) ** 1).dot == pytest.approx(1.0)
+        assert (Dual(0.0, 1.0) ** 2).dot == pytest.approx(0.0)
 
     def test_dual_exp(self):
         # d/dx(exp(x)) = exp(x)
