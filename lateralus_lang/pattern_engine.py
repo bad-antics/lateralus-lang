@@ -217,11 +217,19 @@ def match_pattern(value: Any, pattern: Pattern) -> MatchResult:
     # --- Range pattern ----------------------------------------------------
     if kind == PatternKind.RANGE:
         start, end, inclusive = pattern.value
-        if value < start:
+        # A range of numeric bounds only matches numeric values. Comparing
+        # unrelated types (str/None/list vs int) raises TypeError; treat that
+        # as a non-match instead of letting it escape to the caller.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             return MATCH_FAILURE
-        if inclusive and value > end:
-            return MATCH_FAILURE
-        if not inclusive and value >= end:
+        try:
+            if value < start:
+                return MATCH_FAILURE
+            if inclusive and value > end:
+                return MATCH_FAILURE
+            if not inclusive and value >= end:
+                return MATCH_FAILURE
+        except TypeError:
             return MATCH_FAILURE
         return MATCH_SUCCESS
 
