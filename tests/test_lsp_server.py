@@ -375,6 +375,27 @@ class TestReferences:
         refs = get_references(doc, 0, 4, include_decl=False)
         assert len(refs) == 0  # Only decl, excluded
 
+    def test_filter_is_independent_of_the_selected_use(self):
+        doc = self._doc("  let mut count = 4\nprintln(count)\nprintln(count)")
+        for line, col in ((0, 11), (1, 9), (2, 9)):
+            uses = get_references(doc, line, col, include_decl=False)
+            assert [ref["range"]["start"] for ref in uses] == [
+                {"line": 1, "character": 8}, {"line": 2, "character": 8},
+            ]
+            assert len(get_references(doc, line, col, include_decl=True)) == 3
+
+    def test_recursive_use_on_declaration_line_is_retained(self):
+        doc = self._doc("pub async fn repeat() { repeat() }")
+        refs = get_references(doc, 0, 26, include_decl=False)
+        assert [ref["range"] for ref in refs] == [
+            {"start": {"line": 0, "character": 24}, "end": {"line": 0, "character": 30}},
+        ]
+
+    def test_selected_use_without_a_local_declaration_is_retained(self):
+        doc = self._doc("println(1)\nprintln(2)")
+        refs = get_references(doc, 0, 2, include_decl=False)
+        assert [ref["range"]["start"]["line"] for ref in refs] == [0, 1]
+
     def test_function_references(self):
         doc = self._doc("fn greet() {}\ngreet()\ngreet()")
         refs = get_references(doc, 0, 3)

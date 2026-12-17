@@ -620,8 +620,18 @@ def get_references(doc: TextDocument, line: int, character: int,
     pattern = re.compile(rf"\b{re.escape(word)}\b")
 
     for i, text in enumerate(doc.lines):
+        # The request position identifies the spelling to search for. Only the
+        # name captured by a declaration should be omitted, even if a use
+        # appears on that same line (for example a recursive function call).
+        declaration = None
+        if not include_decl:
+            for name_pattern in (_RE_FN, _RE_STRUCT, _RE_ENUM, _RE_TRAIT,
+                                 _RE_TYPE, _RE_LET, _RE_CONST, _RE_IMPORT):
+                declaration = name_pattern.match(text)
+                if declaration:
+                    break
         for m in pattern.finditer(text):
-            if not include_decl and i == line and m.start() <= character < m.end():
+            if declaration and m.span() == declaration.span(2):
                 continue
             refs.append({
                 "uri": doc.uri,
