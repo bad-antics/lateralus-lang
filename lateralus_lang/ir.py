@@ -823,8 +823,17 @@ class SemanticAnalyzer(ASTVisitor):
                 self._emit(IROp.ADD, dest=new_tmp, src1=result_tmp,
                            src2=str_tmp, span=node.span)
                 result_tmp = new_tmp
-            # expr parts: we store as a comment (full parsing would require
-            # re-lexing the fragment, which is deferred to the runtime)
+            else:
+                # The IR/bytecode path does not evaluate interpolation
+                # expressions (they are source fragments, not AST nodes).
+                # Warn instead of silently dropping the value, which produced
+                # a string missing the interpolated content with no signal.
+                self._warn(
+                    "IR backend does not evaluate interpolated expression "
+                    f"{{{val}}}; use the Python/JS backend or explicit "
+                    "string concatenation",
+                    node.span,
+                )
         return result_tmp
 
     def visit_RangeExpr(self, node) -> str:
