@@ -134,8 +134,8 @@ class Pattern:
         return Pattern(PatternKind.TYPE, name=type_name)
 
     @staticmethod
-    def regex_pat(pattern: str) -> "Pattern":
-        compiled = re.compile(pattern)
+    def regex_pat(pattern: str, flags: int = 0) -> "Pattern":
+        compiled = re.compile(pattern, flags)
         return Pattern(PatternKind.REGEX, value=compiled)
 
     @staticmethod
@@ -615,7 +615,12 @@ class PatternParser:
         flags_str = ""
         while self._pos < len(self._source) and self._source[self._pos].isalpha():
             flags_str += self._advance()
-        return Pattern.regex_pat("".join(buf))
+        flag_map = {"i": re.IGNORECASE, "m": re.MULTILINE,
+                    "s": re.DOTALL, "x": re.VERBOSE, "a": re.ASCII}
+        flags = 0
+        for ch in flags_str:
+            flags |= flag_map.get(ch, 0)
+        return Pattern.regex_pat("".join(buf), flags)
 
     def _parse_ident(self) -> str:
         start = self._pos
