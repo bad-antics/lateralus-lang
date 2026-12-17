@@ -613,7 +613,10 @@ class BehaviorSubject(Subject[T]):
 
     def subscribe(self, on_next=None, on_error=None, on_complete=None) -> Subscription:
         sub = super().subscribe(on_next, on_error, on_complete)
-        if on_next:
+        # A completed Subject only signals on_complete to late subscribers
+        # (handled by super()). Replaying the latest value after completion
+        # violates RxJS semantics, so guard the replay.
+        if on_next and not self._completed and not self._error:
             on_next(self._latest)
         return sub
 
