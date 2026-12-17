@@ -171,6 +171,23 @@ class TestODESolvers:
         assert times == [start + i * ((end - start) / 8) for i in range(9)]
         assert values[-1] == pytest.approx(end - start)
 
+    @pytest.mark.parametrize("interval, expected", [((1e16, 1e16 + 8), 32), ((1e16 + 8, 1e16), -32)])
+    @pytest.mark.parametrize("system", [False, True])
+    def test_rk4_stage_times_follow_grid(self, interval, expected, system):
+        calls = []
+
+        def slope(t, y):
+            calls.append(t)
+            return [t - 1e16] if system else t - 1e16
+
+        if system:
+            times, values = solve_ode_system(slope, [0.0], interval, 8)
+        else:
+            times, values = solve_ode(slope, 0.0, interval, 8)
+
+        assert calls[3::4] == times[1:]
+        assert (values[-1][0] if system else values[-1]) == pytest.approx(expected, rel=0, abs=1e-12)
+
     def test_system_grid_reaches_end_at_large_times(self):
         start, end = 1e16, 1e16 + 8
         times, values = solve_ode_system(lambda t, y: [1.0], [0.0], (start, end), 8)
