@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Pettitt change-point statistic implementation in Python and Lateralus support.
+Handles tied observations using doubled midranks and reports the earliest maximizing split.
+"""
+
+from typing import List, Tuple
+
+def pettitt_test_python(x: List[int]) -> Tuple[int, int]:
+    """
+    Computes the Pettitt change-point test statistic for a time series x.
+    Uses doubled midranks to handle ties.
+    Returns (best_split_index, max_abs_U) where split_index is 1-based index (1 <= t < n).
+    For [1, 1, 1, 4, 4, 4], expected split is after observation 3 with |U| = 9.
+    """
+    n = len(x)
+    if n < 2:
+        return (0, 0)
+
+    # Sort values to compute ranks/midranks
+    # To handle integer arithmetic, we use doubled ranks (2 * rank).
+    # If values are tied, they share the average of their 1-based ranks,
+    # multiplied by 2, which gives an integer: sum of 1-based positions.
+    indexed = sorted((val, i) for i, val in enumerate(x))
+    
+    # Compute doubled midranks assigned back to original indices
+    doubled_midranks = [0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j < n and indexed[j][0] == indexed[i][0]:
+            j += 1
+        # Tie group from i to j-1
+        # 1-based ranks for this group range from i+1 to j
+        # Sum of 1-based ranks = (i + 1 + j) * (j - i) // 2
+        # Doubled sum of ranks = (i + 1 + j) * (j - i)
+        rank_sum_doubled = (i + 1 + j) * (j - i)
+        avg_doubled_rank = rank_sum_doubled // (j - i) # which is i + 1 + j, wait:
+        # Let's check: for group of size 1 at i=0: (0 + 1 + 1)*1 = 2. Avg doubled = 2. Correct (rank 1 -> doubled 2).
+        # For group of size 3 for [1,1,1]: i=0, j=3. rank_sum_doubled = (0 + 1 + 3) * 3 = 12. 
+        # Divided by group size (3) = 4. Wait, 1-based ranks are 1, 2, 3 -> sum = 6 -> doubled sum = 12 -> avg doubled rank = 4.
+        # Average 1-based rank is 2, doubled is 4. Correct!
+        
+        for k in range(i, j):
+            orig_idx = indexed[k][1]
+            doubled_midranks[orig_idx] = rank_sum_doubled // (j - i)
+        i = j
+
+    # Compute U_t statistics
+    # U_t = sum_{i=1}^t sum_{j=t+1}^n sgn(x_i - x_j)
+    # Using Mann-Whitney form with doubled ranks:
+    # U_t = 2 * sum_{i=1}^t R_i - t(n + 1)
+    # Let's verify for [1, 1, 1, 4, 4, 4]: n=6.
+    # Sorted/midranks:
+    # x = [1, 1, 1, 4, 4, 4]
+    # ranks (1-based): [2, 2, 2, 5, 5, 5] (Wait, avg rank for first three is (1+2+3)/3 = 2. For last three is (4+5+6)/3 = 5).
+    # doubled midranks: [4, 4, 4, 10, 10, 10].
+    
+    max_u = -1
+    best_t = 1
+    
+    running_doubled_rank_sum = 0
+    for t in range(1, n):
+        running_doubled_rank_sum += doubled_midranks[t - 1]
+        # U_t formula with doubled midranks:
+        # Sum of ranks for first t elements is running_doubled_rank_sum / 2.
+        # U_t = 2 * (sum_{i=1}^t R_i) - t(n + 1) in standard terms.
+        # Here running_doubled_rank_sum IS 2 * sum_{i=1}^t R_i!
+        # So U_t = running_doubled_rank_sum - t * (n + 1)
+        u_t = running_doubled_rank_sum - t * (n + 1)
+        abs_u = abs(u_t)
+        
+        if abs_u > max_u:
+            max_u = abs_u
+            best_t = t
+
+    return (best_t, max_u)
+
+
+if __name__ == "__main__":
+    test_data = [1, 1, 1, 4, 4, 4]
+    split, u = pettitt_test_python(test_data)
+    print(f"Data: {test_data}")
+    print(f"Pettitt split after index: {split}, |U| = {u}")
+--- Pettitt change-point statistic in Lateralus
+fn pettitt_test(x: list[int]) -> (int, int) {
+    let n = x.len()
+    if n < 2 {
+        return (0, 0)
+    }
+
+    let mut doubled_midranks = [0; n]
+    let mut i = 0
+    while i < n {
+        let mut j = i
+        while j < n and x[j] == x[i] {
+            let j = j + 1
+        }
+        let rank_sum_doubled = (i + 1 + j) * (j - i)
+        let avg_doubled = rank_sum_doubled / (j - i)
+        let mut k = i
+        while k < j {
+            doubled_midranks[k] = avg_doubled
+            let k = k + 1
+        }
+        let i = j
+    }
+
+    let mut max_u = 0
+    let mut best_t = 1
+    let mut running_sum = 0
+    let mut t = 1
+    while t < n {
+        let running_sum = running_sum + doubled_midranks[t - 1]
+        let u_t = running_sum - t * (n + 1)
+        let abs_u = if u_t < 0 { 0 - u_t } else { u_t }
+        if abs_u > max_u {
+            let max_u = abs_u
+            let best_t = t
+        }
+        let t = t + 1
+    }
+    return (best_t, max_u)
+}
