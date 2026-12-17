@@ -999,7 +999,10 @@ class SemanticAnalyzer(ASTVisitor):
     def visit_PipelineAssign(self, node) -> None:
         val = node.value.accept(self)
         target = node.target.accept(self)
-        self._emit(IROp.STORE, dest=target, src1=val, span=node.span)
+        # Pipeline assignment `x |>= expr` is sugar for `x = x |> expr`;
+        # the value expression already yields the piped result, so a plain
+        # COPY into the target is all that is needed. IROp has no STORE.
+        self._emit(IROp.COPY, dest=target, src1=val, span=node.span)
 
     def visit_SpreadExpr(self, node) -> str:
         val = node.value.accept(self)
