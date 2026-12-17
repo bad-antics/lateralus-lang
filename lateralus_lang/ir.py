@@ -529,8 +529,12 @@ class SemanticAnalyzer(ASTVisitor):
         cond_label  = self._builder.new_label("fcond")
         body_label  = self._builder.new_label("fbody")
         after_label = self._builder.new_label("fafter")
+        incr_label  = self._builder.new_label("fincr")
         self._break_labels.append(after_label)
-        self._continue_labels.append(cond_label)
+        # `continue` in a for loop must run the index increment before
+        # re-testing the condition; jumping to cond_label would skip it and
+        # loop forever on the same element.
+        self._continue_labels.append(incr_label)
 
         self._emit(IROp.LOAD_IMM, dest=idx_tmp, src1=0)
         self._emit(IROp.JMP, dest=cond_label)
@@ -554,6 +558,11 @@ class SemanticAnalyzer(ASTVisitor):
         self._scope.define(sym)
         node.body.accept(self)
         self._pop_scope()
+        self._emit(IROp.JMP, dest=incr_label)
+
+        incr_bb = self._new_bb(incr_label)
+        self._current_bb = incr_bb
+        self._emit(IROp.LABEL, dest=incr_label)
         self._emit(IROp.ADD, dest=idx_tmp, src1=idx_tmp, src2=1)
         self._emit(IROp.JMP, dest=cond_label)
 
