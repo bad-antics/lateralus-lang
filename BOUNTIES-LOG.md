@@ -20,3 +20,8 @@
 | #1662 crc · #1779 blake2s · #1933 algorithms · #1664 time | $25 each | **PR #2119** |
 | #1617 csv | $25 | **PR #2120** |
 | #1610 io | $25 | claimed — runnable example blocked on io shims in runner (noted on issue) |
+
+| #1651 ldap · #1647 quic · #1643 saml · #1639 oauth2 · #1641 oidc | $25 each | **PR #2122** |
+| #2121 — `import statistics` silent Python-shadow bug report | $10 | **filed 2026-12-17** |
+
+**Running total: $935 submitted** — 25 tutorials ($625) + wasm #2089 ($300) + statistics bug ($10). PAYMENTS=0 (honest: nothing settled yet; lateralus pays 14d after merge, weekly).
