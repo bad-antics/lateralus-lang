@@ -328,17 +328,15 @@ class TestOpcodeMetadata:
 
 class TestStringOps:
     def test_str_cat(self):
-        # Build manually: VM reads PUSH_STR with 2-byte indices,
-        # but assembler emits 4-byte — known encoding mismatch.
+        # PUSH_STR uses a 4-byte big-endian string-table index (as emitted
+        # by the assembler and documented in opcodes.py).
         bc = Bytecode()
         idx_a = bc.intern_string("hello ")
         idx_b = bc.intern_string("world")
         bc.emit_u8(int(Op.PUSH_STR))
-        bc.emit_u8((idx_a >> 8) & 0xFF)
-        bc.emit_u8(idx_a & 0xFF)
+        bc.emit_u32(idx_a)
         bc.emit_u8(int(Op.PUSH_STR))
-        bc.emit_u8((idx_b >> 8) & 0xFF)
-        bc.emit_u8(idx_b & 0xFF)
+        bc.emit_u32(idx_b)
         bc.emit_u8(int(Op.STR_CAT))
         bc.emit_u8(int(Op.HALT))
         vm = _run(bc)
