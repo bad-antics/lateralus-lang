@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -398,11 +399,727 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
-def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
+# --- Stdlib Signature Index -------------------------------------------
+
+_RE_STDLIB_FN_START = re.compile(
+    r"^\s*(?:(?P<pub>pub)\s+)?(?:(?P<async>async)\s+)?fn\s+"
+    r"(?P<name>[A-Za-z_]\w*)\s*(?P<rest>.*)$"
+)
+_RE_PUB_FN_DETECT = re.compile(r"^\s*pub\s+(?:async\s+)?fn\s+[A-Za-z_]\w*\s*[<(]", re.MULTILINE)
+_RE_DECORATIVE_LINE = re.compile(r"^[\s\-=*~_/\u2500-\u257f]+$")
+_RE_EXPORTED_HEADER = re.compile(r"^Exported Function:\s*\w+\s*$", re.IGNORECASE)
+_RE_MODULE_DECL = re.compile(r"^\s*module\s+([A-Za-z_][\w.]*)\s*(\{)?")
+_RE_IMPL_DECL = re.compile(r"^\s*impl\s+([A-Za-z_]\w*)\b.*\{")
+_RE_IMPORT_FROM = re.compile(
+    r"^\s*from\s+([A-Za-z_][\w.:]*)\s+import\s+(.+)$"
+)
+_RE_IMPORT_BRACES = re.compile(
+    r"^\s*import\s+\{([^}]+)\}\s+from\s+([A-Za-z_][\w.:]*)"
+)
+_RE_IMPORT_MOD = re.compile(
+    r'\bimport\s+"?([A-Za-z_][\w.:]*)"?(?:\s+as\s+([A-Za-z_]\w*))?'
+)
+
+
+@dataclass(frozen=True)
+class StdlibFunction:
+    """Metadata for a public function parsed from a stdlib .ltl module."""
+
+    name: str
+    module: str
+    signature: str
+    doc: str = ""
+
+    def format_hover(self, also_in: Optional[list[str]] = None) -> dict:
+        """Format this stdlib function as an LSP Markdown hover response."""
+        parts = [f"```lateralus\n{self.signature}\n```"]
+        if self.doc:
+            parts.append(self.doc)
+        mod_note = f"*stdlib.{self.module}*"
+        if also_in:
+            others = ", ".join(f"`stdlib.{m}`" for m in also_in[:5])
+            if len(also_in) > 5:
+                others += f", +{len(also_in) - 5} more"
+            mod_note += f" (also in {others})"
+        parts.append(mod_note)
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": "\n\n".join(parts),
+            },
+        }
+
+
+def _normalize_module_path(qualifier: str) -> str:
+    """Normalize a module qualifier (e.g. 'stdlib.math' or 'std::time::tz')."""
+    mod = qualifier.replace("::", ".").strip(".")
+    if mod.startswith("stdlib."):
+        mod = mod[len("stdlib."):]
+    elif mod.startswith("std."):
+        mod = mod[len("std."):]
+    return mod
+
+
+def _strip_line_comment(line: str) -> str:
+    """Strip trailing '//' or '--' comments outside of string literals."""
+    if "//" not in line and "--" not in line:
+        return line
+    in_str: Optional[str] = None
+    escaped = False
+    i = 0
+    length = len(line)
+    while i < length:
+        ch = line[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+            elif line[i:i + 2] in ("//", "--"):
+                return line[:i]
+        i += 1
+    return line
+
+
+def _normalize_signature(raw: str) -> str:
+    """Collapse multi-line whitespace outside string literals into clean single spaces."""
+    out: list[str] = []
+    in_str: Optional[str] = None
+    escaped = False
+    prev_space = False
+    for ch in raw.strip():
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+                prev_space = False
+                out.append(ch)
+            elif ch.isspace():
+                if not prev_space:
+                    out.append(" ")
+                    prev_space = True
+            else:
+                prev_space = False
+                out.append(ch)
+    res = "".join(out).strip()
+    res = re.sub(r"\(\s+", "(", res)
+    res = re.sub(r"\s+\)", ")", res)
+    res = re.sub(r"\s+,", ",", res)
+    res = re.sub(r",\s*\)", ")", res)
+    return res
+
+
+def _extract_doc_above(lines: list[str], fn_line: int) -> str:
+    """Extract the first docstring or doc-comment line directly above fn_line."""
+    idx = fn_line - 1
+    while idx >= 0:
+        s = lines[idx].strip()
+        if s.startswith("@") or s.startswith("#["):
+            idx -= 1
+        else:
+            break
+    if idx < 0:
+        return ""
+
+    stripped = lines[idx].strip()
+    if not stripped:
+        return ""
+
+    # Block comments: /** ... */ or /* ... */
+    if stripped.endswith("*/"):
+        block: list[str] = []
+        while idx >= 0:
+            s = lines[idx].strip()
+            block.append(s)
+            if "/*" in s:
+                break
+            idx -= 1
+        block.reverse()
+        for entry in block:
+            cleaned = re.sub(r"^/\*+\s*|\s*\*+/$|^\*+\s?", "", entry).strip()
+            if (
+                cleaned
+                and not _RE_DECORATIVE_LINE.match(cleaned)
+                and not cleaned.startswith("@")
+            ):
+                return cleaned
+        return ""
+
+    # Contiguous line comments: ///, //, or --
+    if stripped.startswith("///"):
+        prefix = "///"
+    elif stripped.startswith("//"):
+        prefix = "//"
+    elif stripped.startswith("--"):
+        prefix = "--"
+    else:
+        return ""
+
+    comment_lines: list[str] = []
+    while idx >= 0:
+        s = lines[idx].strip()
+        if prefix == "///":
+            if s.startswith("///"):
+                comment_lines.append(s[3:].strip())
+                idx -= 1
+            else:
+                break
+        elif prefix == "//":
+            if s.startswith("//") and not s.startswith("///"):
+                comment_lines.append(s[2:].strip())
+                idx -= 1
+            else:
+                break
+        else:
+            if s.startswith("--"):
+                comment_lines.append(s[2:].strip())
+                idx -= 1
+            else:
+                break
+
+    comment_lines.reverse()
+    for line_text in comment_lines:
+        if (
+            not line_text
+            or _RE_DECORATIVE_LINE.match(line_text)
+            or _RE_EXPORTED_HEADER.match(line_text)
+        ):
+            continue
+        return line_text
+    return ""
+
+
+def _extract_body_docstring(lines: list[str], start_line: int) -> str:
+    """Extract the first line of a triple-quoted docstring at the start of a fn body."""
+    if start_line >= len(lines):
+        return ""
+    first = lines[start_line].strip()
+    if not first.startswith('"""'):
+        return ""
+    rest = first[3:]
+    if '"""' in rest:
+        return rest.split('"""', 1)[0].strip()
+    if rest.strip():
+        return rest.strip()
+    idx = start_line + 1
+    while idx < len(lines):
+        t = lines[idx].strip()
+        if t.startswith('"""'):
+            return ""
+        if t:
+            return t.split('"""', 1)[0].strip()
+        idx += 1
+    return ""
+
+
+def _count_braces(code: str) -> tuple[int, int]:
+    """Count opening and closing braces in code outside string literals."""
+    if "{" not in code and "}" not in code:
+        return 0, 0
+    opens = 0
+    closes = 0
+    in_str: Optional[str] = None
+    escaped = False
+    for ch in code:
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+            elif ch == "{":
+                opens += 1
+            elif ch == "}":
+                closes += 1
+    return opens, closes
+
+
+def _parse_stdlib_source_with_aliases(
+    source: str,
+    module: str,
+) -> tuple[list[StdlibFunction], list[str]]:
+    """Parse public function signatures and module/impl aliases from Lateralus source."""
+    lines = source.splitlines()
+    has_pub_fn = bool(_RE_PUB_FN_DETECT.search(source))
+    functions: list[StdlibFunction] = []
+    aliases: list[str] = []
+
+    brace_depth = 0
+    in_module_block = False
+    in_impl_block = False
+    in_block_comment = False
+    in_triple_str = False
+    in_python_block = False
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        if in_block_comment:
+            if "*/" in line:
+                in_block_comment = False
+            i += 1
+            continue
+
+        if in_python_block:
+            if stripped.startswith('")'):
+                in_python_block = False
+            i += 1
+            continue
+
+        if in_triple_str:
+            if '"""' in line:
+                in_triple_str = False
+            i += 1
+            continue
+
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_block_comment = True
+            i += 1
+            continue
+
+        if '@python("' in line and not stripped.endswith('")'):
+            in_python_block = True
+            i += 1
+            continue
+
+        if '"""' in line:
+            if line.count('"""') % 2 == 1:
+                in_triple_str = True
+            i += 1
+            continue
+
+        allowed_depth = (brace_depth == 0) or (
+            brace_depth == 1 and (in_module_block or in_impl_block)
+        )
+
+        m = _RE_STDLIB_FN_START.match(line) if allowed_depth else None
+        if m and m.group("rest").lstrip().startswith(("(", "<")):
+            is_pub = m.group("pub") is not None
+            name = m.group("name")
+            if has_pub_fn or in_impl_block:
+                include = is_pub
+            else:
+                include = not name.startswith("_") and name != "main"
+
+            sig_parts: list[str] = []
+            paren_depth = 0
+            angle_depth = 0
+            bracket_depth = 0
+            seen_open_paren = False
+            seen_close_paren = False
+            found_end = False
+            end_line = i
+
+            for j in range(i, min(n, i + 25)):
+                code_part = _strip_line_comment(lines[j])
+                in_str: Optional[str] = None
+                escaped = False
+                cut: Optional[int] = None
+                for k, ch in enumerate(code_part):
+                    if in_str:
+                        if escaped:
+                            escaped = False
+                        elif ch == "\\":
+                            escaped = True
+                        elif ch == in_str:
+                            in_str = None
+                        continue
+                    if ch in ('"', "'"):
+                        in_str = ch
+                        continue
+                    if ch == "<" and not seen_open_paren:
+                        angle_depth += 1
+                    elif ch == ">" and not seen_open_paren and angle_depth > 0:
+                        angle_depth -= 1
+                    elif ch == "(" and angle_depth == 0:
+                        seen_open_paren = True
+                        paren_depth += 1
+                    elif ch == ")" and seen_open_paren:
+                        paren_depth -= 1
+                        if paren_depth == 0:
+                            seen_close_paren = True
+                    elif ch == "[":
+                        bracket_depth += 1
+                    elif ch == "]" and bracket_depth > 0:
+                        bracket_depth -= 1
+                    elif (
+                        ch == "{"
+                        and seen_close_paren
+                        and paren_depth == 0
+                        and bracket_depth == 0
+                    ):
+                        cut = k
+                        found_end = True
+                        break
+                    elif (
+                        ch == ":"
+                        and seen_close_paren
+                        and paren_depth == 0
+                        and bracket_depth == 0
+                        and code_part[k:].strip() == ":"
+                    ):
+                        cut = k
+                        found_end = True
+                        break
+
+                if cut is not None:
+                    sig_parts.append(code_part[:cut])
+                    end_line = j
+                    break
+
+                sig_parts.append(code_part)
+                end_line = j
+                if seen_close_paren and paren_depth == 0 and bracket_depth == 0:
+                    rest_stripped = code_part.rstrip()
+                    if not rest_stripped.endswith(("->", ",", "where")):
+                        nxt = lines[j + 1].strip() if j + 1 < n else ""
+                        if not nxt.startswith(("->", "where", "{")):
+                            found_end = True
+                            break
+
+            if found_end and seen_close_paren and include:
+                sig = _normalize_signature(" ".join(sig_parts))
+                doc = _extract_doc_above(lines, i)
+                if not doc:
+                    doc = _extract_body_docstring(lines, end_line + 1)
+                functions.append(
+                    StdlibFunction(
+                        name=name,
+                        module=module,
+                        signature=sig,
+                        doc=doc,
+                    )
+                )
+
+            for j in range(i, end_line + 1):
+                opens, closes = _count_braces(_strip_line_comment(lines[j]))
+                brace_depth = max(0, brace_depth + opens - closes)
+                if brace_depth == 0:
+                    in_module_block = False
+                    in_impl_block = False
+            i = end_line + 1
+            continue
+
+        code = _strip_line_comment(line)
+        if brace_depth == 0:
+            mod_m = _RE_MODULE_DECL.match(code)
+            if mod_m:
+                decl_mod = _normalize_module_path(mod_m.group(1))
+                if decl_mod and decl_mod != module:
+                    aliases.append(decl_mod)
+                if mod_m.group(2) == "{":
+                    in_module_block = True
+            else:
+                impl_m = _RE_IMPL_DECL.match(code)
+                if impl_m:
+                    aliases.append(impl_m.group(1))
+                    in_impl_block = True
+
+        opens, closes = _count_braces(code)
+        if opens or closes:
+            brace_depth = max(0, brace_depth + opens - closes)
+            if brace_depth == 0:
+                in_module_block = False
+                in_impl_block = False
+
+        i += 1
+
+    return functions, aliases
+
+
+def parse_stdlib_source(source: str, module: str) -> list[StdlibFunction]:
+    """Parse all public function signatures and doc lines from a stdlib .ltl source."""
+    functions, _aliases = _parse_stdlib_source_with_aliases(source, module)
+    return functions
+
+
+def parse_stdlib_file(path: Path, stdlib_root: Optional[Path] = None) -> list[StdlibFunction]:
+    """Parse all public function signatures and doc lines from a stdlib .ltl file."""
+    if stdlib_root is not None:
+        try:
+            rel = path.relative_to(stdlib_root).with_suffix("")
+            module = ".".join(rel.parts)
+        except ValueError:
+            module = path.stem
+    else:
+        module = path.stem
+    source = path.read_text(encoding="utf-8")
+    return parse_stdlib_source(source, module)
+
+
+def find_stdlib_dir() -> Optional[Path]:
+    """Locate the LATERALUS stdlib directory on disk."""
+    candidates = [
+        Path(__file__).resolve().parent.parent / "stdlib",
+        Path(sys.prefix) / "share" / "lateralus" / "stdlib",
+        Path.cwd() / "stdlib",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+@dataclass
+class StdlibIndex:
+    """In-memory index of public stdlib functions parsed from stdlib/*.ltl."""
+
+    by_qualified: dict[tuple[str, str], StdlibFunction] = field(default_factory=dict)
+    by_name: dict[str, list[StdlibFunction]] = field(default_factory=dict)
+    by_prefixed: dict[str, StdlibFunction] = field(default_factory=dict)
+    module_aliases: dict[str, str] = field(default_factory=dict)
+    modules: set[str] = field(default_factory=set)
+
+    def add(self, fn: StdlibFunction) -> None:
+        """Register a parsed stdlib function in the index."""
+        self.modules.add(fn.module)
+        key = (fn.module, fn.name)
+        if key not in self.by_qualified:
+            self.by_qualified[key] = fn
+            self.by_name.setdefault(fn.name, []).append(fn)
+            prefixed = f"{fn.module.replace('.', '_')}_{fn.name}"
+            if prefixed not in self.by_prefixed:
+                self.by_prefixed[prefixed] = fn
+
+    def register_alias(self, alias: str, module: str) -> None:
+        """Map an alternate module or owner name (e.g. 'JSON') to a module."""
+        if alias and alias not in self.module_aliases:
+            self.module_aliases[alias] = module
+
+    def resolve_module(self, qualifier: str) -> Optional[str]:
+        """Resolve a qualifier string to a known stdlib module name."""
+        mod = _normalize_module_path(qualifier)
+        if mod in self.modules:
+            return mod
+        if mod in self.module_aliases:
+            return self.module_aliases[mod]
+        lower = mod.lower()
+        if lower in self.modules:
+            return lower
+        return None
+
+    def lookup_qualified(self, qualifier: str, name: str) -> Optional[StdlibFunction]:
+        """Look up a function by module qualifier and function name."""
+        mod = self.resolve_module(qualifier)
+        if mod is None:
+            return None
+        return self.by_qualified.get((mod, name))
+
+    def lookup_name(
+        self,
+        name: str,
+        preferred_modules: Optional[list[str]] = None,
+    ) -> list[StdlibFunction]:
+        """Look up functions by plain name, optionally prioritizing imported modules."""
+        entries = self.by_name.get(name, [])
+        if not entries:
+            return []
+        if preferred_modules:
+            pref_set = {
+                resolved
+                for m in preferred_modules
+                if (resolved := self.resolve_module(m)) is not None
+            }
+            matched = [e for e in entries if e.module in pref_set]
+            if matched:
+                return matched
+        return list(entries)
+
+    def lookup_prefixed(self, name: str) -> Optional[StdlibFunction]:
+        """Look up a flattened '<module>_<fn>' stdlib name."""
+        return self.by_prefixed.get(name)
+
+    def __len__(self) -> int:
+        return len(self.by_qualified)
+
+
+def build_stdlib_index(stdlib_dir: Optional[Path] = None) -> StdlibIndex:
+    """Scan stdlib/*.ltl (and nested stdlib modules) and build a StdlibIndex."""
+    index = StdlibIndex()
+    root = stdlib_dir if stdlib_dir is not None else find_stdlib_dir()
+    if root is None or not root.is_dir():
+        return index
+
+    top_files = sorted(root.glob("*.ltl"))
+    nested_files = sorted(p for p in root.rglob("*.ltl") if p.parent != root)
+    # Prioritize core.ltl before other top-level modules, and top-level before nested.
+    top_files.sort(key=lambda p: (0 if p.stem == "core" else 1, p.name))
+
+    for path in top_files + nested_files:
+        try:
+            source = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.debug("Failed to read stdlib file %s: %s", path, exc)
+            continue
+        rel = path.relative_to(root).with_suffix("")
+        module = ".".join(rel.parts)
+        funcs, aliases = _parse_stdlib_source_with_aliases(source, module)
+        for fn in funcs:
+            index.add(fn)
+        for alias in aliases:
+            index.register_alias(alias, module)
+
+    return index
+
+
+_DEFAULT_STDLIB_INDEX: Optional[StdlibIndex] = None
+
+
+def get_default_stdlib_index() -> StdlibIndex:
+    """Return a lazily cached StdlibIndex for standalone hover calls."""
+    global _DEFAULT_STDLIB_INDEX
+    if _DEFAULT_STDLIB_INDEX is None:
+        _DEFAULT_STDLIB_INDEX = build_stdlib_index()
+    return _DEFAULT_STDLIB_INDEX
+
+
+def _get_symbol_at(doc: TextDocument, line: int, character: int) -> tuple[Optional[str], str]:
+    """Return (qualifier, word) for the identifier at the given cursor position."""
+    text = doc.get_line(line)
+    if not text or character < 0 or character >= len(text):
+        return None, ""
+
+    start = character
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+
+    end = character
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+
+    word = text[start:end]
+    if not word:
+        return None, ""
+
+    qual_parts: list[str] = []
+    pos = start
+    while pos > 0:
+        if text[pos - 1] == ".":
+            sep_len = 1
+        elif pos >= 2 and text[pos - 2:pos] == "::":
+            sep_len = 2
+        else:
+            break
+        seg_end = pos - sep_len
+        seg_start = seg_end
+        while seg_start > 0 and (text[seg_start - 1].isalnum() or text[seg_start - 1] == "_"):
+            seg_start -= 1
+        seg = text[seg_start:seg_end]
+        if not seg:
+            break
+        qual_parts.append(seg)
+        pos = seg_start
+
+    qual_parts.reverse()
+    qualifier = ".".join(qual_parts) if qual_parts else None
+    return qualifier, word
+
+
+def _extract_document_imports(
+    doc: TextDocument,
+) -> tuple[list[str], dict[str, str], dict[str, tuple[str, str]]]:
+    """Extract (module_imports, module_aliases, symbol_imports) from a document."""
+    module_imports: list[str] = []
+    module_aliases: dict[str, str] = {}
+    symbol_imports: dict[str, tuple[str, str]] = {}
+
+    for line in doc.lines:
+        stripped = line.strip()
+        if "import" not in stripped or stripped.startswith(("//", "--")):
+            continue
+
+        # from stdlib.math import gcd, factorial as fact
+        m_from = _RE_IMPORT_FROM.match(stripped)
+        if m_from:
+            mod = _normalize_module_path(m_from.group(1))
+            module_imports.append(mod)
+            for item in m_from.group(2).split(","):
+                item = item.strip().rstrip(";")
+                if not item:
+                    continue
+                if " as " in item:
+                    orig, alias = (part.strip() for part in item.split(" as ", 1))
+                    if orig and alias:
+                        symbol_imports[alias] = (mod, orig)
+                else:
+                    symbol_imports[item] = (mod, item)
+            continue
+
+        # import { sqrt, gcd as g } from stdlib.math
+        m_braces = _RE_IMPORT_BRACES.match(stripped)
+        if m_braces:
+            mod = _normalize_module_path(m_braces.group(2))
+            module_imports.append(mod)
+            for item in m_braces.group(1).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if " as " in item:
+                    orig, alias = (part.strip() for part in item.split(" as ", 1))
+                    if orig and alias:
+                        symbol_imports[alias] = (mod, orig)
+                else:
+                    symbol_imports[item] = (mod, item)
+            continue
+
+        # import math / import stdlib.xxhash as xh / import math / import strings
+        for m_mod in _RE_IMPORT_MOD.finditer(stripped):
+            mod = _normalize_module_path(m_mod.group(1))
+            alias = m_mod.group(2)
+            module_imports.append(mod)
+            if alias:
+                module_aliases[alias] = mod
+
+    return module_imports, module_aliases, symbol_imports
+
+
+def get_hover(
+    doc: TextDocument,
+    line: int,
+    character: int,
+    stdlib_index: Optional[StdlibIndex] = None,
+) -> Optional[dict]:
     """Get hover information at position."""
-    word = doc.get_word_at(line, character)
+    qualifier, word = _get_symbol_at(doc, line, character)
     if not word:
         return None
+
+    index = stdlib_index if stdlib_index is not None else get_default_stdlib_index()
+    module_imports, module_aliases, symbol_imports = _extract_document_imports(doc)
+
+    # Module-qualified lookup (e.g. chacha20.xor, stdlib.math.gcd, xxhash::hash64)
+    if qualifier:
+        resolved_qual = module_aliases.get(qualifier, qualifier)
+        entry = index.lookup_qualified(resolved_qual, word)
+        if entry is not None:
+            return entry.format_hover()
+
+    # Explicit symbol import from a stdlib module (e.g. from stdlib.math import sqrt)
+    if not qualifier and word in symbol_imports:
+        imp_mod, orig_name = symbol_imports[word]
+        entry = index.lookup_qualified(imp_mod, orig_name)
+        if entry is not None:
+            return entry.format_hover()
 
     # Check builtins
     if word in LATERALUS_BUILTINS:
@@ -440,6 +1157,22 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": keyword_docs[word],
             },
         }
+
+    # A qualified name that did not resolve to a stdlib module is not a bare stdlib call
+    if qualifier:
+        return None
+
+    # Plain stdlib function name lookup (disambiguated by document imports)
+    matches = index.lookup_name(word, preferred_modules=module_imports)
+    if matches:
+        primary = matches[0]
+        also_in = [m.module for m in matches[1:]] if len(matches) > 1 else None
+        return primary.format_hover(also_in=also_in)
+
+    # Flattened '<module>_<fn>' stdlib call lookup (e.g. aho_corasick_build)
+    prefixed = index.lookup_prefixed(word)
+    if prefixed is not None:
+        return prefixed.format_hover()
 
     return None
 
@@ -716,8 +1449,9 @@ def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional
 class LateralusLSP:
     """The LATERALUS Language Server."""
 
-    def __init__(self):
+    def __init__(self, stdlib_dir: Optional[Path] = None):
         self.documents = DocumentManager()
+        self.stdlib_index = build_stdlib_index(stdlib_dir)
         self.initialized = False
         self.shutdown_requested = False
 
@@ -836,7 +1570,12 @@ class LateralusLSP:
 
         hover = None
         if doc:
-            hover = get_hover(doc, pos["line"], pos["character"])
+            hover = get_hover(
+                doc,
+                pos["line"],
+                pos["character"],
+                stdlib_index=self.stdlib_index,
+            )
 
         return {
             "jsonrpc": "2.0",
