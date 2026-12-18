@@ -1,0 +1,176 @@
+// tests/stdlib_kafka_wire_tutorial.ltl
+// Pinned codec vectors for stdlib/kafka_wire.ltl
+// Refs: Kafka protocol guide (kafka.apache.org/protocol.html),
+//       Google protobuf ZigZag spec, RFC-style LEB128 varints.
+
+import kafka_wire
+
+// -- Fixed-width big-endian integers --------------------------------
+
+pub fn test_enc_i16_0x1234() -> bool {
+    let b = kafka_wire_enc_i16(0x1234)
+    return len(b) == 2 and b[0] == 18 and b[1] == 52
+}
+
+pub fn test_enc_i32_0x01020304() -> bool {
+    let b = kafka_wire_enc_i32(0x01020304)
+    return len(b) == 4 and b[0] == 1 and b[1] == 2 and b[2] == 3 and b[3] == 4
+}
+
+pub fn test_enc_i64_roundtrip() -> bool {
+    let v = 0x0102030405060708
+    let r = kafka_wire_dec_i64(kafka_wire_enc_i64(v), 0)
+    return r[0] == v and r[1] == 8
+}
+
+pub fn test_dec_i16_advances_index() -> bool {
+    let b = kafka_wire_enc_i16(0xBEEF) + [0xAA]
+    let r = kafka_wire_dec_i16(b, 0)
+    return r[0] == 0xBEEF and r[1] == 2 and b[2] == 0xAA
+}
+
+// -- UVARINT (LEB128) -----------------------------------------------
+
+pub fn test_uvarint_300_two_bytes() -> bool {
+    let b = kafka_wire_enc_uvarint(300)
+    return len(b) == 2 and b[0] == 172 and b[1] == 2
+}
+
+pub fn test_uvarint_16384_three_bytes() -> bool {
+    // 16384 = 0b1_0000_0000_0000 -> 7-bit groups [0, 0, 1]
+    let b = kafka_wire_enc_uvarint(16384)
+    return len(b) == 3 and b[0] == 128 and b[1] == 128 and b[2] == 1
+}
+
+pub fn test_uvarint_roundtrip_large() -> bool {
+    let v = 5000000
+    let r = kafka_wire_dec_uvarint(kafka_wire_enc_uvarint(v), 0)
+    return r[0] == v
+}
+
+// -- ZigZag VARINT ----------------------------------------------------
+
+pub fn test_zz_encode_vectors() -> bool {
+    return kafka_wire_zz_encode(0) == 0 and
+           kafka_wire_zz_encode(1) == 2 and
+           kafka_wire_zz_encode(-1) == 1 and
+           kafka_wire_zz_encode(2) == 4 and
+           kafka_wire_zz_encode(-2) == 3
+}
+
+pub fn test_zz_decode_roundtrip() -> bool {
+    let vals = [0, 1, -1, 63, -64, 64, -65, 300, -300]
+    let i = 0
+    while i < len(vals) {
+        if kafka_wire_zz_decode(kafka_wire_zz_encode(vals[i])) != vals[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+pub fn test_varint_negative_one_is_single_byte() -> bool {
+    // zigzag(-1) = 1 -> uvarint(1) = [0x01]
+    let b = kafka_wire_enc_varint(-1)
+    return len(b) == 1 and b[0] == 1
+}
+
+pub fn test_varint_negative_64_is_127() -> bool {
+    // zigzag(-64) = 127 -> single byte 0x7f
+    let b = kafka_wire_enc_varint(-64)
+    return len(b) == 1 and b[0] == 127
+}
+
+pub fn test_varint_positive_64_needs_two_bytes() -> bool {
+    // zigzag(64) = 128 -> uvarint(128) = [0x80, 0x01]
+    let b = kafka_wire_enc_varint(64)
+    return len(b) == 2 and b[0] == 128 and b[1] == 1
+}
+
+// -- Strings ----------------------------------------------------------
+
+pub fn test_enc_string_int16_length_prefix() -> bool {
+    // "kafka" = 5 bytes -> [0x00, 0x05] + ASCII bytes
+    let b = kafka_wire_enc_string("kafka")
+    return len(b) == 7 and b[0] == 0 and b[1] == 5 and
+           b[2] == 107 and b[3] == 97 and b[4] == 102 and
+           b[5] == 107 and b[6] == 97
+}
+
+pub fn test_enc_nullable_string_null_is_ff_ff() -> bool {
+    let b = kafka_wire_enc_nullable_string(nil)
+    return len(b) == 2 and b[0] == 255 and b[1] == 255
+}
+
+pub fn test_enc_nullable_string_empty_is_zero_len() -> bool {
+    // "" encodes as int16 length 0, NOT null (-1)
+    let b = kafka_wire_enc_nullable_string("")
+    return len(b) == 2 and b[0] == 0 and b[1] == 0
+}
+
+pub fn test_compact_string_len_plus_one() -> bool {
+    // COMPACT_STRING stores len+1 so that 0 can mean null
+    let b = kafka_wire_enc_compact_string("ab")
+    return len(b) == 3 and b[0] == 3 and b[1] == 97 and b[2] == 98
+}
+
+pub fn test_compact_string_null_is_zero() -> bool {
+    let b = kafka_wire_enc_compact_string(nil)
+    return len(b) == 1 and b[0] == 0
+}
+
+pub fn test_string_decode_roundtrip() -> bool {
+    let buf = kafka_wire_enc_string("hi")
+    let r = kafka_wire_dec_string(buf, 0)
+    return r[0] == "hi" and r[1] == 4
+}
+
+// -- Request headers ---------------------------------------------------
+
+pub fn test_header_v1_layout() -> bool {
+    // api_key=3 (metadata), version=12, corr=1000, client="lc"
+    let h = kafka_wire_request_header_v1(3, 12, 1000, "lc")
+    // 2 + 2 + 4 + (2 + 2) = 12 bytes; last two are 'l','c'
+    return len(h) == 12 and h[0] == 0 and h[1] == 3 and
+           h[2] == 0 and h[3] == 12 and
+           h[11] == 99
+}
+
+pub fn test_header_v2_appends_tagged_fields_terminator() -> bool {
+    let h1 = kafka_wire_request_header_v1(3, 12, 1000, "lc")
+    let h2 = kafka_wire_request_header_v2(3, 12, 1000, "lc")
+    return len(h2) == len(h1) + 1 and h2[len(h2) - 1] == 0
+}
+
+pub fn test_header_v2_null_client_id() -> bool {
+    // nil client_id -> 0xff 0xff nullable marker, then 0x00 terminator
+    let h = kafka_wire_request_header_v2(18, 3, 7, nil)
+    let n = len(h)
+    return h[n - 3] == 255 and h[n - 2] == 255 and h[n - 1] == 0
+}
+
+// -- Framing -----------------------------------------------------------
+
+pub fn test_frame_request_length_prefix() -> bool {
+    let body = [1, 2, 3]
+    let f = kafka_wire_frame_request(body)
+    return len(f) == 7 and f[0] == 0 and f[1] == 0 and f[2] == 0 and f[3] == 3
+}
+
+pub fn test_parse_response_frame_extracts_correlation() -> bool {
+    // response = i32(total=6) + i32(corr=42) + body [9, 9]
+    let reply = kafka_wire_enc_i32(6) + kafka_wire_enc_i32(42) + [9, 9]
+    let p = kafka_wire_parse_response_frame(reply, 0)
+    return p[0] == 42 and len(p[1]) == 2 and p[1][0] == 9 and p[2] == 10
+}
+
+// -- API key constants -------------------------------------------------
+
+pub fn test_api_key_constants() -> bool {
+    return kafka_wire_api_produce() == 0 and
+           kafka_wire_api_fetch() == 1 and
+           kafka_wire_api_metadata() == 3 and
+           kafka_wire_api_heartbeat() == 12 and
+           kafka_wire_api_api_versions() == 18
+}
