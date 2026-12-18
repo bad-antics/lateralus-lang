@@ -475,16 +475,16 @@ class TypeNarrower:
         """Dispatch narrowing based on condition shape."""
         cond_type = type(cond).__name__
 
+        # The parser emits BinOp. Older callers also use BinaryOp.
+        binary = cond_type in ("BinOp", "BinaryOp")
+
         # x != nil  →  true branch: x is non-optional
-        if cond_type == "BinaryOp" and getattr(cond, "op", "") == "!=":
+        if binary and getattr(cond, "op", "") == "!=":
             TypeNarrower._narrow_nil_check(cond, env, true_env, false_env, negated=False)
 
-        # x == nil  →  false branch: x is non-optional
-        elif cond_type == "BinaryOp" and getattr(cond, "op", "") == "==":
+        # Equality supports both nil checks and type_of(x) guards.
+        elif binary and getattr(cond, "op", "") == "==":
             TypeNarrower._narrow_nil_check(cond, env, true_env, false_env, negated=True)
-
-        # type_of(x) == "int"  →  true branch: x is int
-        elif cond_type == "BinaryOp" and getattr(cond, "op", "") == "==":
             TypeNarrower._narrow_typeof(cond, env, true_env, false_env)
 
         # !expr → swap branches
@@ -492,12 +492,12 @@ class TypeNarrower:
             TypeNarrower._analyze(cond.operand, env, false_env, true_env)
 
         # expr && expr → both narrow the true branch
-        elif cond_type == "BinaryOp" and getattr(cond, "op", "") in ("&&", "and"):
+        elif binary and getattr(cond, "op", "") in ("&&", "and"):
             TypeNarrower._analyze(cond.left, env, true_env, false_env)
             TypeNarrower._analyze(cond.right, env, true_env, false_env)
 
         # expr || expr → both narrow the false branch
-        elif cond_type == "BinaryOp" and getattr(cond, "op", "") in ("||", "or"):
+        elif binary and getattr(cond, "op", "") in ("||", "or"):
             TypeNarrower._analyze(cond.left, env, true_env, false_env)
             TypeNarrower._analyze(cond.right, env, true_env, false_env)
 
