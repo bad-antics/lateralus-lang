@@ -640,9 +640,21 @@ class PythonTranspiler(ASTVisitor):
         self._w += "            return fp[i] + t * (fp[i+1] - fp[i])"
         self._w += "    return fp[-1]"
         self._w += "def polyfit(xs, ys, deg=1):"
-        self._w += "    n = len(xs); A = Matrix([[x**p for p in range(deg+1)] for x in xs])"
+        self._w += "    import math as _pm"
+        self._w += "    n = len(xs)"
+        self._w += "    if n == 0: return []"
+        # Fit in centred coordinates so large offsets (Unix timestamps) do not
+        # swamp the normal equations, then shift the polynomial back.
+        self._w += "    mx = sum(xs) / n"
+        self._w += "    cx = [x - mx for x in xs]"
+        self._w += "    A = Matrix([[x**p for p in range(deg+1)] for x in cx])"
         self._w += "    At = A.T; AtA = At * A; Aty = At * Matrix([[y] for y in ys])"
-        self._w += "    return mat_solve(AtA, Aty)"
+        self._w += "    c = mat_solve(AtA, Aty)"
+        self._w += "    out = [0.0]*(deg+1)"
+        self._w += "    for p in range(deg+1):"
+        self._w += "        for k in range(p+1):"
+        self._w += "            out[k] += c[p] * _pm.comb(p, k) * (-mx)**(p-k)"
+        self._w += "    return out"
         self._w += "def polyval(coeffs, x): return sum(c * x**i for i, c in enumerate(coeffs))"
         self._w += ""
         # ── FFT ──────────────────────────────────────────────────────────────
