@@ -536,8 +536,6 @@ class PythonTranspiler(ASTVisitor):
         self._w += "        else: a=m"
         self._w += "    return (a+b)/2"
         self._w += "def trapz(f,a,b,n=1000):"
-        # Reserve enough exponent bits for the 2*n total weight only when
-        # needed. Keep the original evaluation order and sample each point once.
         self._w += "    import sys as _sys"
         self._w += "    h=(b-a)/n; scale=1.0; total=0.0"
         self._w += "    limit=_sys.float_info.max/(4*n)"
