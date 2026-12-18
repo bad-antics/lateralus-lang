@@ -113,22 +113,13 @@ class LateralusFormatter:
                 result.append(indent * indent_level + stripped)
                 continue
 
-            # Decrease indent for closing braces
+            # Align a leading close with its opener. The brace count below
+            # already includes it when computing the next line's depth.
+            line_level = indent_level
             if stripped.startswith("}"):
-                indent_level = max(0, indent_level - 1)
+                line_level = max(0, line_level - 1)
+            result.append(indent * line_level + stripped)
 
-            # Handle else on same line as closing brace
-            if stripped.startswith("} else"):
-                indent_level = max(0, indent_level)  # Keep at current level after decrement
-
-            # Handle match arms: decrease for next arm at same block level
-            # (pattern => value  or  pattern { block })
-
-            # Apply indentation
-            formatted = indent * indent_level + stripped
-            result.append(formatted)
-
-            # Increase indent for opening braces
             open_braces = stripped.count("{") - stripped.count("}")
             indent_level = max(0, indent_level + open_braces)
 
