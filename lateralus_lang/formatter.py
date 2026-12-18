@@ -321,7 +321,10 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
             fromfile=str(path),
             tofile=str(path),
         )
-        sys.stdout.writelines(d)
+        for line in d:
+            sys.stdout.write(line)
+            if not line.endswith("\n"):
+                sys.stdout.write("\n\\ No newline at end of file\n")
         return False
 
     path.write_text(formatted)

@@ -1,7 +1,7 @@
 """
 Tests for the LATERALUS formatter and linter.
 """
-from lateralus_lang.formatter import FormatConfig, LateralusFormatter
+from lateralus_lang.formatter import FormatConfig, LateralusFormatter, format_file
 from lateralus_lang.linter import LateralusLinter, Severity
 
 
@@ -196,3 +196,25 @@ println(y)
         unused_fn = [i for i in result.issues if i.rule == "unused-function"
                      and "test_something" in i.message]
         assert len(unused_fn) == 0
+
+class TestFormatterDiff:
+    def test_diff_missing_final_newline_is_applicable(self, tmp_path, capsys):
+        target = tmp_path / "sample.ltl"
+        target.write_text("let x = 1", encoding="utf-8")
+
+        format_file(target, diff=True)
+        diff = capsys.readouterr().out
+
+        assert "\n-let x = 1\n\\ No newline at end of file\n+let x = 1\n" in diff
+        assert "-let x = 1+let x = 1" not in diff
+
+    def test_diff_with_final_newline_has_no_marker(self, tmp_path, capsys):
+        target = tmp_path / "sample.ltl"
+        target.write_text("let x = 1   \n", encoding="utf-8")
+
+        format_file(target, diff=True)
+        diff = capsys.readouterr().out
+
+        assert "\\ No newline at end of file" not in diff
+        assert "-let x = 1   " in diff
+        assert "+let x = 1" in diff
