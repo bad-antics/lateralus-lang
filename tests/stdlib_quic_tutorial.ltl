@@ -1,0 +1,46 @@
+// Pinned vectors for the stdlib/quic tutorial (inline RFC9000 mirror).
+
+fn enc_varint(v: int) -> list {
+    if v < 64 { return [v] }
+    if v < 16384 {
+        let hi = idiv(v, 256) & 0x3f
+        return [0x40 | hi, v & 255]
+    }
+    if v < 1073741824 {
+        let b0 = 0x80 | (idiv(v, 16777216) & 0x3f)
+        return [b0, idiv(v, 65536) & 255, idiv(v, 256) & 255, v & 255]
+    }
+    return [0xc0, idiv(v, 72057594037927936) & 0x3f, idiv(v, 281474976710656) & 255,
+            idiv(v, 1099511627776) & 255, idiv(v, 4294967296) & 255,
+            idiv(v, 16777216) & 255, idiv(v, 65536) & 255, idiv(v, 256) & 255, v & 255]
+}
+
+fn dec_varint(buf: list, i: int) -> list {
+    let b0 = buf[i]
+    let length_bits = (b0 >> 6) & 3
+    let mut vlen = 1
+    if length_bits == 1 { vlen = 2 }
+    if length_bits == 2 { vlen = 4 }
+    if length_bits == 3 { vlen = 8 }
+    let mut v = b0 & 0x3f
+    let mut k = 1
+    while k < vlen {
+        v = v * 256 + buf[i + k]
+        k = k + 1
+    }
+    return [v, vlen]
+}
+
+pub fn test_one_byte_pinned() -> bool {
+    return enc_varint(63) == [63] && enc_varint(0) == [0]
+}
+
+pub fn test_two_byte_pinned() -> bool {
+    return enc_varint(64) == [64, 64] && dec_varint([64, 64], 0) == [64, 2]
+}
+
+pub fn test_roundtrip_boundaries_pinned() -> bool {
+    let a = dec_varint(enc_varint(16383), 0)
+    let b = dec_varint(enc_varint(16384), 0)
+    return a[0] == 16383 && a[1] == 2 && b[0] == 16384 && b[1] == 4
+}
