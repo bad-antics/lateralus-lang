@@ -180,6 +180,7 @@ _TYPE_MAP: Dict[str, str] = {
     "int":    "int64_t",
     "float":  "double",
     "str":    "ltl_string_t*",
+    "list":   "ltl_list_t*",
     "bool":   "bool",
     "byte":   "uint8_t",
     "none":   "void",
@@ -566,9 +567,12 @@ class CTranspiler(ASTVisitor):
         self._indent = 0
         self._temp_counter = 0
         self._in_fn = False
+        self._block_depth = 0
         self._local_types: Dict[str, str] = {}    # name → C type for current fn
         self._fn_return_types: Dict[str, str] = {}  # fn name → C return type
+        self._fn_return_elem_types: Dict[str, str] = {}  # fn name → boxed list element type
         self._list_elem_types: Dict[str, str] = {}  # name → elem C type (typed C arrays)
+        self._boxed_list_elem_types: Dict[str, str] = {}  # name → elem C type (boxed dynamic lists)
 
     # ── helpers ───────────────────────────────────────────────────────────
 
@@ -664,6 +668,9 @@ class CTranspiler(ASTVisitor):
             return "ltl_value_t"
         if isinstance(node, (InterpolatedStr,)):
             return "ltl_string_t*"
+        if isinstance(node, UnaryOp):
+            op = getattr(node, "op", "-")
+            return "bool" if op == "not" else self._infer_ctype_from_expr(node.operand)
         if isinstance(node, ListExpr):
             return "ltl_list_t*"
         if isinstance(node, IndexExpr):
@@ -672,6 +679,8 @@ class CTranspiler(ASTVisitor):
                 nm = self._mangle(node.obj.name)
                 if nm in self._list_elem_types:
                     return self._list_elem_types[nm]
+                if nm in self._boxed_list_elem_types:
+                    return self._boxed_list_elem_types[nm]
             return "ltl_value_t"
         if isinstance(node, Ident):
             # Look up known local variable types
@@ -703,6 +712,10 @@ class CTranspiler(ASTVisitor):
         if isinstance(node, CallExpr):
             if isinstance(node.callee, Ident):
                 nm = self._mangle(node.callee.name)
+                if node.callee.name == "len":
+                    return "int64_t"
+                if node.callee.name == "str":
+                    return "ltl_string_t*"
                 if nm in ("ltl_int_to_str", "ltl_float_to_str",
                           "ltl_bool_to_str", "ltl_str_new", "ltl_str_concat"):
                     return "ltl_string_t*"
@@ -817,6 +830,11 @@ class CTranspiler(ASTVisitor):
         self._w.line(f"static {ret} {name}({params});")
         self._functions.append(name)
         self._fn_return_types[name] = ret  # track for type inference
+        ret_type = getattr(node, "ret_type", None)
+        if getattr(ret_type, "name", None) == "list" and getattr(ret_type, "params", None):
+            elem_type = _c_type(ret_type.params[0], "ltl_value_t")
+            if elem_type in ("int64_t", "double", "bool"):
+                self._fn_return_elem_types[name] = elem_type
 
     def _format_params(self, params: List[Param]) -> str:
         if not params:
@@ -840,6 +858,7 @@ class CTranspiler(ASTVisitor):
         self._local_vars = set()
         self._local_types = {}
         self._list_elem_types = {}
+        self._boxed_list_elem_types = {}
 
         # Register parameter types so inference can see them inside the body
         for p in node.params:
@@ -847,6 +866,11 @@ class CTranspiler(ASTVisitor):
             pname = self._mangle(p.name)
             self._local_types[pname] = ptype
             self._local_vars.add(pname)
+            param_type = getattr(p, "type_", None)
+            if (getattr(param_type, "name", None) == "list" and getattr(param_type, "params", None)):
+                elem_type = _c_type(param_type.params[0], "ltl_value_t")
+                if elem_type in ("int64_t", "double", "bool"):
+                    self._boxed_list_elem_types[pname] = elem_type
 
         w.block_open(f"static {ret} {name}({params})")
         if node.body:
@@ -856,14 +880,18 @@ class CTranspiler(ASTVisitor):
         self._in_fn = False
 
     def _visit_block(self, block):
-        if isinstance(block, BlockStmt):
-            for stmt in block.stmts:
-                self._visit(stmt)
-        elif isinstance(block, list):
-            for stmt in block:
-                self._visit(stmt)
-        elif isinstance(block, Node):
-            self._visit(block)
+        self._block_depth += 1
+        try:
+            if isinstance(block, BlockStmt):
+                for stmt in block.stmts:
+                    self._visit(stmt)
+            elif isinstance(block, list):
+                for stmt in block:
+                    self._visit(stmt)
+            elif isinstance(block, Node):
+                self._visit(block)
+        finally:
+            self._block_depth -= 1
 
     # ── statements ────────────────────────────────────────────────────────
 
@@ -877,18 +905,19 @@ class CTranspiler(ASTVisitor):
             ctype = "ltl_value_t"
         name = self._mangle(node.name)
 
-        # Typed C-array fast path: homogeneous primitive list literal with
-        # no explicit type annotation. e.g. `let xs = [0.0, 4.84, 8.34]`
-        # lowers to `double xs[3] = {0.0, 4.84, 8.34};` so `xs[i]` is native.
-        if (explicit is None
-                and isinstance(node.value, ListExpr)
-                and node.value.elements):
+        # File-scope initializers cannot use the hosted runtime's GNU statement
+        # expression. Freestanding output keeps its primitive array lowering.
+        if (self._block_depth > 1 and name in self._local_types
+                and (ctype == "ltl_list_t*" or self._local_types[name] == "ltl_list_t*")):
+            raise ValueError("C backend does not support shadowing a list variable inside control flow")
+        if (explicit is None and (not self._in_fn or self.mode == CMode.FREESTANDING)
+                and isinstance(node.value, ListExpr) and node.value.elements):
             elem_ct = self._homogeneous_list_elem_type(node.value)
             if elem_ct is not None:
                 elems = ", ".join(self._visit_expr(e) for e in node.value.elements)
                 n = len(node.value.elements)
                 self._w.line(f"{elem_ct} {name}[{n}] = {{ {elems} }};")
-                self._local_types[name] = f"{elem_ct}*"  # decays to pointer for ctype purposes
+                self._local_types[name] = f"{elem_ct}*"
                 self._list_elem_types[name] = elem_ct
                 self._local_vars.add(name)
                 return
@@ -896,6 +925,33 @@ class CTranspiler(ASTVisitor):
         val  = self._visit_expr(node.value) if node.value else "/* uninitialized */ {0}"
         self._w.line(f"{ctype} {name} = {val};")
         self._local_types[name] = ctype
+        # Preserve the primitive element type for boxed lists, including
+        # dynamically sized `[value] * count` initializers.
+        value = node.value
+        if ctype == "ltl_list_t*" and isinstance(value, ListExpr) and value.elements:
+            elem_type = self._homogeneous_list_elem_type(value)
+            if elem_type in ("int64_t", "double", "bool"):
+                self._boxed_list_elem_types[name] = elem_type
+        declared_type = getattr(node, "type_", None)
+        if ctype == "ltl_list_t*" and getattr(declared_type, "name", None) == "list" and getattr(declared_type, "params", None):
+            elem_type = _c_type(declared_type.params[0], "ltl_value_t")
+            if elem_type in ("int64_t", "double", "bool"):
+                self._boxed_list_elem_types[name] = elem_type
+        if ctype == "ltl_list_t*" and isinstance(value, Ident):
+            elem_type = self._boxed_list_elem_types.get(self._mangle(value.name))
+            if elem_type:
+                self._boxed_list_elem_types[name] = elem_type
+        if ctype == "ltl_list_t*" and isinstance(value, CallExpr) and isinstance(value.callee, Ident):
+            elem_type = self._fn_return_elem_types.get(self._mangle(value.callee.name))
+            if elem_type:
+                self._boxed_list_elem_types[name] = elem_type
+        if (ctype == "ltl_list_t*" and isinstance(value, BinOp)
+                and getattr(value, "op", None) == "*"):
+            list_expr = value.left if isinstance(value.left, ListExpr) else value.right
+            if isinstance(list_expr, ListExpr):
+                elem_type = self._homogeneous_list_elem_type(list_expr)
+                if elem_type in ("int64_t", "double", "bool"):
+                    self._boxed_list_elem_types[name] = elem_type
         self._local_vars.add(name)
 
     def _homogeneous_list_elem_type(self, node: "ListExpr") -> "Optional[str]":
@@ -922,9 +978,50 @@ class CTranspiler(ASTVisitor):
 
     def _visit_AssignStmt(self, node: AssignStmt):
         target = self._visit_expr(node.target)
+        if isinstance(node.target, IndexExpr) and isinstance(node.target.obj, Ident):
+            list_name = self._mangle(node.target.obj.name)
+            if list_name in self._boxed_list_elem_types:
+                idx = self._visit_expr(node.target.index)
+                target = f"{list_name}->items[{idx}]"
         value  = self._visit_expr(node.value)
         op     = getattr(node, "op", "=") or "="
+        # Inferred primitive list types also apply to aliases. Silently changing
+        # an item's tag would invalidate all aliases, so reject unsupported
+        # changes instead of later unboxing them as zero or truncating them.
+        if isinstance(node.target, IndexExpr) and isinstance(node.target.obj, Ident):
+            elem_type = self._boxed_list_elem_types.get(self._mangle(node.target.obj.name))
+            value_type = self._infer_ctype_from_expr(node.value)
+            if (elem_type and value_type != elem_type
+                    and not (elem_type == "double" and value_type == "int64_t")):
+                raise ValueError("C backend does not support changing a list item's element type")
         # If target is a list index (list->items[i]), box the RHS into ltl_value_t
+        if isinstance(node.target, IndexExpr) and op != "=":
+            is_boxed = (
+                isinstance(node.target.obj, Ident)
+                and self._mangle(node.target.obj.name) in self._boxed_list_elem_types
+            )
+            if is_boxed:
+                arithmetic = {"+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%"}
+                if op not in arithmetic:
+                    raise ValueError(f"unsupported compound assignment {op} on boxed list item")
+                elem_type = self._boxed_list_elem_types[self._mangle(node.target.obj.name)]
+                if op == "/=" and elem_type == "int64_t":
+                    raise ValueError("C backend does not support changing integer list items through division")
+                if elem_type not in ("int64_t", "double"):
+                    raise ValueError(f"compound arithmetic assignment requires numeric list items, got {elem_type}")
+                idx = self._visit_expr(node.target.index)
+                slot = self._temp("_slot")
+                current = self._temp("_current")
+                unbox = "ltl_unbox_int" if elem_type == "int64_t" else "ltl_unbox_float"
+                box = "ltl_box_int" if elem_type == "int64_t" else "ltl_box_float"
+                ctype = elem_type
+                result = (f"fmod({current}, ({value}))" if op == "%=" and elem_type == "double"
+                          else f"({current} {arithmetic[op]} ({value}))")
+                self._w.line(
+                    f"{{ ltl_value_t *{slot} = &{self._mangle(node.target.obj.name)}->items[{idx}]; "
+                    f"{ctype} {current} = {unbox}(*{slot}); *{slot} = {box}({result}); }}"
+                )
+                return
         if isinstance(node.target, IndexExpr) and op == "=":
             # Typed C arrays: native assignment, no boxing.
             is_typed_array = (
@@ -953,6 +1050,27 @@ class CTranspiler(ASTVisitor):
             self._w.line(f"{target} {compound_map[op]} {value};")
         else:
             self._w.line(f"{target} = {value};")
+        if (op == "=" and isinstance(node.target, Ident)
+                and self._infer_ctype_from_expr(node.target) == "ltl_list_t*"):
+            name = self._mangle(node.target.name)
+            elem_type = None
+            if isinstance(node.value, ListExpr) and node.value.elements:
+                elem_type = self._homogeneous_list_elem_type(node.value)
+            elif isinstance(node.value, Ident):
+                elem_type = self._boxed_list_elem_types.get(self._mangle(node.value.name))
+            elif isinstance(node.value, CallExpr) and isinstance(node.value.callee, Ident):
+                elem_type = self._fn_return_elem_types.get(self._mangle(node.value.callee.name))
+            elif isinstance(node.value, BinOp) and node.value.op == "*":
+                literal = node.value.left if isinstance(node.value.left, ListExpr) else node.value.right
+                if isinstance(literal, ListExpr) and literal.elements:
+                    elem_type = self._homogeneous_list_elem_type(literal)
+            if elem_type in ("int64_t", "double", "bool"):
+                if (self._block_depth > 1
+                        and self._boxed_list_elem_types.get(name) != elem_type):
+                    raise ValueError("C backend does not support type-changing list reassignment inside control flow")
+                self._boxed_list_elem_types[name] = elem_type
+            elif name in self._boxed_list_elem_types:
+                raise ValueError("C backend cannot determine the reassigned list's element type")
 
     def _visit_ReturnStmt(self, node: ReturnStmt):
         if node.value:
@@ -1269,6 +1387,12 @@ class CTranspiler(ASTVisitor):
         # so numeric and boolean arguments don't hit the string-only println.
         if isinstance(node.callee, Ident) and node.args:
             name = node.callee.name
+            if name == "len" and len(node.args) == 1:
+                arg_node = node.args[0]
+                arg = self._visit_expr(arg_node)
+                ctype = self._infer_ctype_from_expr(arg_node)
+                if ctype == "ltl_list_t*":
+                    return f"{arg}->len"
             if name in ("println", "print"):
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
@@ -1309,7 +1433,16 @@ class CTranspiler(ASTVisitor):
             if nm in self._list_elem_types:
                 return f"{nm}[{idx}]"
         obj = self._visit_expr(node.obj)
-        return f"{obj}->items[{idx}]"
+        item = f"{obj}->items[{idx}]"
+        if isinstance(node.obj, Ident):
+            elem_type = self._boxed_list_elem_types.get(self._mangle(node.obj.name))
+            if elem_type == "int64_t":
+                return f"ltl_unbox_int({item})"
+            if elem_type == "double":
+                return f"ltl_unbox_float({item})"
+            if elem_type == "bool":
+                return f"ltl_unbox_bool({item})"
+        return item
 
     def _expr_FieldExpr(self, node: FieldExpr) -> str:
         # Handle module constant access: math.PI, sys.STDOUT, etc.

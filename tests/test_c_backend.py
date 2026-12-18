@@ -47,6 +47,7 @@ def gcc_syntax_check(c_code: str, freestanding: bool = False):
         args.insert(1, "-ffreestanding")
         args.insert(2, "-nostdlib")
     result = subprocess.run(args, input=c_code, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
     return result
 
 
@@ -561,6 +562,84 @@ fn mul(a: int, b: int) -> int { return a * b }
         assert "add" in r.c_src
         assert "sub" in r.c_src
         assert "mul" in r.c_src
+
+    def test_generic_list_parameter_repeat_len_and_index_assignment(self):
+        c_src = check_c("""
+fn sum_values(xs: list<int>) -> int {
+    let n = len(xs)
+    let total = 0
+    let i = 0
+    while i < n {
+        total = total + xs[i]
+        i = i + 1
+    }
+    return total
+}
+fn main() {
+    let xs = [0] * 3
+    xs[0] = 4
+    println(sum_values(xs))
+}
+main()
+""")
+        assert "static int64_t sum_values(ltl_list_t* xs)" in c_src
+        assert "ltl_list_repeat(" in c_src
+        assert "xs->len" in c_src
+        assert "ltl_unbox_int(xs->items[i])" in c_src
+        assert "xs->items[0] = ltl_box_int(4)" in c_src
+        if HAS_GCC:
+            gcc_syntax_check(c_src)
+
+    def test_list_literal_call_and_compound_index_assignment(self):
+        c_src = check_c("""
+fn bump(xs: list<int>) -> int {
+    xs[0] += 1
+    return xs[0]
+}
+fn main() {
+    let xs = [4, 5]
+    println(bump(xs))
+}
+main()
+""")
+        assert "ltl_list_t* xs = ({ ltl_list_t* __l = ltl_list_new(2);" in c_src
+        assert "ltl_unbox_int(*_slot" in c_src
+        assert "+ (1)" in c_src
+        assert "return ltl_unbox_int(xs->items[0]);" in c_src
+        if HAS_GCC:
+            gcc_syntax_check(c_src)
+
+    def test_list_return_preserves_element_type_for_callers(self):
+        c_src = check_c("""
+fn numbers() -> list<int> { return [4, 5] }
+fn main() {
+    let xs = numbers()
+    println(xs[0] + 1)
+}
+main()
+""")
+        assert "ltl_unbox_int(xs->items[0]) + 1" in c_src
+        if HAS_GCC:
+            gcc_syntax_check(c_src)
+
+    def test_file_scope_list_literal_uses_valid_c_array_initializer(self):
+        c_src = check_c("let xs = [4, 5]\nfn main() {}\nmain()")
+        assert "int64_t xs[2] = { 4, 5 };" in c_src
+        if HAS_GCC:
+            gcc_syntax_check(c_src)
+
+    def test_negative_integer_in_list_literal_is_boxed_as_int(self):
+        c_src = check_c("""
+fn main() {
+    let xs = [4, 5]
+    xs[0] = -1
+    println(xs[0])
+}
+main()
+""")
+        assert "xs->items[0] = ltl_box_int((-1))" in c_src
+        if HAS_GCC:
+            gcc_syntax_check(c_src)
 
     def test_freestanding_flag(self):
         c = Compiler()
