@@ -150,19 +150,35 @@ _libc: Optional[ctypes.CDLL] = None
 _libm: Optional[ctypes.CDLL] = None
 
 
+def _load_windows_c_runtime() -> ctypes.CDLL:
+    errors = []
+    for name in ("msvcrt", "ucrtbase", "api-ms-win-crt-heap-l1-1-0.dll"):
+        try:
+            return ctypes.CDLL(name)
+        except OSError as exc:
+            errors.append(f"{name}: {exc}")
+    raise OSError("FFI: unable to load a Windows C runtime; " + "; ".join(errors))
+
+
 def _get_libc() -> ctypes.CDLL:
     global _libc
     if _libc is None:
-        found = ctypes.util.find_library("c")
-        _libc = ctypes.CDLL(found or "libc.so.6")
+        if os.name == "nt":
+            _libc = _load_windows_c_runtime()
+        else:
+            found = ctypes.util.find_library("c")
+            _libc = ctypes.CDLL(found or "libc.so.6")
     return _libc
 
 
 def _get_libm() -> ctypes.CDLL:
     global _libm
     if _libm is None:
-        found = ctypes.util.find_library("m")
-        _libm = ctypes.CDLL(found or "libm.so.6")
+        if os.name == "nt":
+            _libm = _get_libc()
+        else:
+            found = ctypes.util.find_library("m")
+            _libm = ctypes.CDLL(found or "libm.so.6")
     return _libm
 
 
