@@ -567,9 +567,13 @@ class Dual:
         if self.val <= 0 and o.dot != 0:
             raise ValueError("Dual pow: negative base with non-constant exponent")
         v = self.val ** o.val
-        d = v * (o.dot * math.log(abs(self.val)) if self.val != 0 else 0
-                 + o.val * self.dot / self.val if self.val != 0 else 0)
-        return Dual(v, d)
+        if self.val == 0:
+            # d/dx x**y at x=0 is 1 only for y == 1; every other constant y gives 0.
+            # The exponent term needs ln(0), which does not exist, so it is dropped.
+            dx = 1.0 if (o.val == 1 and o.dot == 0) else 0.0
+            return Dual(v, dx * self.dot)
+        # f = x**y  ->  f' = x**y * (y' * ln|x| + y * x' / x)
+        return Dual(v, v * (o.dot * math.log(abs(self.val)) + o.val * self.dot / self.val))
 
     def __neg__(self):
         return Dual(-self.val, -self.dot)
