@@ -221,7 +221,9 @@ class TestErrorHandling:
         msg_idx = len(bc.string_table)
         bc.string_table.append("oops")
         bc.code.extend([
-            Op.PUSH_STR, (msg_idx >> 8) & 0xFF, msg_idx & 0xFF,
+            Op.PUSH_STR,
+            (msg_idx >> 24) & 0xFF, (msg_idx >> 16) & 0xFF,
+            (msg_idx >> 8) & 0xFF, msg_idx & 0xFF,
             Op.THROW,
             Op.HALT,
         ])
