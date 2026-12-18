@@ -1,0 +1,132 @@
+// tests/stdlib_totp_tutorial.ltl
+// Pinned test vectors for stdlib/totp.ltl
+// Sources: RFC 4226 Appendix D (HOTP), RFC 6238 Appendix B (TOTP).
+
+import totp
+
+// RFC 4226 test secret: ASCII "12345678901234567890"
+fn _rfc_secret() -> list {
+    return bytes_of("12345678901234567890")
+}
+
+// RFC 6238 SHA-256 secret: ASCII "12345678901234567890123456789012"
+fn _rfc_secret256() -> list {
+    return bytes_of("12345678901234567890123456789012")
+}
+
+// RFC 6238 SHA-512 secret: ASCII "1234567890123456789012345678901234567890123456789012345678901234"
+fn _rfc_secret512() -> list {
+    return bytes_of("1234567890123456789012345678901234567890123456789012345678901234")
+}
+
+// -- HOTP (RFC 4226 Appendix D, 6 digits, SHA-1) --------------------
+
+pub fn test_hotp_counter_0() -> bool {
+    return totp_hotp(_rfc_secret(), 0, 6, "sha1") == "755224"
+}
+
+pub fn test_hotp_counter_1() -> bool {
+    return totp_hotp(_rfc_secret(), 1, 6, "sha1") == "287082"
+}
+
+pub fn test_hotp_counter_2() -> bool {
+    return totp_hotp(_rfc_secret(), 2, 6, "sha1") == "359152"
+}
+
+pub fn test_hotp_all_counters_0_to_9() -> bool {
+    let expected = ["755224", "287082", "359152", "969429", "338314",
+                    "254676", "287922", "162583", "399871", "520489"]
+    let i = 0
+    while i < 10 {
+        if totp_hotp(_rfc_secret(), i, 6, "sha1") != expected[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// -- TOTP SHA-1 (RFC 6238, 8 digits) -------------------------------
+// counter = floor(T / 30); T=59 -> counter 1 -> HOTP(1) mod 1e8
+
+pub fn test_totp_sha1_t59() -> bool {
+    return totp_totp(_rfc_secret(), 59, 30, 8, "sha1") == "94287082"
+}
+
+pub fn test_totp_sha1_t1111111109() -> bool {
+    return totp_totp(_rfc_secret(), 1111111109, 30, 8, "sha1") == "07081804"
+}
+
+pub fn test_totp_sha1_t20000000000() -> bool {
+    return totp_totp(_rfc_secret(), 20000000000, 30, 8, "sha1") == "65353130"
+}
+
+// -- TOTP SHA-256 (RFC 6238 Appendix B) ----------------------------
+
+pub fn test_totp_sha256_t59() -> bool {
+    return totp_totp(_rfc_secret256(), 59, 30, 8, "sha256") == "46119246"
+}
+
+pub fn test_totp_sha256_t1111111109() -> bool {
+    return totp_totp(_rfc_secret256(), 1111111109, 30, 8, "sha256") == "68084774"
+}
+
+pub fn test_totp_sha256_t20000000000() -> bool {
+    return totp_totp(_rfc_secret256(), 20000000000, 30, 8, "sha256") == "77737706"
+}
+
+// -- TOTP SHA-512 (RFC 6238 Appendix B) ----------------------------
+
+pub fn test_totp_sha512_t59() -> bool {
+    return totp_totp(_rfc_secret512(), 59, 30, 8, "sha512") == "90693936"
+}
+
+pub fn test_totp_sha512_t1111111109() -> bool {
+    return totp_totp(_rfc_secret512(), 1111111109, 30, 8, "sha512") == "25091201"
+}
+
+pub fn test_totp_sha512_t20000000000() -> bool {
+    return totp_totp(_rfc_secret512(), 20000000000, 30, 8, "sha512") == "47863826"
+}
+
+// -- Digit-width behaviour -----------------------------------------
+
+pub fn test_hotp_six_digits_mod_1e6() -> bool {
+    // HOTP(1) 8-digit is 94287082; mod 1e6 -> 287082 (matches RFC 4226 counter 1)
+    return totp_hotp(_rfc_secret(), 1, 6, "sha1") == "287082"
+}
+
+// -- Verification with drift ----------------------------------------
+
+pub fn test_verify_accepts_current_step() -> bool {
+    let secret = _rfc_secret()
+    let now = 59
+    let code = totp_totp(secret, now, 30, 6, "sha1")
+    return totp_verify(secret, code, now, 30, 6, 1, "sha1")
+}
+
+pub fn test_verify_accepts_adjacent_step() -> bool {
+    // Code issued at T=59 (counter 1) still verifies at T=89 (counter 2)
+    // because drift=1 covers +/-1 timestep.
+    let secret = _rfc_secret()
+    let code = totp_totp(secret, 59, 30, 6, "sha1")
+    return totp_verify(secret, code, 89, 30, 6, 1, "sha1")
+}
+
+pub fn test_verify_rejects_wrong_code() -> bool {
+    let secret = _rfc_secret()
+    return not totp_verify(secret, "000000", 59, 30, 6, 1, "sha1")
+}
+
+// -- Provisioning ----------------------------------------------------
+
+pub fn test_otpauth_uri_shape() -> bool {
+    let secret = _rfc_secret()
+    let uri = totp_otpauth_uri("alice@example.com", secret, "ExampleBank", 6, 30, "SHA1")
+    return starts_with(uri, "otpauth://totp/") and contains(uri, "secret=") and contains(uri, "issuer=")
+}
+
+pub fn test_random_secret_is_160_bit() -> bool {
+    let s = totp_random_secret()
+    return len(s) == 20
+}
