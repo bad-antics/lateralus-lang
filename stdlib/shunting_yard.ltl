@@ -1,0 +1,206 @@
+// ===================================================================
+// stdlib/shunting_yard.ltl
+// -------------------------------------------------------------------
+// Dijkstra's shunting-yard algorithm (1961): parse an infix
+// arithmetic expression into postfix (Reverse Polish Notation),
+// then evaluate the RPN with a simple operand stack.
+//
+//   sy_tokenize(expr)   — split a space-separated expression string
+//   sy_to_rpn(tokens)   — infix token list -> RPN token list
+//   sy_rpn_string(rpn)  — RPN token list -> space-joined string
+//   sy_eval_rpn(rpn)    — evaluate an RPN token list (integers)
+//   sy_eval(expr)       — tokenize + convert + evaluate in one call
+//
+// Operators: + - * / ^ with precedence +,- < *,/ < ^.
+// ^ is right-associative; + - * / are left-associative.
+// Parentheses group sub-expressions. Integer arithmetic throughout.
+// ===================================================================
+
+// -- helpers ---------------------------------------------------------
+
+fn sy_pop(xs: list) -> list {
+    let out = []
+    let i = 0
+    while i < len(xs) - 1 {
+        out = out + [xs[i]]
+        i = i + 1
+    }
+    return out
+}
+
+fn sy_is_digit_char(ch: str) -> bool {
+    let digits = "0123456789"
+    let i = 0
+    while i < len(digits) {
+        if char_at(digits, i) == ch {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn sy_is_number(tok: str) -> bool {
+    if len(tok) == 0 {
+        return false
+    }
+    let start = 0
+    if char_at(tok, 0) == "-" && len(tok) > 1 {
+        start = 1
+    }
+    let i = start
+    while i < len(tok) {
+        if not sy_is_digit_char(char_at(tok, i)) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+pub fn sy_is_operator(tok: str) -> bool {
+    return tok == "+" || tok == "-" || tok == "*" || tok == "/" || tok == "^"
+}
+
+pub fn sy_precedence(op: str) -> int {
+    if op == "+" || op == "-" {
+        return 1
+    }
+    if op == "*" || op == "/" {
+        return 2
+    }
+    if op == "^" {
+        return 3
+    }
+    return 0
+}
+
+// -- tokenizer ---------------------------------------------------------
+
+pub fn sy_tokenize(expr: str) -> list {
+    let tokens = []
+    let cur = ""
+    let i = 0
+    while i < len(expr) {
+        let ch = char_at(expr, i)
+        if ch == " " {
+            if len(cur) > 0 {
+                tokens = tokens + [cur]
+                cur = ""
+            }
+        } else {
+            cur = cur + ch
+        }
+        i = i + 1
+    }
+    if len(cur) > 0 {
+        tokens = tokens + [cur]
+    }
+    return tokens
+}
+
+// -- shunting-yard -----------------------------------------------------
+
+pub fn sy_to_rpn(tokens: list) -> list {
+    let out = []
+    let ops = []
+    let i = 0
+    while i < len(tokens) {
+        let tok = tokens[i]
+        if sy_is_number(tok) {
+            out = out + [tok]
+        } else if tok == "(" {
+            ops = ops + [tok]
+        } else if tok == ")" {
+            while len(ops) > 0 && ops[len(ops) - 1] != "(" {
+                out = out + [ops[len(ops) - 1]]
+                ops = sy_pop(ops)
+            }
+            // discard the "("
+            ops = sy_pop(ops)
+        } else if sy_is_operator(tok) {
+            while len(ops) > 0 && ops[len(ops) - 1] != "(" {
+                let top = ops[len(ops) - 1]
+                let p_top = sy_precedence(top)
+                let p_tok = sy_precedence(tok)
+                if p_top > p_tok || (p_top == p_tok && tok != "^") {
+                    out = out + [top]
+                    ops = sy_pop(ops)
+                } else {
+                    break
+                }
+            }
+            ops = ops + [tok]
+        }
+        i = i + 1
+    }
+    while len(ops) > 0 {
+        out = out + [ops[len(ops) - 1]]
+        ops = sy_pop(ops)
+    }
+    return out
+}
+
+pub fn sy_rpn_string(rpn: list) -> str {
+    let s = ""
+    let i = 0
+    while i < len(rpn) {
+        if i > 0 {
+            s = s + " "
+        }
+        s = s + rpn[i]
+        i = i + 1
+    }
+    return s
+}
+
+// -- RPN evaluation ------------------------------------------------------
+
+fn sy_pow(base: int, exp: int) -> int {
+    let result = 1
+    let i = 0
+    while i < exp {
+        result = result * base
+        i = i + 1
+    }
+    return result
+}
+
+fn sy_apply(op: str, a: int, b: int) -> int {
+    if op == "+" {
+        return a + b
+    }
+    if op == "-" {
+        return a - b
+    }
+    if op == "*" {
+        return a * b
+    }
+    if op == "/" {
+        return a / b
+    }
+    return sy_pow(a, b)
+}
+
+pub fn sy_eval_rpn(rpn: list) -> int {
+    let stack = []
+    let i = 0
+    while i < len(rpn) {
+        let tok = rpn[i]
+        if sy_is_number(tok) {
+            stack = stack + [tok as int]
+        } else {
+            let b = stack[len(stack) - 1]
+            stack = sy_pop(stack)
+            let a = stack[len(stack) - 1]
+            stack = sy_pop(stack)
+            stack = stack + [sy_apply(tok, a, b)]
+        }
+        i = i + 1
+    }
+    return stack[0]
+}
+
+pub fn sy_eval(expr: str) -> int {
+    return sy_eval_rpn(sy_to_rpn(sy_tokenize(expr)))
+}
