@@ -312,7 +312,8 @@ class DAPServer:
 
         if self.debugger:
             try:
-                result = str(self.debugger.evaluate(expression))
+                value, error = self.debugger.evaluate(expression)
+                result = f"Error: {error}" if error is not None else str(value)
             except Exception as e:
                 result = f"Error: {e}"
 
