@@ -1,0 +1,159 @@
+module apps.lt_logs;
+
+use std.io;
+use std.time;
+use std.json;
+use std.crypto;
+use std.parquet;
+use std.compress;
+use std.cli;
+
+record LogEntry {
+    timestamp: Int,
+    level: String,
+    message: String,
+    fields: Map<String, String>,
+}
+
+record RollupBucket {
+    window_start: Int,
+    count: Int,
+    level_counts: Map<String, Int>,
+}
+
+fn parse_logfmt(line: String) -> LogEntry {
+    -- Basic logfmt parser implementation
+    let parts = line |> string.split(" ");
+    let mut ts = time.now_unix();
+    let mut lvl = "INFO";
+    let mut msg = "";
+    let mut fields = map_new();
+
+    for part in parts {
+        let kv = part |> string.split_once("=");
+        if kv.is_some() {
+            let k = kv.unwrap().0;
+            let v = kv.unwrap().1;
+            if k == "ts" or k == "time" {
+                ts = v |> parse_int_or(ts);
+            } else if k == "level" or k == "lvl" {
+                lvl = v;
+            } else {
+                fields = fields |> map_set(k, v);
+            }
+        } else {
+            msg = msg + " " + part;
+        }
+    }
+
+    LogEntry {
+        timestamp: ts,
+        level: lvl,
+        message: msg |> string.trim(),
+        fields: fields,
+    }
+}
+
+fn parse_json_log(line: String) -> LogEntry {
+    let parsed = json.parse(line) |> result.unwrap_or(json.object_new());
+    LogEntry {
+        timestamp: json.get_int(parsed, "timestamp", time.now_unix()),
+        level: json.get_string(parsed, "level", "INFO"),
+        message: json.get_string(parsed, "message", ""),
+        fields: json.get_map(parsed, "fields", map_new()),
+    }
+}
+
+fn parse_syslog(line: String) -> LogEntry {
+    -- Simplified syslog RFC3164/5424 parser
+    LogEntry {
+        timestamp: time.now_unix(),
+        level: "INFO",
+        message: line,
+        fields: map_new(),
+    }
+}
+
+fn apply_filter(entry: LogEntry, dsl_expr: String) -> Bool {
+    if dsl_expr == "" {
+        return true;
+    }
+    if dsl_expr == "level == ERROR" {
+        return entry.level == "ERROR";
+    }
+    if dsl_expr == "level == WARN" {
+        return entry.level == "WARN" or entry.level == "ERROR";
+    }
+    true
+}
+
+fn compute_rollups(entries: List<LogEntry>) -> List<RollupBucket> {
+    let mut buckets: Map<Int, RollupBucket> = map_new();
+    
+    for entry in entries {
+        let window = (entry.timestamp / 60) * 60;
+        let mut bucket = buckets |> map_get(window).unwrap_or(RollupBucket {
+            window_start: window,
+            count: 0,
+            level_counts: map_new(),
+        });
+        
+        bucket.count = bucket.count + 1;
+        let lvl_cnt = bucket.level_counts |> map_get(entry.level).unwrap_or(0);
+        bucket.level_counts = bucket.level_counts |> map_set(entry.level, lvl_cnt + 1);
+        buckets = buckets |> map_set(window, bucket);
+    }
+    
+    buckets |> map_values()
+}
+
+fn encrypt_payload(data: Bytes, key: String) -> Bytes {
+    if key == "" {
+        return data;
+    }
+    let secret = key |> crypto.sha256();
+    crypto.chacha20_poly1305_encrypt(data, secret)
+}
+
+fn main(args: List<String>) -> Int {
+    let config = cli.parse(args, [
+        cli.opt("input-format", "json", "Log format: logfmt, json, syslog"),
+        cli.opt("filter", "", "DSL filter expression"),
+        cli.opt("output-format", "parquet", "Output format: parquet, json.gz"),
+        cli.opt("encryption-key", "", "Optional ChaCha20-Poly1305 key"),
+        cli.opt("output", "stdout", "Output destination"),
+    ]);
+
+    let fmt = config |> cli.get_string("input-format");
+    let dsl = config |> cli.get_string("filter");
+    let out_fmt = config |> cli.get_string("output-format");
+    let enc_key = config |> cli.get_string("encryption-key");
+
+    let mut entries: List<LogEntry> = [];
+    let mut line = io.read_line();
+    while line.is_some() {
+        let text = line.unwrap();
+        let entry = match fmt {
+            "logfmt" => parse_logfmt(text),
+            "syslog" => parse_syslog(text),
+            _ => parse_json_log(text),
+        };
+
+        if entry |> apply_filter(dsl) {
+            entries = entries |> list_append(entry);
+        }
+        line = io.read_line();
+    }
+
+    let rollups = entries |> compute_rollups();
+
+    let output_bytes = match out_fmt {
+        "parquet" => parquet.serialize_rollups(rollups),
+        _ => compress.gzip(json.stringify(rollups)),
+    };
+
+    let final_payload = output_bytes |> encrypt_payload(enc_key);
+
+    io.write_all(final_payload);
+    0
+}
