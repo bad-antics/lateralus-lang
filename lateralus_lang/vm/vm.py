@@ -198,10 +198,10 @@ class VM:
             self._push(val)
 
         elif op == Op.PUSH_STR:
-            # 2-byte big-endian index (tests encode as (idx>>8)&0xFF, idx&0xFF)
-            hi = code[self.pc]; self.pc += 1
-            lo = code[self.pc]; self.pc += 1
-            idx = (hi << 8) | lo
+            # 4-byte big-endian string-table index: matches the assembler
+            # (emit_u32), the disassembler, and the documented `.str` operand
+            # width in opcodes.py.
+            idx = self._read_u32(code)
             self._push(self._str(idx))
 
         elif op == Op.PUSH_REG:
