@@ -238,3 +238,21 @@ class TestAsyncPipelineExecutor:
         pipe.add_stage(lambda s: s + "!")
         result = pipe.execute_sync(42)
         assert result == "42!"
+
+
+class TestParallelReduceInitial:
+    """#2237: `initial` must be applied exactly once, not per chunk."""
+
+    def test_initial_applied_once_all_worker_counts(self):
+        from functools import reduce
+        from operator import add
+        from lateralus_lang.async_runtime import parallel_reduce
+        xs = [1, 2, 3, 4]
+        assert reduce(add, xs, 10) == 20
+        for w in (1, 2, 4):
+            assert parallel_reduce(add, xs, initial=10, workers=w) == 20
+
+    def test_without_initial_unchanged(self):
+        from operator import add
+        from lateralus_lang.async_runtime import parallel_reduce
+        assert parallel_reduce(add, [1, 2, 3, 4], workers=2) == 10

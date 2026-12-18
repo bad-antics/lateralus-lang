@@ -196,3 +196,27 @@ println(y)
         unused_fn = [i for i in result.issues if i.rule == "unused-function"
                      and "test_something" in i.message]
         assert len(unused_fn) == 0
+
+
+class TestDocAnnotationGrouping:
+    """#2277: doc/annotations stay glued to their declaration."""
+
+    def test_doc_annotation_fn_unchanged(self):
+        from lateralus_lang.formatter import LateralusFormatter
+        src = "/// Example.\n@test\nfn example() {\n}\n"
+        assert LateralusFormatter().format(src) == src
+
+    def test_doc_only_prefix(self):
+        from lateralus_lang.formatter import LateralusFormatter
+        src = "/// Doc.\nfn example() {\n}\n"
+        assert LateralusFormatter().format(src) == src
+
+    def test_annotation_only_prefix(self):
+        from lateralus_lang.formatter import LateralusFormatter
+        src = "@test\nfn example() {\n}\n"
+        assert LateralusFormatter().format(src) == src
+
+    def test_plain_functions_still_separated(self):
+        from lateralus_lang.formatter import LateralusFormatter
+        out = LateralusFormatter().format("fn a() {\n}\nfn b() {\n}\n")
+        assert out == "fn a() {\n}\n\nfn b() {\n}\n"
