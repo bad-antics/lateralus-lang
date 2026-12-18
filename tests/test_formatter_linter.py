@@ -34,6 +34,14 @@ class TestFormatter:
         assert lines[0] == 'import "alpha"'
         assert lines[-1] == 'import "zebra"'
 
+    def test_import_sorting_after_header(self):
+        header = '// Copyright 2026\n'
+        source = header + 'import "z"\nimport "a"\nlet x = 1\n'
+        expected = header + 'import "a"\nimport "z"\n\nlet x = 1\n'
+        assert self.fmt.format(source) == expected
+        assert self.fmt.format(expected) == expected
+        assert self.fmt.format(header) == header
+
     def test_empty_source(self):
         result = self.fmt.format("")
         assert result == "\n"
