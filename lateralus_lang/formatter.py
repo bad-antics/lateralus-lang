@@ -94,6 +94,35 @@ class LateralusFormatter:
 
         return result
 
+    @staticmethod
+    def _brace_delta(text: str) -> int:
+        """Count structural `{` minus `}`, ignoring string/char literals and // comments."""
+        delta = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "/" and i + 1 < n and text[i + 1] == "/":
+                break
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if text[i] == quote:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if ch == "{":
+                delta += 1
+            elif ch == "}":
+                delta -= 1
+            i += 1
+        return delta
+
     def _fix_indentation(self, lines: list[str]) -> list[str]:
         """Fix indentation to be consistent."""
         result = []
@@ -128,8 +157,8 @@ class LateralusFormatter:
             formatted = indent * indent_level + stripped
             result.append(formatted)
 
-            # Increase indent for opening braces
-            open_braces = stripped.count("{") - stripped.count("}")
+            # Increase indent for opening braces (ignore braces inside strings/comments)
+            open_braces = self._brace_delta(stripped)
             indent_level = max(0, indent_level + open_braces)
 
         return result
