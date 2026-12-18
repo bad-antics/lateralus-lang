@@ -556,3 +556,29 @@ class TestBuiltins:
         builtins = get_pattern_builtins()
         p = builtins["Pattern"].wildcard()
         assert p.kind == PatternKind.WILDCARD
+
+
+class TestLiteralKeywordBoundary:
+    """#2316: True/False/None must match complete identifiers only."""
+
+    def _match(self, type_name):
+        from dataclasses import make_dataclass
+        from lateralus_lang.pattern_engine import MatchExpr, parse_pattern
+        value = make_dataclass(type_name, [("value", int)])(7)
+        pattern = parse_pattern(type_name + "{value}")
+        out = (MatchExpr(value)
+               .arm(pattern, lambda bindings: dict(bindings))
+               .default(lambda: "fallback")
+               .execute())
+        return pattern, out
+
+    def test_truebox_falsebox_nonebox_are_structs(self):
+        for name in ("Box", "TrueBox", "FalseBox", "NoneBox"):
+            pattern, out = self._match(name)
+            assert pattern.kind.name == "STRUCT", name
+            assert out == {"value": 7}, name
+
+    def test_bare_literals_still_parse(self):
+        from lateralus_lang.pattern_engine import parse_pattern
+        assert parse_pattern("True").kind.name != \
+            parse_pattern("TrueBox{value}").kind.name

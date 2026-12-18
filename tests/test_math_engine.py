@@ -282,6 +282,51 @@ class TestStatistics:
 # Numerical methods
 # -------------------------------------------------------------------------
 
+class TestNewtonScaleInvariance:
+    """#2307: derivative guard must be scale-invariant (exact zero only)."""
+
+    def test_tiny_scaled_derivative_converges(self):
+        from lateralus_lang.math_engine import newton_raphson
+
+        def solve(scale):
+            return newton_raphson(lambda x: scale * (x - 2.0), 0.0,
+                                  tol=scale * 2**-20, df=lambda x: scale)
+
+        assert solve(1.0) == 2.0
+        assert solve(2**-50) == 2.0
+
+    def test_zero_derivative_still_raises(self):
+        import pytest
+        from lateralus_lang.math_engine import newton_raphson
+        with pytest.raises(ValueError, match="derivative too small"):
+            newton_raphson(lambda x: 1.0, 0.0, df=lambda x: 0.0)
+
+
+class TestMatRankScaleTolerance:
+    """#2297: elimination tolerance must be relative to matrix scale."""
+
+    def _rank(self, src):
+        from lateralus_lang.parser import parse
+        from lateralus_lang.codegen.python import transpile_to_python
+        ns = {}
+        exec(compile(transpile_to_python(parse(src)), "<rank>", "exec"), ns)
+        return ns
+
+    def test_row_order_does_not_change_rank(self):
+        ns = self._rank("""
+fn ra() { return mat_rank(matrix([17, 16, 0], [18, 17, 17], [35, 33, 17])) }
+fn rb() { return mat_rank(matrix([35, 33, 17], [18, 17, 17], [17, 16, 0])) }
+""")
+        assert ns["ra"]() == 2
+        assert ns["rb"]() == 2
+
+    def test_full_rank_control(self):
+        ns = self._rank("""
+fn rc() { return mat_rank(matrix([35, 33, 18], [18, 17, 17], [17, 16, 0])) }
+""")
+        assert ns["rc"]() == 3
+
+
 class TestNumericalMethods:
     def test_bisection_sqrt2(self):
         result = bisection(lambda x: x*x - 2, 1, 2)
