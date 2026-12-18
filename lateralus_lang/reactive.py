@@ -281,8 +281,11 @@ class Observable(Generic[T]):
         obs = Observer(on_next or (lambda _: None),
                        on_error or (lambda e: None),
                        on_complete or (lambda: None))
-        self._subscribe_fn(obs)
-        return Subscription(obs)
+        sub = Subscription(obs)
+        disposer = self._subscribe_fn(obs)
+        if callable(disposer):
+            sub.add_disposer(disposer)
+        return sub
 
     def to_list(self) -> list[T]:
         results: list[T] = []
@@ -490,9 +493,9 @@ class Observable(Generic[T]):
     @staticmethod
     def from_signal(signal: "Signal[T]") -> "Observable[T]":
         """Create an observable that emits current value and future signal changes."""
-        def subscribe(obs: "Observer[T]") -> None:
+        def subscribe(obs: "Observer[T]"):
             obs.on_next(signal.get())
-            signal.subscribe(obs.on_next)
+            return signal.subscribe(obs.on_next)
         return Observable(subscribe)
 
     def __repr__(self) -> str:
@@ -519,10 +522,18 @@ class Observer(Generic[T]):
 class Subscription:
     def __init__(self, observer: Observer) -> None:
         self._observer = observer
+        self._disposers: List[Callable[[], None]] = []
+
+    def add_disposer(self, disposer: Callable[[], None]) -> None:
+        """Register a cleanup callback invoked on unsubscribe."""
+        self._disposers.append(disposer)
 
     def unsubscribe(self) -> None:
         self._observer.on_complete = lambda: None
         self._observer.on_next = lambda _: None
+        for disposer in self._disposers:
+            disposer()
+        self._disposers.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -602,7 +613,10 @@ class BehaviorSubject(Subject[T]):
 
     def subscribe(self, on_next=None, on_error=None, on_complete=None) -> Subscription:
         sub = super().subscribe(on_next, on_error, on_complete)
-        if on_next:
+        # A completed Subject only signals on_complete to late subscribers
+        # (handled by super()). Replaying the latest value after completion
+        # violates RxJS semantics, so guard the replay.
+        if on_next and not self._completed and not self._error:
             on_next(self._latest)
         return sub
 
