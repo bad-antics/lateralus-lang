@@ -23,6 +23,15 @@ let outputChannel;
 /** @type {vscode.StatusBarItem} */
 let statusBarItem;
 
+/** @type {vscode.StatusBarItem} */
+let runStatusBarItem;
+
+/** @type {vscode.OutputChannel} */
+let runOutputChannel;
+
+/** @type {import('child_process').ChildProcess | null} */
+let runProcess = null;
+
 /**
  * Find the Python interpreter to use for the LSP server.
  * Checks: 1) config setting, 2) python3, 3) python
@@ -1007,6 +1016,105 @@ function updateStatus(state) {
 
 // --- Extension Lifecycle --------------------------------------------------
 
+
+/**
+ * Build the command that runs a .ltl file.
+ * Preference: configured executable > `lateralus` on PATH (when no workspace
+ * package is present) > `python -m lateralus_lang` from the workspace.
+ * Pure function (no vscode API) so it can be unit-tested under plain Node.
+ *
+ * @param {string} filePath absolute path of the .ltl file
+ * @param {{executablePath?: string, pythonPath?: string, modulePath?: string|null}} opts
+ * @returns {{command: string, args: string[], cwd: string|undefined, env: object|undefined}}
+ */
+function buildRunCommand(filePath, opts = {}) {
+    const configured = (opts.executablePath || "").trim();
+    if (configured) {
+        return { command: configured, args: ["run", filePath], cwd: undefined, env: undefined };
+    }
+    if (opts.modulePath) {
+        return {
+            command: opts.pythonPath || "python3",
+            args: ["-m", "lateralus_lang", "run", filePath],
+            cwd: opts.modulePath,
+            env: {
+                ...process.env,
+                PYTHONPATH: opts.modulePath + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : ""),
+            },
+        };
+    }
+    return { command: "lateralus", args: ["run", filePath], cwd: undefined, env: undefined };
+}
+
+/**
+ * Run the current .ltl file through `lateralus run`, streaming stdout/stderr
+ * into the "Lateralus Run" OUTPUT pane. Saves the file first if dirty.
+ */
+async function runCurrentFile() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || !isLateralusDocument(editor.document) || editor.document.uri.scheme !== "file") {
+        vscode.window.showWarningMessage("Lateralus: open a .ltl file to run it.");
+        return;
+    }
+    const doc = editor.document;
+    if (doc.isDirty) {
+        const saved = await doc.save();
+        if (!saved) {
+            vscode.window.showWarningMessage("Lateralus: save the file before running it.");
+            return;
+        }
+    }
+    if (runProcess) {
+        runProcess.kill("SIGTERM");
+        runProcess = null;
+    }
+    if (!runOutputChannel) {
+        runOutputChannel = vscode.window.createOutputChannel("Lateralus Run");
+    }
+    const config = vscode.workspace.getConfiguration("lateralus");
+    const { command, args, cwd, env } = buildRunCommand(doc.uri.fsPath, {
+        executablePath: config.get("executablePath", ""),
+        pythonPath: findPython(),
+        modulePath: findLateralusModule(),
+    });
+    runOutputChannel.clear();
+    runOutputChannel.show(true);
+    runOutputChannel.appendLine(`$ ${command} ${args.join(" ")}`);
+    if (runStatusBarItem) {
+        runStatusBarItem.text = "$(loading~spin) Running…";
+    }
+    const started = Date.now();
+    runProcess = spawn(command, args, { cwd, env });
+    runProcess.stdout.on("data", (d) => runOutputChannel.append(d.toString()));
+    runProcess.stderr.on("data", (d) => runOutputChannel.append(d.toString()));
+    runProcess.on("error", (err) => {
+        runOutputChannel.appendLine(`[lateralus] failed to start: ${err.message}`);
+        runOutputChannel.appendLine("[lateralus] install the toolchain or set lateralus.executablePath.");
+        if (runStatusBarItem) runStatusBarItem.text = "$(play) Run";
+        runProcess = null;
+    });
+    runProcess.on("exit", (code, signal) => {
+        const secs = ((Date.now() - started) / 1000).toFixed(2);
+        runOutputChannel.appendLine(
+            signal ? `[lateralus] stopped (${signal}) after ${secs}s`
+                   : `[lateralus] exited with code ${code} in ${secs}s`
+        );
+        if (runStatusBarItem) runStatusBarItem.text = "$(play) Run";
+        runProcess = null;
+    });
+}
+
+/** Show the run button only while a Lateralus file is active. */
+function updateRunButtonVisibility() {
+    if (!runStatusBarItem) return;
+    const editor = vscode.window.activeTextEditor;
+    if (editor && isLateralusDocument(editor.document)) {
+        runStatusBarItem.show();
+    } else {
+        runStatusBarItem.hide();
+    }
+}
+
 function activate(context) {
     outputChannel = vscode.window.createOutputChannel("Lateralus");
     outputChannel.appendLine("[lateralus] activated v2.5.1");
@@ -1015,6 +1123,19 @@ function activate(context) {
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "lateralus.restartServer";
     context.subscriptions.push(statusBarItem);
+
+    // Run button (status bar) + dedicated OUTPUT pane
+    runOutputChannel = vscode.window.createOutputChannel("Lateralus Run");
+    context.subscriptions.push(runOutputChannel);
+    runStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+    runStatusBarItem.text = "$(play) Run";
+    runStatusBarItem.tooltip = "Run current Lateralus file (lateralus run)";
+    runStatusBarItem.command = "lateralus.runCurrentFile";
+    context.subscriptions.push(runStatusBarItem);
+    updateRunButtonVisibility();
+    context.subscriptions.push(
+        vscode.window.onDidChangeActiveTextEditor(updateRunButtonVisibility)
+    );
 
     // Diagnostics collection
     diagnosticCollection = vscode.languages.createDiagnosticCollection("lateralus");
@@ -1093,6 +1214,7 @@ function activate(context) {
             stopServer();
             setTimeout(startServer, 500);
         }),
+        vscode.commands.registerCommand("lateralus.runCurrentFile", runCurrentFile),
         vscode.commands.registerCommand("lateralus.showOutput", () => {
             outputChannel.show();
         }),
@@ -1163,9 +1285,13 @@ function stopServer() {
 }
 
 function deactivate() {
+    if (runProcess) {
+        try { runProcess.kill("SIGTERM"); } catch {}
+        runProcess = null;
+    }
     stopServer();
     if (outputChannel) outputChannel.dispose();
     if (statusBarItem) statusBarItem.dispose();
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, buildRunCommand };
