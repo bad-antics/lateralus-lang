@@ -370,30 +370,10 @@ def _make_ipykernel_class():
                     "evalue": reply["evalue"],
                     "traceback": reply["traceback"],
                 })
-            else:
-                # Check if there was stdout
-                import io
-                from contextlib import redirect_stderr, redirect_stdout
-                stdout_buf = io.StringIO()
-                stderr_buf = io.StringIO()
-
-                from .compiler import Target
-                compiler = self._ltl._get_compiler()
-                result = compiler.compile_source(code, target=Target.PYTHON)
-
-                if result.ok and result.python_src:
-                    try:
-                        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                            exec(result.python_src, self._ltl._namespace)
-                    except Exception:
-                        pass
-
-                    out = stdout_buf.getvalue()
-                    if out and not silent:
-                        self.send_response(self.iopub_socket, "stream", {
-                            "name": "stdout",
-                            "text": out,
-                        })
+            # LateralusKernel.do_execute already compiles, execs, and emits
+            # stdout/stderr via _send_stream. Re-compiling and re-execing here
+            # would run every cell twice (double side effects). Just relay the
+            # stream messages from the inner kernel.
 
             return reply
 
