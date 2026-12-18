@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -398,6 +399,88 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+# --- Stdlib Signature Index --------------------------------------------
+
+STDLIB_DIR = Path(__file__).resolve().parent.parent / "stdlib"
+
+_STDLIB_FN_RE = re.compile(r"^pub fn\s+(\w+)\s*\(([^)]*)\)(\s*->\s*[^{]+)?\s*\{")
+
+
+@dataclass
+class StdlibSignature:
+    """A stdlib function signature, with its module and leading doc line."""
+    module: str
+    signature: str
+    doc: str = ""
+
+
+def _doc_line_above(lines: list[str], fn_index: int) -> str:
+    """Return the first line of the `///` doc comment directly above a fn, if any."""
+    j = fn_index - 1
+    if j >= 0 and not lines[j].strip():
+        j -= 1
+
+    doc_lines: list[str] = []
+    while j >= 0 and lines[j].strip().startswith("///"):
+        doc_lines.append(lines[j].strip()[3:].strip())
+        j -= 1
+
+    return doc_lines[-1] if doc_lines else ""
+
+
+def _parse_stdlib_file(path: Path) -> dict[str, list[StdlibSignature]]:
+    """Extract pub fn signatures and doc lines from a single stdlib/*.ltl file."""
+    index: dict[str, list[StdlibSignature]] = {}
+    module = path.stem
+    lines = path.read_text(encoding="utf-8").split("\n")
+
+    for i, line in enumerate(lines):
+        m = _STDLIB_FN_RE.match(line)
+        if not m:
+            continue
+        name, params, ret = m.group(1), m.group(2).strip(), (m.group(3) or "").strip()
+        signature = f"fn {name}({params})" + (f" {ret}" if ret else "")
+        doc = _doc_line_above(lines, i)
+        index.setdefault(name, []).append(StdlibSignature(module, signature, doc))
+
+    return index
+
+
+_stdlib_index: Optional[dict[str, list[StdlibSignature]]] = None
+
+
+def load_stdlib_index(force: bool = False) -> dict[str, list[StdlibSignature]]:
+    """Build (and cache) the name -> signatures index from stdlib/*.ltl.
+
+    Parsed once at server startup (first hover request triggers the parse);
+    pass force=True to re-parse, e.g. in tests.
+    """
+    global _stdlib_index
+    if _stdlib_index is not None and not force:
+        return _stdlib_index
+
+    index: dict[str, list[StdlibSignature]] = {}
+    if STDLIB_DIR.is_dir():
+        for path in sorted(STDLIB_DIR.glob("*.ltl")):
+            for name, sigs in _parse_stdlib_file(path).items():
+                index.setdefault(name, []).extend(sigs)
+
+    _stdlib_index = index
+    return index
+
+
+def _stdlib_hover_value(sigs: list[StdlibSignature]) -> str:
+    """Render one or more stdlib signatures (same name, different modules) as markdown."""
+    blocks = []
+    for sig in sigs:
+        block = f"```lateralus\n{sig.signature}\n```"
+        if sig.doc:
+            block += f"\n\n{sig.doc}"
+        block += f"\n\n*stdlib/{sig.module}.ltl*"
+        blocks.append(block)
+    return "\n\n---\n\n".join(blocks)
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
@@ -438,6 +521,16 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": keyword_docs[word],
+            },
+        }
+
+    # Check stdlib functions (parsed from stdlib/*.ltl)
+    stdlib_sigs = load_stdlib_index().get(word)
+    if stdlib_sigs:
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": _stdlib_hover_value(stdlib_sigs),
             },
         }
 
