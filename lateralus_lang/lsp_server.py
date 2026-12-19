@@ -398,6 +398,77 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+_STDLIB_SIGS_CACHE: Optional[dict] = None
+
+_FN_SIG_RE = re.compile(r"^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
+
+
+def _load_stdlib_signatures() -> dict:
+    """Parse stdlib/*.ltl once at startup: name -> (signature, doc line, module).
+
+    No extra data files: signatures and the first docstring line come
+    straight from the source (bounty `lsp-hover-signatures`, #2355).
+    """
+    global _STDLIB_SIGS_CACHE
+    if _STDLIB_SIGS_CACHE is not None:
+        return _STDLIB_SIGS_CACHE
+
+    import pathlib
+
+    here = pathlib.Path(__file__).resolve().parent
+    stdlib_dir = next(
+        (p for p in (here.parent / "stdlib", here / "stdlib") if p.is_dir()),
+        None,
+    )
+
+    sigs: dict = {}
+    if stdlib_dir is not None:
+        for f in sorted(stdlib_dir.glob("*.ltl")):
+            try:
+                lines = f.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            pending_doc: Optional[str] = None
+            i = 0
+            while i < len(lines):
+                s = lines[i].strip()
+                if s.startswith("///"):
+                    # keep the FIRST line of a doc block
+                    if pending_doc is None:
+                        pending_doc = s[3:].strip()
+                    i += 1
+                    continue
+                if s.startswith("@"):
+                    i += 1  # annotations don't break the doc block
+                    continue
+                m = _FN_SIG_RE.match(s) if s else None
+                if m:
+                    sig = s
+                    j = i
+                    while (sig.count("(") > sig.count(")")
+                           and j + 1 < len(lines) and len(sig) < 500):
+                        j += 1
+                        nxt = lines[j].strip()
+                        if nxt:
+                            sig = sig + " " + nxt
+                    if sig.endswith("{"):
+                        sig = sig[:-1].rstrip()
+                    name = m.group(1)
+                    if name not in sigs:
+                        sigs[name] = (sig, pending_doc, f.stem)
+                    i = j + 1
+                    pending_doc = None
+                    continue
+                if s == "":
+                    pending_doc = None
+                else:
+                    pending_doc = None
+                i += 1
+
+    _STDLIB_SIGS_CACHE = sigs
+    return sigs
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
@@ -413,6 +484,17 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": f"```lateralus\n{info['detail']}\n```\n\n{info['doc']}",
             },
         }
+
+    # stdlib functions — signature + first docstring line, parsed from
+    # stdlib/*.ltl at startup (#2355)
+    stdlib_sigs = _load_stdlib_signatures()
+    if word in stdlib_sigs:
+        sig, doc_line, module = stdlib_sigs[word]
+        value = f"```lateralus\n{sig}\n```"
+        if doc_line:
+            value += f"\n\n{doc_line}"
+        value += f"\n\n_stdlib · `{module}.ltl`_"
+        return {"contents": {"kind": "markdown", "value": value}}
 
     # Check keywords
     keyword_docs = {
