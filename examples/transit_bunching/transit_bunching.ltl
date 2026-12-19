@@ -1,0 +1,74 @@
+// =======================================================================
+// examples/transit_bunching/transit_bunching.ltl
+// Bus bunching and passenger wait-time analytics (issue #2043 port).
+//
+// Reads one arrival timestamp per line (seconds) from DATA_PATH, then:
+//   1. sorts arrivals ascending (unsorted input accepted)
+//   2. counts short gaps: gap * 2 < scheduled interval (strict)
+//   3. finds the longest consecutive run of short gaps
+//   4. estimates mean passenger wait in ms:
+//        int(sum(gap^2) / (2 * sum(gap)) * 1000)
+//
+// Run from the repo root (after generating the data file):
+//   lateralus run examples/transit_bunching/transit_bunching.ltl
+//
+// Regression baseline (100,000 gaps, seed 42, interval 600):
+//   short_gaps=25117 longest_run=7 mean_wait_ms=400535
+// =======================================================================
+
+import io
+
+let DATA_PATH = "examples/transit_bunching/data/arrivals_seed42.txt"
+let SCHEDULED_INTERVAL = 600
+
+// Return [short_gaps, longest_run, mean_wait_ms].
+fn analyze(arrivals: list, interval: int) -> list {
+    let ordered = sorted(arrivals)
+    let mut i = 1
+    let mut short_gaps = 0
+    let mut longest_run = 0
+    let mut current_run = 0
+    let mut sum_gap = 0
+    let mut sum_gap_sq = 0
+
+    while i < len(ordered) {
+        let gap = ordered[i] - ordered[i - 1]
+        if gap * 2 < interval {
+            short_gaps = short_gaps + 1
+            current_run = current_run + 1
+            if current_run > longest_run {
+                longest_run = current_run
+            }
+        } else {
+            current_run = 0
+        }
+        sum_gap = sum_gap + gap
+        sum_gap_sq = sum_gap_sq + gap * gap
+        i = i + 1
+    }
+
+    let mut mean_wait_ms = 0
+    if sum_gap > 0 {
+        mean_wait_ms = int((float(sum_gap_sq) / (2.0 * float(sum_gap))) * 1000.0)
+    }
+    return [short_gaps, longest_run, mean_wait_ms]
+}
+
+fn load_arrivals(path: str) -> list {
+    let text = io.read_file(path)
+    let lines = str_split(str_trim(text), "\n")
+    let nonempty = lines |> filter(fn(line) { len(str_trim(line)) > 0 })
+    return nonempty |> map(fn(line) { int(str_trim(line)) })
+}
+
+fn format_result(result: list) -> str {
+    return "short_gaps=" + str(result[0]) + " longest_run=" + str(result[1]) + " mean_wait_ms=" + str(result[2])
+}
+
+fn main() {
+    let arrivals = load_arrivals(DATA_PATH)
+    let result = analyze(arrivals, SCHEDULED_INTERVAL)
+    println(format_result(result))
+}
+
+main()
