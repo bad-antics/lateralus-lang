@@ -128,6 +128,8 @@ demonstrates the WASM backend actually works end to end.
 - **$25** — port any idiomatic 50-line Python/Go/Rust program to
   Lateralus (must compile with `lateralus c` and beat the original
   on wall time)
+- **$25** — Korselt criterion Carmichael number scanner (OEIS A002997) 
+  port to Lateralus (must compile with `lateralus c`)
 - **$10** — open a high-signal bug report with a minimal reproducer
 
 Drop them in `BOUNTIES-LOG.md` when claimed; we'll review and pay weekly.
