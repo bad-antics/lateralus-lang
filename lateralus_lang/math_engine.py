@@ -587,21 +587,26 @@ class Dual:
     def __str__(self):
         return f"{self.val} + {self.dot}ε"
 
+    def _cmp_rhs(self, other):
+        # Comparisons keep integer operands intact so thresholds above 2**53
+        # are not rounded by float() (#2312); Python compares float vs int
+        # exactly. Arithmetic still goes through _as_dual.
+        return other.val if isinstance(other, Dual) else other
+
     def __eq__(self, other):
-        o = _as_dual(other)
-        return self.val == o.val
+        return self.val == self._cmp_rhs(other)
 
     def __lt__(self, other):
-        return self.val < _as_dual(other).val
+        return self.val < self._cmp_rhs(other)
 
     def __le__(self, other):
-        return self.val <= _as_dual(other).val
+        return self.val <= self._cmp_rhs(other)
 
     def __gt__(self, other):
-        return self.val > _as_dual(other).val
+        return self.val > self._cmp_rhs(other)
 
     def __ge__(self, other):
-        return self.val >= _as_dual(other).val
+        return self.val >= self._cmp_rhs(other)
 
 
 def _as_dual(v) -> Dual:
@@ -644,7 +649,9 @@ def gradient(fn: Callable, point: List[float]) -> List[float]:
     for i in range(n):
         args = [Dual(point[j], 1.0 if j == i else 0.0) for j in range(n)]
         result = fn(*args)
-        grad.append(result.dot)
+        # max()/min() may return the bare float when the literal wins the
+        # branch — the function is locally constant there (#2313).
+        grad.append(0.0 if isinstance(result, (int, float)) else result.dot)
     return grad
 
 

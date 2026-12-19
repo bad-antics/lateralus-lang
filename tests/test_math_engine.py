@@ -248,6 +248,56 @@ class TestDual:
 # Statistics
 # -------------------------------------------------------------------------
 
+class TestDualExactThresholds:
+    """#2312: Dual comparisons must not round int thresholds above 2**53."""
+
+    def test_int_threshold_above_2_53(self):
+        from lateralus_lang.math_engine import Dual, derivative
+        n = 2**53 + 1
+        x = float(2**53)
+        assert (x < n) is True
+        assert (Dual(x) < n) is True
+        assert (Dual(x) == n) is False
+
+    def test_branch_derivative_at_exact_point(self):
+        from lateralus_lang.math_engine import Dual, derivative
+        n = 2**53 + 1
+        x = float(2**53)
+
+        def f(t):
+            return t if t < n else 3 * t
+
+        assert derivative(f, x) == 1.0
+
+    def test_both_signs_and_operand_orders(self):
+        from lateralus_lang.math_engine import Dual
+        n = 2**53 + 1
+        x = float(2**53)
+        assert (Dual(x) <= n) is True
+        assert (Dual(x) > n) is False
+        assert (Dual(x) >= n) is False
+        assert (n > Dual(x)) is True
+        assert (n == Dual(x)) is False
+        assert (Dual(float(2**53 + 2)) > n) is True
+
+
+class TestGradientFlatBranch:
+    """#2313: gradient must not crash when max/min returns a bare float."""
+
+    def test_clipped_function_both_sides(self):
+        from lateralus_lang.math_engine import gradient
+
+        def f(x, y):
+            return max(0.0, x + y)
+
+        assert gradient(f, [2.0, 1.0]) == [1.0, 1.0]
+        assert gradient(f, [-2.0, 1.0]) == [0.0, 0.0]
+
+    def test_constant_function(self):
+        from lateralus_lang.math_engine import gradient
+        assert gradient(lambda x: 5.0, [1.0]) == [0.0]
+
+
 class TestStatistics:
     def test_mean(self):
         assert mean([1, 2, 3, 4, 5]) == pytest.approx(3.0)
