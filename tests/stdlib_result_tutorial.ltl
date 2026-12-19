@@ -1,0 +1,129 @@
+// tests/stdlib_result_tutorial.ltl
+// Pinned vectors for stdlib/result.ltl — Result, Option,
+// try_call wrappers, and collection helpers.
+
+import result
+
+fn _double(x) { return x * 2 }
+fn _fail(x) { throw "boom" }
+
+// -- constructors / predicates ------------------------------------------------
+
+pub fn test_ok_err_shape() -> bool {
+    let ok_r = result_ok(42)
+    let err_r = result_err("nope")
+    return ok_r["_tag"] == "Ok" && ok_r["value"] == 42 &&
+           ok_r["is_ok"] == true && ok_r["is_err"] == false &&
+           err_r["_tag"] == "Err" && err_r["error"] == "nope" &&
+           err_r["is_ok"] == false && err_r["is_err"] == true
+}
+
+pub fn test_is_result_guard() -> bool {
+    let weird = {}
+    weird["_tag"] = "Weird"
+    return result_is_result(result_ok(1)) == true &&
+           result_is_result(result_err("x")) == true &&
+           result_is_result(42) == false &&
+           result_is_result(weird) == false &&
+           result_is_result("Ok") == false
+}
+
+// -- unwrap family ----------------------------------------------------------------
+
+pub fn test_unwrap_variants() -> bool {
+    let ok_r = result_ok(7)
+    let err_r = result_err("bad")
+    return result_unwrap(ok_r) == 7 &&
+           result_unwrap_or(err_r, 99) == 99 &&
+           result_unwrap_or(ok_r, 99) == 7 &&
+           result_unwrap_err(err_r) == "bad"
+}
+
+// -- combinators ---------------------------------------------------------------------
+
+pub fn test_map_result() -> bool {
+    return result_is_ok(result_map_result(result_ok(21), _double)) &&
+           result_map_result(result_ok(21), _double)["value"] == 42 &&
+           result_map_result(result_err("e"), _double)["_tag"] == "Err"
+}
+
+pub fn test_map_err() -> bool {
+    let r = result_map_err(result_err("low"), fn(x) { return "HIGH:" + x })
+    return r["_tag"] == "Err" && r["error"] == "HIGH:low"
+}
+
+pub fn test_and_then_or_else() -> bool {
+    let ok_r = result_ok(5)
+    let err_r = result_err("e1")
+    let chained = result_and_then(ok_r, fn(x) { return result_ok(x + 1) })
+    return chained["value"] == 6 &&
+           result_and_then(err_r, fn(x) { return result_ok(x) })["_tag"] == "Err" &&
+           result_or_else(err_r, fn(e) { return result_ok("recovered:" + e) })["value"] == "recovered:e1" &&
+           result_or_else(ok_r, fn(e) { return result_err(e) })["value"] == 5
+}
+
+pub fn test_flatten() -> bool {
+    let inner_ok = result_ok(result_ok(3))
+    let inner_err = result_ok(result_err("inner"))
+    return result_flatten(inner_ok)["value"] == 3 &&
+           result_flatten(inner_err)["error"] == "inner" &&
+           result_flatten(result_err("outer"))["error"] == "outer"
+}
+
+// -- Option -------------------------------------------------------------------------
+
+pub fn test_some_none() -> bool {
+    let s = result_some(9)
+    let n = result_none()
+    return s["_tag"] == "Some" && s["value"] == 9 && s["is_some"] == true &&
+           n["_tag"] == "None" && n["is_none"] == true &&
+           result_is_some(s) == true && result_is_none(n) == true
+}
+
+pub fn test_option_unwrap_variants() -> bool {
+    return result_unwrap_option(result_some(4)) == 4 &&
+           result_unwrap_option_or(result_none(), "dflt") == "dflt" &&
+           result_unwrap_option_or(result_some(4), "dflt") == 4
+}
+
+pub fn test_map_option_and_then() -> bool {
+    return result_map_option(result_some(3), _double)["value"] == 6 &&
+           result_map_option(result_none(), _double)["_tag"] == "None" &&
+           result_option_and_then(result_some(3), fn(x) { return result_some(x * 10) })["value"] == 30 &&
+           result_option_and_then(result_none(), fn(x) { return result_some(x) })["_tag"] == "None"
+}
+
+pub fn test_option_or_and_conversions() -> bool {
+    let s = result_some(1)
+    let n = result_none()
+    return result_option_or(s, result_some(2))["value"] == 1 &&
+           result_option_or(n, result_some(2))["value"] == 2 &&
+           result_option_to_result(result_some(8), "missing")["value"] == 8 &&
+           result_option_to_result(result_none(), "missing")["error"] == "missing" &&
+           result_result_to_option(result_ok(6))["value"] == 6 &&
+           result_result_to_option(result_err("x"))["_tag"] == "None"
+}
+
+// -- try_call ------------------------------------------------------------------------
+
+pub fn test_try_call() -> bool {
+    let ok_r = result_try_call(fn() { return 11 })
+    let err_r = result_try_call(_fail)
+    return ok_r["_tag"] == "Ok" && ok_r["value"] == 11 &&
+           err_r["_tag"] == "Err" && err_r["error"] == "boom" &&
+           result_try_call_with(_double, 21)["value"] == 42
+}
+
+// -- collections ----------------------------------------------------------------------
+
+pub fn test_collect_results_first_error_wins() -> bool {
+    let all_ok = result_collect_results([result_ok(1), result_ok(2), result_ok(3)])
+    let with_err = result_collect_results([result_ok(1), result_err("stop"), result_ok(3)])
+    return all_ok["value"] == [1, 2, 3] &&
+           with_err["_tag"] == "Err" && with_err["error"] == "stop"
+}
+
+pub fn test_partition_results() -> bool {
+    let p = result_partition_results([result_ok(1), result_err("e1"), result_ok(2), result_err("e2")])
+    return p["oks"] == [1, 2] && p["errs"] == ["e1", "e2"]
+}
