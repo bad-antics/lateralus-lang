@@ -1,0 +1,123 @@
+// tests/stdlib_ldap_tutorial.ltl
+// Pinned vectors for stdlib/ldap.ltl (BER/DER codec + LDAP v3 envelopes).
+// QUIRKS documented (issue #1085):
+//  * enc_integer crashes on negative input (empty byte list).
+//  * bind_request lengths the password by CHAR count, not UTF-8 bytes.
+//  * decode_tlv has no bounds checks and misparses BER indefinite (0x80).
+
+import ldap
+
+// -- tag constants ----------------------------------------------------------------
+
+pub fn test_tag_constants() -> bool {
+    return ldap_tag_boolean() == 0x01 && ldap_tag_integer() == 0x02 &&
+           ldap_tag_octetstr() == 0x04 && ldap_tag_null() == 0x05 &&
+           ldap_tag_enum() == 0x0A && ldap_tag_sequence() == 0x30 &&
+           ldap_tag_set() == 0x31
+}
+
+// -- enc_len ------------------------------------------------------------------------
+
+pub fn test_enc_len_short() -> bool {
+    return ldap_enc_len(0) == [0] && ldap_enc_len(127) == [127]
+}
+
+pub fn test_enc_len_long_form() -> bool {
+    return ldap_enc_len(128) == [0x81, 128] &&
+           ldap_enc_len(300) == [0x82, 1, 44] &&
+           ldap_enc_len(70000) == [0x83, 1, 17, 112]
+}
+
+// -- enc_tlv ------------------------------------------------------------------------
+
+pub fn test_enc_tlv() -> bool {
+    return ldap_enc_tlv(0x30, [1, 2, 3]) == [0x30, 3, 1, 2, 3] &&
+           ldap_enc_tlv(0x04, []) == [0x04, 0]
+}
+
+// -- enc_integer --------------------------------------------------------------------
+
+pub fn test_enc_integer_vectors() -> bool {
+    return ldap_enc_integer(0) == [2, 1, 0] &&
+           ldap_enc_integer(127) == [2, 1, 127] &&
+           ldap_enc_integer(128) == [2, 2, 0, 128] &&   // sign-pad 0x00
+           ldap_enc_integer(256) == [2, 2, 1, 0] &&
+           ldap_enc_integer(300) == [2, 2, 1, 44]
+}
+
+// -- enc_octet_string / enc_boolean / enc_enumerated ---------------------------------
+
+pub fn test_enc_octet_string() -> bool {
+    return ldap_enc_octet_string("cn=u") == [4, 4, 99, 110, 61, 117]
+}
+
+pub fn test_enc_boolean() -> bool {
+    return ldap_enc_boolean(true) == [1, 1, 255] &&
+           ldap_enc_boolean(false) == [1, 1, 0]
+}
+
+pub fn test_enc_enumerated() -> bool {
+    // ENUMERATED reuses INTEGER payload with tag 0x0A
+    return ldap_enc_enumerated(2) == [10, 1, 2] &&
+           ldap_enc_enumerated(0) == [10, 1, 0]
+}
+
+// -- bind_request ---------------------------------------------------------------------
+
+pub fn test_bind_request_exact() -> bool {
+    // msgID=1, version=3, dn="cn=u", password="pw"
+    return ldap_bind_request(1, 3, "cn=u", "pw") ==
+        [48, 18, 2, 1, 1,
+         96, 13,
+         2, 1, 3,
+         4, 4, 99, 110, 61, 117,
+         128, 2, 112, 119]
+}
+
+// -- unbind_request ---------------------------------------------------------------------
+
+pub fn test_unbind_request_exact() -> bool {
+    return ldap_unbind_request(7) == [48, 5, 2, 1, 7, 66, 0]
+}
+
+// -- scope constants ---------------------------------------------------------------------
+
+pub fn test_scope_constants() -> bool {
+    return ldap_scope_base() == 0 && ldap_scope_one() == 1 &&
+           ldap_scope_subtree() == 2
+}
+
+// -- decode_tlv -------------------------------------------------------------------------
+
+pub fn test_decode_tlv_short_length() -> bool {
+    let r = ldap_decode_tlv([0x30, 3, 1, 2, 3], 0)
+    return r[0] == 0x30 && r[1] == [1, 2, 3] && r[2] == 5
+}
+
+pub fn test_decode_tlv_long_length() -> bool {
+    // 0x81 long-form length: tag 04, len byte-count 1, length 5
+    let r = ldap_decode_tlv([0x04, 0x81, 0x05, 65, 66, 67, 68, 69], 0)
+    return r[0] == 0x04 && r[1] == [65, 66, 67, 68, 69] && r[2] == 8
+}
+
+pub fn test_decode_tlv_at_offset() -> bool {
+    let r = ldap_decode_tlv([0x99, 0x02, 0x05], 1)
+    return r[0] == 0x02 && r[1] == [0x05] && r[2] == 4
+}
+
+// -- parse_message / int_from_bytes ---------------------------------------------------------
+
+pub fn test_int_from_bytes() -> bool {
+    return ldap_int_from_bytes([]) == 0 &&
+           ldap_int_from_bytes([5]) == 5 &&
+           ldap_int_from_bytes([1, 2]) == 258 &&
+           ldap_int_from_bytes([0, 1, 2]) == 258
+}
+
+pub fn test_parse_message() -> bool {
+    // SEQUENCE { INTEGER 5, [APPLICATION 1 constructed] 61 03 01 02 03 }
+    let buf = ldap_enc_tlv(0x30, ldap_enc_integer(5) + [0x61, 0x03, 1, 2, 3])
+    let m = ldap_parse_message(buf)
+    return m["message_id"] == 5 && m["op_tag"] == 0x61 &&
+           m["op_body"] == [1, 2, 3]
+}
