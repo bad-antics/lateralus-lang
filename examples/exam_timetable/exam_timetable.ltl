@@ -1,0 +1,221 @@
+// examples/exam_timetable/exam_timetable.ltl
+// Lateralus port of reference.py: incremental exam timetable scoring.
+// Synthetic data only; no real pupil/candidate data.
+//
+// Semantics mirror reference.py:
+//   clash        : the two exams of a sharing pair are in the same period
+//   back_to_back : |period_a - period_b| == 1
+//   move         : (exam, new_period); legal iff both are in range
+//   illegal move : rejected (state unchanged, no pairs checked)
+//   same period  : legal no-op (applied, no pairs checked)
+//   otherwise    : only pairs incident to `exam` are inspected
+//
+// Output contract: 7 integers, one per line (identical to reference.py).
+
+fn is_clash_pair(p1: int, p2: int) -> int {
+    if p1 == p2 { return 1 }
+    return 0
+}
+
+fn is_b2b_pair(p1: int, p2: int) -> int {
+    if p1 - p2 == 1 { return 1 }
+    if p2 - p1 == 1 { return 1 }
+    return 0
+}
+
+fn clash_delta(old_p: int, new_p: int, other_p: int) -> int {
+    return is_clash_pair(new_p, other_p) - is_clash_pair(old_p, other_p)
+}
+
+fn b2b_delta(old_p: int, new_p: int, other_p: int) -> int {
+    return is_b2b_pair(new_p, other_p) - is_b2b_pair(old_p, other_p)
+}
+
+fn legal_move(exam: int, n_exams: int, new_p: int, n_periods: int) -> int {
+    if exam < 0 { return 0 }
+    if exam >= n_exams { return 0 }
+    if new_p < 0 { return 0 }
+    if new_p >= n_periods { return 0 }
+    return 1
+}
+
+fn main() {
+    // Case parameters and deterministic sequence constants (checked against
+    // reference.py by tests/test_exam_timetable.py).
+    let n_exams = 30
+    let n_periods = 8
+    let n_pairs = 180
+    let n_moves = 50000
+    let lcg_mod = 2147483648
+    let lcg_mul = 1103515245
+    let lcg_inc = 12345
+    let lcg_seed = 20261220
+    let checksum_mul = 131
+    let checksum_mod = 1000000007
+    // Set to 1 in a temporary copy to enable the untimed per-move full-rescore
+    // verification mode (prints two extra lines: step_mismatches, step_digest).
+    let verify_each = 0
+
+    // BEGIN CASE DATA (synthetic; matches reference.py PAIR_A/PAIR_B/INITIAL_PERIODS)
+    let pair_a = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 16, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 20, 20, 21, 21, 22, 22, 22, 23, 24, 25, 26, 26, 27, 28]
+    let pair_b = [1, 7, 8, 9, 10, 12, 13, 14, 17, 18, 20, 22, 23, 28, 6, 8, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 25, 29, 3, 5, 7, 9, 10, 12, 14, 15, 16, 17, 21, 24, 26, 29, 5, 6, 7, 9, 10, 11, 18, 21, 22, 23, 26, 5, 8, 10, 11, 12, 14, 15, 17, 19, 20, 21, 23, 25, 26, 28, 12, 16, 19, 21, 22, 23, 25, 27, 28, 29, 7, 11, 13, 20, 22, 28, 29, 8, 9, 11, 14, 17, 18, 24, 29, 14, 17, 21, 25, 28, 10, 11, 13, 15, 21, 22, 24, 25, 27, 28, 29, 12, 13, 14, 19, 21, 23, 25, 17, 22, 25, 26, 27, 28, 13, 15, 17, 18, 19, 22, 26, 18, 22, 23, 25, 26, 15, 21, 24, 28, 23, 25, 26, 17, 19, 23, 27, 28, 18, 21, 25, 27, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, 22, 23, 24, 25, 27, 28, 26, 28, 25, 28, 24, 27, 29, 25, 29, 29, 28, 29, 28, 29]
+    let mut periods = [1, 1, 5, 4, 5, 0, 7, 0, 1, 4, 7, 6, 4, 1, 1, 6, 1, 3, 1, 0, 3, 2, 3, 5, 1, 3, 7, 1, 6, 2]
+    // END CASE DATA
+
+    // Fixed-capacity CSR adjacency arrays: deg[n_exams], adj_start[n_exams+1],
+    // adj_other[2*n_pairs], cursor[n_exams]. Kept local so the C backend
+    // lowers them to native int64_t arrays.
+    let mut deg = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut adj_start = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut adj_other = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut cursor = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+    // Build CSR adjacency in two passes: degrees first, then prefix sums and
+    // fill adj_other with (exam, other) both ways.
+    let mut k = 0
+    while k < n_pairs {
+        let a = pair_a[k]
+        let b = pair_b[k]
+        deg[a] = deg[a] + 1
+        deg[b] = deg[b] + 1
+        k = k + 1
+    }
+
+    let mut acc = 0
+    let mut e = 0
+    while e < n_exams {
+        adj_start[e] = acc
+        acc = acc + deg[e]
+        e = e + 1
+    }
+    adj_start[n_exams] = acc
+
+    e = 0
+    while e < n_exams {
+        cursor[e] = adj_start[e]
+        e = e + 1
+    }
+    let mut q = 0
+    while q < n_pairs {
+        let a = pair_a[q]
+        let b = pair_b[q]
+        let pos_a = cursor[a]
+        adj_other[pos_a] = b
+        cursor[a] = pos_a + 1
+        let pos_b = cursor[b]
+        adj_other[pos_b] = a
+        cursor[b] = pos_b + 1
+        q = q + 1
+    }
+
+    // Initial totals from a full score over every pair.
+    let mut total_clashes = 0
+    let mut total_b2b = 0
+    let mut i = 0
+    while i < n_pairs {
+        let a = pair_a[i]
+        let b = pair_b[i]
+        let pa = periods[a]
+        let pb = periods[b]
+        total_clashes = total_clashes + is_clash_pair(pa, pb)
+        total_b2b = total_b2b + is_b2b_pair(pa, pb)
+        i = i + 1
+    }
+
+    // Deterministic candidate move sequence: same LCG as reference.py
+    // generate_moves(). Each move draws twice (exam, then period).
+    let mut state = lcg_seed
+    let mut pairs_checked = 0
+    let mut moves_applied = 0
+    let mut moves_rejected = 0
+    let mut checksum = 0
+    let mut step_mismatches = 0
+    let mut step_digest = 0
+    let mut m = 0
+    while m < n_moves {
+        state = (state * lcg_mul + lcg_inc) % lcg_mod
+        let exam = state % (n_exams + 2) - 1
+        state = (state * lcg_mul + lcg_inc) % lcg_mod
+        let new_period = state % (n_periods + 1)
+        checksum = (checksum * checksum_mul + (exam + 1) * 1000 + new_period) % checksum_mod
+
+        if legal_move(exam, n_exams, new_period, n_periods) == 0 {
+            moves_rejected = moves_rejected + 1
+        } else {
+            let old_p = periods[exam]
+            if old_p != new_period {
+                let mut dc = 0
+                let mut db = 0
+                let start = adj_start[exam]
+                let end = adj_start[exam + 1]
+                let mut j = start
+                while j < end {
+                    let other = adj_other[j]
+                    let op = periods[other]
+                    dc = dc + clash_delta(old_p, new_period, op)
+                    db = db + b2b_delta(old_p, new_period, op)
+                    pairs_checked = pairs_checked + 1
+                    j = j + 1
+                }
+                periods[exam] = new_period
+                total_clashes = total_clashes + dc
+                total_b2b = total_b2b + db
+            }
+            moves_applied = moves_applied + 1
+        }
+        if verify_each == 1 {
+            // Untimed verification path: independent full rescore after every
+            // move (including illegal moves and no-ops) plus a rolling digest
+            // of the incremental totals at each step.
+            let mut check_c = 0
+            let mut check_b = 0
+            let mut vk = 0
+            while vk < n_pairs {
+                let va = pair_a[vk]
+                let vb = pair_b[vk]
+                let vpa = periods[va]
+                let vpb = periods[vb]
+                check_c = check_c + is_clash_pair(vpa, vpb)
+                check_b = check_b + is_b2b_pair(vpa, vpb)
+                vk = vk + 1
+            }
+            if total_clashes != check_c { step_mismatches = step_mismatches + 1 }
+            if total_b2b != check_b { step_mismatches = step_mismatches + 1 }
+            step_digest = (step_digest * 1000003 + total_clashes * 1009 + total_b2b) % 1000000007
+        }
+        m = m + 1
+    }
+
+    // Independent full rescore after the sequence; compares with the
+    // incrementally maintained totals (0 failures expected).
+    let mut full_clashes = 0
+    let mut full_b2b = 0
+    i = 0
+    while i < n_pairs {
+        let a = pair_a[i]
+        let b = pair_b[i]
+        let pa = periods[a]
+        let pb = periods[b]
+        full_clashes = full_clashes + is_clash_pair(pa, pb)
+        full_b2b = full_b2b + is_b2b_pair(pa, pb)
+        i = i + 1
+    }
+    let mut self_check_failures = 0
+    if total_clashes != full_clashes { self_check_failures = self_check_failures + 1 }
+    if total_b2b != full_b2b { self_check_failures = self_check_failures + 1 }
+
+    // Output contract: 7 integers, one per line (matches reference.py).
+    println(total_clashes)
+    println(total_b2b)
+    println(pairs_checked)
+    println(moves_applied)
+    println(moves_rejected)
+    println(self_check_failures)
+    println(checksum)
+    if verify_each == 1 {
+        println(step_mismatches)
+        println(step_digest)
+    }
+}
+
+main()
