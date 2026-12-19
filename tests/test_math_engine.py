@@ -296,3 +296,15 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+    def test_trapezoidal_no_overflow_large_constant(self):
+        height = 2.0**1023
+        width = 1.0 / height
+        assert trapezoidal_integrate(lambda _: height, 0.0, width, 2) == pytest.approx(1.0)
+        assert trapezoidal_integrate(lambda _: height, 0.0, width, 4) == pytest.approx(1.0)
+
+    def test_simpson_no_overflow_large_constant(self):
+        height = 2.0**1023
+        width = 1.0 / height
+        assert simpson_integrate(lambda _: height, 0.0, width, 2) == pytest.approx(1.0)
+        assert simpson_integrate(lambda _: height, 0.0, width, 4) == pytest.approx(1.0)
