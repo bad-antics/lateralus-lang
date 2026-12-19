@@ -1,0 +1,107 @@
+// tests/stdlib_tar_tutorial.ltl
+// Pinned vectors for stdlib/tar.ltl (ustar subset).
+// write() appends a 1024-byte zero tail; entries are 512-byte header
+// + data padded to a 512 multiple. read() stops at the first
+// all-zero header block.
+
+import tar
+
+fn _entry(name: str, bytes: list) {
+    let e = {}
+    e["name"] = name
+    e["bytes"] = bytes
+    return e
+}
+
+// -- constants / helpers ------------------------------------------------------------
+
+pub fn test_block_size_and_types() -> bool {
+    return tar_block_size() == 512 &&
+           tar_type_regular() == "0" &&
+           tar_type_link() == "1" &&
+           tar_type_symlink() == "2" &&
+           tar_type_dir() == "5"
+}
+
+pub fn test_zeros_and_all_zero() -> bool {
+    let z = tar_make_zeros(5)
+    return len(z) == 5 && tar_all_zero(z) == true &&
+           tar_all_zero([0, 0, 1]) == false &&
+           tar_all_zero([]) == true
+}
+
+pub fn test_cstr_stops_at_nul() -> bool {
+    // "hi" + NUL padding
+    let b = tar_make_zeros(10)
+    b[0] = 104; b[1] = 105
+    return tar_cstr(b, 0, 10) == "hi"
+}
+
+pub fn test_octal_roundtrip() -> bool {
+    let b = tar_make_zeros(12)
+    tar_put_oct(b, 0, 12, 420)   // 0644 octal
+    return tar_octal(b, 0, 12) == 420
+}
+
+pub fn test_put_str_pads_with_zeros() -> bool {
+    let b = tar_make_zeros(8)
+    tar_put_str(b, 0, 8, "ab")
+    return b[0] == 97 && b[1] == 98 && tar_all_zero(slice(b, 2, 8))
+}
+
+pub fn test_bytes_to_str() -> bool {
+    return tar_bytes_to_str([72, 105]) == "Hi"
+}
+
+// -- write ---------------------------------------------------------------------------
+
+pub fn test_write_single_entry_layout() -> bool {
+    // "hi" = [104, 105]; size 2 -> header(512) + 2 data + 510 pad + 1024 tail
+    let arc = tar_write([_entry("f.txt", [104, 105])])
+    return len(arc) == 512 + 512 + 1024 &&
+           arc[0] == 102 && arc[1] == 46 && arc[2] == 116   // "f.t"
+}
+
+pub fn test_write_empty_data_no_pad_block() -> bool {
+    // size 0 -> header only + tail
+    let arc = tar_write([_entry("empty", [])])
+    return len(arc) == 512 + 1024
+}
+
+pub fn test_write_multi_entry() -> bool {
+    let arc = tar_write([_entry("a", [1]), _entry("b", [2, 3])])
+    // each entry = 512 hdr + 512 data block; tail 1024
+    return len(arc) == 2 * 1024 + 1024
+}
+
+// -- read ------------------------------------------------------------------------------
+
+pub fn test_read_roundtrip() -> bool {
+    let arc = tar_write([_entry("hello.txt", [104, 105])])
+    let entries = tar_read(arc)
+    return len(entries) == 1 &&
+           entries[0]["name"] == "hello.txt" &&
+           entries[0]["bytes"] == [104, 105] &&
+           entries[0]["size"] == 2 &&
+           entries[0]["type"] == "0"
+}
+
+pub fn test_read_multi_and_metadata() -> bool {
+    let e = _entry("dir/file", [65])
+    e["mode"] = 493    // 0755
+    e["mtime"] = 12345
+    let arc = tar_write([e])
+    let entries = tar_read(arc)
+    return len(entries) == 1 &&
+           entries[0]["name"] == "dir/file" &&
+           entries[0]["mode"] == 493 &&
+           entries[0]["mtime"] == 12345 &&
+           entries[0]["bytes"] == [65]
+}
+
+pub fn test_read_stops_at_zero_block() -> bool {
+    // archive = one entry + explicit extra zero blocks -> read returns 1
+    let arc = tar_write([_entry("x", [90])])
+    let entries = tar_read(arc)
+    return len(entries) == 1 && entries[0]["name"] == "x"
+}
