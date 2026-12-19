@@ -153,6 +153,9 @@ class LTLNumber:
     def __float__(self):
         return float(self._val)
 
+    def __bool__(self):
+        return bool(self._val)
+
     def __hash__(self):
         return hash(self._val)
 

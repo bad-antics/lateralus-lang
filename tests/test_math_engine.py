@@ -1,10 +1,14 @@
 """
 tests/test_math_engine.py — Tests for the LATERALUS Math Engine
 """
+import io
 import math
+from contextlib import redirect_stdout
+from decimal import Decimal
 
 import pytest
 
+from lateralus_lang import Compiler, Target
 from lateralus_lang.math_engine import (
     Dual,
     Interval,
@@ -56,6 +60,87 @@ class TestLTLNumber:
 
     def test_power(self):
         assert int(LTLNumber(2) ** LTLNumber(10)) == 1024
+
+    @pytest.mark.parametrize("value", [
+        0,
+        0.0,
+        -0.0,
+        Decimal("0"),
+        Decimal("-0.0"),
+        0j,
+        complex(-0.0, -0.0),
+    ])
+    def test_zero_values_are_false(self, value):
+        n = LTLNumber(value)
+        assert n == 0
+        assert bool(n) is False
+
+    @pytest.mark.parametrize("value", [
+        -3,
+        3,
+        -0.5,
+        Decimal("1.5"),
+        Decimal("-1.5"),
+        1j,
+        1 + 2j,
+        complex(0, -1.0),
+    ])
+    def test_nonzero_values_are_true(self, value):
+        n = LTLNumber(value)
+        assert bool(n) is True
+
+    def test_subtraction_zero_is_false_and_takes_else_branch(self):
+        n = LTLNumber(5) - LTLNumber(5)
+        assert n == 0
+        assert bool(n) is False
+        branch = "empty"
+        if n:
+            branch = "nonzero"
+        assert branch == "empty"
+
+    def test_division_guard_skips_zero(self):
+        n = LTLNumber(5) - LTLNumber(5)
+        assert (LTLNumber(7) / n if n else "empty") == "empty"
+        nonzero = LTLNumber(2)
+        guarded = LTLNumber(7) / nonzero if nonzero else "empty"
+        assert float(guarded) == pytest.approx(3.5)
+
+    def test_to_bool_matches_condition_for_zero_and_nonzero(self):
+        src = """import lateralus_lang.math_engine as numbers
+let zero = numbers.LTLNumber(0)
+print(to_bool(zero))
+if zero {
+    print("nonzero")
+} else {
+    print("empty")
+}
+let neg = numbers.LTLNumber(-3)
+print(to_bool(neg))
+"""
+        result = Compiler().compile_source(src, target=Target.PYTHON)
+        assert result.ok, result.errors
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(result.python_src, {})
+        assert buf.getvalue().splitlines() == ["False", "empty", "True"]
+
+    def test_issue_reproduction_program(self):
+        src = """import lateralus_lang.math_engine as numbers
+let n = numbers.LTLNumber(5) - numbers.LTLNumber(5)
+print(n == 0)
+print(to_bool(n))
+if n {
+    print("nonzero")
+} else {
+    print("empty")
+}
+"""
+        result = Compiler().compile_source(src, target=Target.PYTHON)
+        assert result.ok, result.errors
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(result.python_src, {})
+        assert buf.getvalue().splitlines() == ["True", "False", "empty"]
 
 
 # -------------------------------------------------------------------------
