@@ -1,0 +1,54 @@
+// ===================================================================
+// examples/oauth2_tutorial.ltl
+//
+// Tutorial: OAuth 2.0 authorization-code + PKCE helpers from
+// `stdlib/oauth2.ltl` (RFC 6749, RFC 7636, RFC 7009).
+// Demonstrates:
+// 1. percent_encode / form_encode (application/x-www-form-urlencoded).
+// 2. PKCE verifier passthrough + S256 challenge hook + padding strip.
+// 3. authorization_url construction with scope/state/PKCE params.
+// 4. token / refresh / revoke request bodies.
+// 5. parse_token_response normalisation + validate_state CSRF check.
+// ===================================================================
+
+import oauth2
+
+pub fn main() {
+    print("=== Lateralus OAuth2 + PKCE Tutorial ===")
+
+    // 1. Percent-encoding (RFC 3986 unreserved set).
+    print("enc  = " + oauth2_percent_encode("grant type: read/write?"))
+    let pairs = {grant_type: "authorization_code", code: "a b&c"}
+    print("form = " + oauth2_form_encode(pairs))
+
+    // 2. PKCE (RFC 7636). The verifier is already URL-safe; the S256
+    //    challenge needs a SHA-256 bytes hook supplied by the caller
+    //    (the stdlib exposes no SHA-256 implementation).
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    print("verifier   = " + oauth2_pkce_verifier(verifier))
+    print("no padding = " + oauth2_strip_padding("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM=="))
+
+    // 3. Authorization URL.
+    let client = oauth2_new_client(
+        "my_client", "s3cr3t",
+        "https://auth.example.com/authorize",
+        "https://auth.example.com/token",
+        "https://app.example.com/callback",
+        ["profile", "email"])
+    let url = oauth2_authorization_url(client, "state-123", "CHALLENGE_X", {})
+    print("auth_url = " + url)
+
+    // 4. Token exchange bodies.
+    print("token   = " + oauth2_token_request_body(client, "auth_code_1", verifier))
+    print("refresh = " + oauth2_refresh_request_body(client, "RT0ken"))
+    print("revoke  = " + oauth2_revoke_request_body(client, "AT0ken", "access_token"))
+
+    // 5. Token response + CSRF state check.
+    let resp = {access_token: "AT", token_type: "Bearer", expires_in: 3600,
+                refresh_token: "RT", scope: "profile email"}
+    let tok = oauth2_parse_token_response(resp)
+    print("access_token = " + tok["access_token"])
+    print("expires_in   = " + to_str(tok["expires_in"]))
+    print("state ok?    = " + to_str(oauth2_validate_state("state-123", "state-123")))
+    print("state bad?   = " + to_str(oauth2_validate_state("state-123", "state-124")))
+}
