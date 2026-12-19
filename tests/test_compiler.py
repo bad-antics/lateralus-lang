@@ -1,8 +1,12 @@
 """
 tests/test_compiler.py  -  End-to-end compiler pipeline tests
 """
+import os
 import pathlib
+import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -105,6 +109,81 @@ class TestPythonTranspiler:
 
 
 # --- Error reporting ----------------------------------------------------------
+
+class TestStdlibTime:
+    @pytest.mark.parametrize("alias", ["clock", "stdlib_time"])
+    def test_stdlib_time_clock_contract(self, alias):
+        import_stmt = "import stdlib.time"
+        if alias == "clock":
+            import_stmt += " as clock"
+        r = check(import_stmt + f"""
+import time as host_time
+fn sample() {{
+    let start = {alias}.perf_counter()
+    {alias}.sleep(0.0)
+    {alias}.sleep(0.01)
+    return [{alias}.now(), {alias}.elapsed_ms(start), {alias}.elapsed_ms(10.125)]
+}}
+""")
+        assert r.ok, r.summary()
+        namespace = {}
+        exec(r.python_src, namespace)
+        readings = iter([10.0, 10.125, 10.125])
+        sleeps = []
+        namespace["_time"] = SimpleNamespace(
+            time=lambda: 1700000000.0,
+            perf_counter=lambda: next(readings),
+            sleep=sleeps.append,
+        )
+        assert namespace["sample"]() == [1700000000.0, 125.0, 0.0]
+        assert sleeps == [0.0, 0.01]
+        assert namespace["host_time"] is time
+        assert not hasattr(time, "now")
+
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires POSIX timezone control")
+    @pytest.mark.parametrize("zone,iso,date", [
+        ("UTC", "2023-11-14T22:13:20", "2023-11-14"),
+        ("EST5", "2023-11-14T17:13:20", "2023-11-14"),
+    ])
+    def test_stdlib_time_local_formatting(self, monkeypatch, zone, iso, date):
+        r = check("""
+import stdlib.time as clock
+fn formatted(ts: float) {
+    return [clock.format_iso(ts), clock.format_date(ts)]
+}
+""")
+        assert r.ok, r.summary()
+        namespace = {}
+        exec(r.python_src, namespace)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setenv("TZ", zone)
+                time.tzset()
+                assert namespace["formatted"](1700000000.0) == [iso, date]
+                assert namespace["formatted"](1700000000.75) == [iso, date]
+                assert namespace["formatted"](0.0) == [
+                    time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(0.0)),
+                    time.strftime("%Y-%m-%d", time.localtime(0.0)),
+                ]
+        finally:
+            time.tzset()
+
+    @pytest.mark.parametrize("command,path,expected", [
+        ("run", "examples/time_tutorial.ltl", "Checksum: 499500"),
+        ("test", "tests/stdlib_time_tutorial.ltl", "5 passed  0 failed"),
+    ])
+    def test_stdlib_time_tutorial_cli(self, command, path, expected):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [sys.executable, "-m", "lateralus_lang", command, path],
+            cwd=root,
+            env={**os.environ, "TZ": "UTC", "TMPDIR": str(root / ".pytest_cache"),
+                 "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert expected in result.stdout, result.stdout + result.stderr
+
 
 class TestErrorReporting:
     def test_syntax_error_not_ok(self):
