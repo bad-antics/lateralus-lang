@@ -9,6 +9,19 @@ class TestFormatter:
     def setup_method(self):
         self.fmt = LateralusFormatter()
 
+    def test_configured_function_gap_survives_blank_line_cleanup(self):
+        for gap in (0, 1, 2, 3, 5):
+            fmt = LateralusFormatter(FormatConfig(blank_lines_between_functions=gap))
+            for first in ("fn a() {}", "fn a() {\n}"):
+                source = first + "\nfn b() {}\n"
+                expected = first + "\n" * (gap + 1) + "fn b() {}\n"
+                assert fmt.format(source) == expected
+                assert fmt.format(expected) == expected
+
+    def test_large_function_gap_does_not_expand_unrelated_blank_lines(self):
+        fmt = LateralusFormatter(FormatConfig(blank_lines_between_functions=5))
+        assert fmt.format("let a = 1\n\n\n\n\nlet b = 2\n") == "let a = 1\n\n\nlet b = 2\n"
+
     def test_trailing_whitespace(self):
         result = self.fmt.format("let x = 42   \n")
         assert not any(line.endswith(" ") for line in result.split("\n") if line)
