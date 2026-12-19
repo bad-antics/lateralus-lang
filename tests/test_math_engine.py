@@ -277,6 +277,56 @@ class TestStatistics:
         assert slope == pytest.approx(2.0, abs=0.1)
         assert intercept == pytest.approx(0.0, abs=0.5)
 
+    def test_linear_regression_tiny_exact_slope(self):
+        # Regression test for #2416: cross-products underflow to zero
+        for k in (0, -500):
+            a, b = 2.0 ** k, 2.0 ** (k - 80)
+            slope, intercept = linear_regression([-a, a], [-b, b])
+            assert slope == 2.0 ** -80
+            assert slope != 0.0
+            assert intercept == 0.0
+
+    def test_linear_regression_extreme_scales_exact(self):
+        for k in (-942, -600, 600):
+            a, b = 2.0 ** k, 2.0 ** (k - 80)
+            slope, intercept = linear_regression([-a, a], [-b, b])
+            assert slope == 2.0 ** -80
+            assert intercept == 0.0
+
+    def test_linear_regression_ratio_underflow_exact(self):
+        # Normalized slope is tiny; ss_xy / ss_xx would underflow before
+        # the exponent restore, so the numerator must be normalized first.
+        big = 1e308
+        x = [-1.0] * 8 + [1.0] * 8
+        y = [big, -big] + [0.0] * 6 + [2.0 ** -49] + [0.0] * 7
+        slope, intercept = linear_regression(x, y)
+        assert slope == 2.0 ** -53
+        assert slope != 0.0
+        assert intercept == 2.0 ** -53
+
+    def test_linear_regression_asymmetric_unequal_scales(self):
+        x = [-3.0, -1.0, 2.0, 5.0]
+        scale = 2.0 ** -700
+        y = [(4.0 * xi + 2.0) * scale for xi in x]
+        slope, intercept = linear_regression(x, y)
+        assert slope == 2.0 ** -698
+        assert intercept == 2.0 ** -699
+
+    def test_linear_regression_existing_edges(self):
+        with pytest.raises(ValueError, match="same length"):
+            linear_regression([1, 2], [1])
+        with pytest.raises(ValueError, match="empty"):
+            linear_regression([], [])
+        with pytest.raises(ValueError, match="identical"):
+            linear_regression([2, 2, 2], [1, 2, 3])
+        with pytest.raises(ValueError, match="identical"):
+            linear_regression([1.0], [2.0])
+        slope, intercept = linear_regression([1, 2, 3], [4, 4, 4])
+        assert slope == 0.0
+        assert math.copysign(1.0, slope) == 1.0
+        assert intercept == 4.0
+        assert linear_regression([0.0, 1.0, 2.0], [1.0, 3.0, 5.0]) == (2.0, 1.0)
+
 
 # -------------------------------------------------------------------------
 # Numerical methods

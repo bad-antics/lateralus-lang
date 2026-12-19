@@ -701,11 +701,30 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     if n != len(y):
         raise ValueError("x and y must have same length")
     mx, my = mean(x), mean(y)
-    ss_xx = sum((xi - mx) ** 2 for xi in x)
-    ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
-    if ss_xx == 0:
+    dx = [xi - mx for xi in x]
+    dy = [yi - my for yi in y]
+    x_scale = max(abs(d) for d in dx)
+    if x_scale == 0:
         raise ValueError("all x values are identical — infinite slope")
-    slope = ss_xy / ss_xx
+    # Rescale deviations by powers of two so products can neither underflow
+    # nor overflow; ldexp restores the exact slope scale afterward.
+    x_exp = math.frexp(x_scale)[1]
+    y_exp = math.frexp(max(abs(d) for d in dy))[1]
+    ss_xx = 0.0
+    ss_xy = 0.0
+    for dxi, dyi in zip(dx, dy):
+        u = math.ldexp(dxi, -x_exp)
+        v = math.ldexp(dyi, -y_exp)
+        ss_xx += u * u
+        ss_xy += u * v
+    # Normalize the numerator before dividing so a tiny ratio cannot underflow
+    # before the slope scale is restored.
+    xy_mant, xy_exp = math.frexp(ss_xy)
+    ratio = xy_mant / ss_xx
+    try:
+        slope = math.ldexp(ratio, xy_exp + y_exp - x_exp)
+    except OverflowError:
+        slope = math.copysign(math.inf, ratio)
     intercept = my - slope * mx
     return (slope, intercept)
 
