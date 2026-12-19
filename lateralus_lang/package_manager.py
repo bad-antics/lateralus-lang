@@ -14,11 +14,19 @@ Commands:
 """
 from __future__ import annotations
 
+import base64
+import datetime
+import gzip
 import hashlib
+import io
 import json
+import os
 import re
 import shutil
 import sys
+import tarfile
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -29,6 +37,7 @@ MANIFEST_FILE = "lateralus.toml"
 MANIFEST_FILE_JSON = "lateralus.json"       # legacy compat
 LOCK_FILE = "lateralus-lock.json"
 LTL_MODULES_DIR = "ltl_modules"
+VENDOR_DIR = "vendor"
 
 DEFAULT_MAIN = "src/main.ltl"
 DEFAULT_TEST = "tests/"
@@ -704,6 +713,14 @@ class LockFile:
     lockfile_version: int = 1
     entries: dict[str, LockEntry] = field(default_factory=dict)
 
+    @property
+    def packages(self) -> dict[str, LockEntry]:
+        return self.entries
+
+    @classmethod
+    def load(cls, path: Path) -> "LockFile":
+        return cls.from_file(path)
+
     @classmethod
     def from_file(cls, path: Path) -> "LockFile":
         if not path.exists():
@@ -909,11 +926,13 @@ class DepGraph:
 
 
 class DependencyResolver:
-    """Resolves and installs project dependencies with graph-based resolution."""
+    """Resolves and installs project dependencies with graph-based resolution and registry support."""
 
-    def __init__(self, project_dir: Path):
+    def __init__(self, project_dir: Path, registry: Optional[str] = None):
         self.project_dir = project_dir
         self.modules_dir = project_dir / LTL_MODULES_DIR
+        self.vendor_dir = project_dir / VENDOR_DIR
+        self.registry = registry or os.environ.get("LATERALUS_REGISTRY")
         self.graph = DepGraph()
 
     def resolve(self, manifest: ProjectManifest) -> LockFile:
@@ -949,10 +968,82 @@ class DependencyResolver:
 
         return lock
 
+    def _fetch_registry_index(self, registry: str) -> dict:
+        """Fetch index.json from local path or remote URL."""
+        if registry.startswith("http://") or registry.startswith("https://"):
+            url = f"{registry.rstrip('/')}/index.json"
+            req = urllib.request.Request(url, headers={"User-Agent": "lateralus-pkg"})
+            with urllib.request.urlopen(req) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        else:
+            path_str = registry[7:] if registry.startswith("file://") else registry
+            idx_file = Path(path_str) / "index.json"
+            if not idx_file.exists():
+                return {}
+            return json.loads(idx_file.read_text(encoding="utf-8"))
+
+    def resolve_from_registry(self, name: str, version_req: str = "*",
+                              registry: Optional[str] = None) -> LockEntry:
+        """Resolve a package from the static registry and return a LockEntry."""
+        target_registry = registry or self.registry or os.environ.get("LATERALUS_REGISTRY")
+        if not target_registry:
+            default_local = self.project_dir / "tools" / "registry"
+            if not default_local.exists():
+                repo_root = Path(__file__).resolve().parent.parent
+                default_local = repo_root / "tools" / "registry"
+            if default_local.exists():
+                target_registry = str(default_local)
+            else:
+                target_registry = "https://registry.lateralus.dev"
+
+        index = self._fetch_registry_index(target_registry)
+        packages = index.get("packages", {})
+        if name not in packages:
+            raise ValueError(f"Package '{name}' not found in registry ({target_registry})")
+
+        pkg_info = packages[name]
+        versions = pkg_info.get("versions", {})
+        if not versions:
+            raise ValueError(f"Package '{name}' has no available versions in registry")
+
+        chosen_version = None
+        if version_req in ("*", "latest", ""):
+            chosen_version = pkg_info.get("latest") or sorted(versions.keys(), key=lambda v: SemVer.parse(v))[-1]
+        else:
+            matched = []
+            for ver_str in versions.keys():
+                try:
+                    sv = SemVer.parse(ver_str)
+                    if sv.compatible_with(version_req):
+                        matched.append(ver_str)
+                except Exception:
+                    if ver_str == version_req:
+                        matched.append(ver_str)
+            if not matched:
+                raise ValueError(f"No version of '{name}' satisfies requirement '{version_req}' (available: {list(versions.keys())})")
+            chosen_version = sorted(matched, key=lambda v: SemVer.parse(v))[-1]
+
+        ver_data = versions[chosen_version]
+        rel_tarball = ver_data["tarball"]
+        sha256 = ver_data.get("sha256", "")
+
+        if target_registry.startswith("http://") or target_registry.startswith("https://"):
+            resolved = f"{target_registry.rstrip('/')}/{rel_tarball.lstrip('/')}"
+        else:
+            reg_dir = Path(target_registry[7:] if target_registry.startswith("file://") else target_registry)
+            resolved = str((reg_dir / rel_tarball).resolve())
+
+        return LockEntry(
+            name=name,
+            version=chosen_version,
+            resolved=resolved,
+            integrity=sha256,
+            dependencies=ver_data.get("dependencies", {}),
+        )
+
     def _resolve_one(self, name: str, dep: Dependency) -> Optional[LockEntry]:
         """Resolve a single dependency."""
         if dep.path:
-            # Local dependency
             local_path = self.project_dir / dep.path
             if local_path.exists():
                 integrity = self._hash_directory(local_path)
@@ -963,7 +1054,6 @@ class DependencyResolver:
                     integrity=integrity,
                 )
         elif dep.git:
-            # Git dependency — resolve URL
             return LockEntry(
                 name=name,
                 version=dep.version,
@@ -971,17 +1061,18 @@ class DependencyResolver:
                 integrity="git-pending",
             )
         else:
-            # Registry dependency
-            return LockEntry(
-                name=name,
-                version=dep.version,
-                resolved=f"https://registry.lateralus.dev/packages/{name}",
-                integrity="registry-pending",
-            )
+            try:
+                return self.resolve_from_registry(name, dep.version)
+            except Exception:
+                return LockEntry(
+                    name=name,
+                    version=dep.version,
+                    resolved=f"https://registry.lateralus.dev/packages/{name}",
+                    integrity="registry-pending",
+                )
         return None
 
-    def _resolve_transitive(self, name: str, entry: LockEntry,
-                            lock: LockFile):
+    def _resolve_transitive(self, name: str, entry: LockEntry, lock: LockFile):
         """Resolve transitive dependencies from a resolved package."""
         resolved_path = Path(entry.resolved)
         for manifest_name in (MANIFEST_FILE, MANIFEST_FILE_JSON):
@@ -997,18 +1088,118 @@ class DependencyResolver:
                             entry.dependencies[dep_name] = dep.version
                 break
 
+    def unpack_package(self, entry: LockEntry, target_vendor_dir: Optional[Path] = None) -> Path:
+        """Download or copy, verify SHA-256 integrity, and unpack into vendor/<name>/."""
+        v_dir = target_vendor_dir or self.vendor_dir
+        v_dir.mkdir(parents=True, exist_ok=True)
+        pkg_dest = v_dir / entry.name
+
+        # Read tarball bytes
+        if entry.resolved.startswith("http://") or entry.resolved.startswith("https://"):
+            req = urllib.request.Request(entry.resolved, headers={"User-Agent": "lateralus-pkg"})
+            with urllib.request.urlopen(req) as resp:
+                tarball_bytes = resp.read()
+        else:
+            tar_path = Path(entry.resolved)
+            if not tar_path.exists():
+                # Might be a local source directory
+                if tar_path.is_dir():
+                    if pkg_dest.exists():
+                        shutil.rmtree(pkg_dest)
+                    shutil.copytree(tar_path, pkg_dest)
+                    return pkg_dest
+                raise FileNotFoundError(f"Tarball not found at {entry.resolved}")
+            tarball_bytes = tar_path.read_bytes()
+
+        # Verify integrity
+        h = hashlib.sha256(tarball_bytes).hexdigest()
+        actual_integrity = f"sha256-{h}"
+        if entry.integrity and entry.integrity not in ("registry-pending", "git-pending"):
+            if actual_integrity != entry.integrity:
+                raise ValueError(
+                    f"Integrity check failed for {entry.name}@{entry.version}!\n"
+                    f"  Expected: {entry.integrity}\n"
+                    f"  Actual:   {actual_integrity}"
+                )
+
+        # Unpack cleanly
+        if pkg_dest.exists():
+            shutil.rmtree(pkg_dest)
+        pkg_dest.mkdir(parents=True, exist_ok=True)
+
+        with tarfile.open(fileobj=io.BytesIO(tarball_bytes), mode="r:gz") as tar:
+            tar.extractall(path=pkg_dest)
+
+        # Mirror to ltl_modules for backwards compatibility
+        m_dest = self.modules_dir / entry.name
+        if m_dest.exists():
+            shutil.rmtree(m_dest)
+        self.modules_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(pkg_dest, m_dest)
+
+        return pkg_dest
+
     def install(self, lock: LockFile):
-        """Install resolved dependencies."""
-        self.modules_dir.mkdir(exist_ok=True)
+        """Install all resolved dependencies into workspace's vendor/ directory."""
+        self.vendor_dir.mkdir(parents=True, exist_ok=True)
+        self.modules_dir.mkdir(parents=True, exist_ok=True)
 
         for name, entry in lock.entries.items():
-            dest = self.modules_dir / name
             source = Path(entry.resolved)
-
             if source.exists() and source.is_dir():
+                dest = self.vendor_dir / name
                 if dest.exists():
                     shutil.rmtree(dest)
                 shutil.copytree(source, dest)
+                m_dest = self.modules_dir / name
+                if m_dest.exists():
+                    shutil.rmtree(m_dest)
+                shutil.copytree(source, m_dest)
+            else:
+                self.unpack_package(entry)
+
+    def add_package(self, manifest_path_or_pkg: Union[Path, str], package_name: Optional[str] = None,
+                    version_req: str = "*", registry: Optional[str] = None,
+                    dev: bool = False, path: Optional[str] = None,
+                    git: Optional[str] = None, is_dev: bool = False) -> LockEntry:
+        """Add a dependency, unpack into vendor/, record SHA-256 in lockfile, and update manifest."""
+        dev = dev or is_dev
+        if package_name is None or (isinstance(manifest_path_or_pkg, str) and not Path(manifest_path_or_pkg).is_file() and not str(manifest_path_or_pkg).endswith(".toml")):
+            # Called as add_package("pkg_name", "^1.0.0", ...)
+            pkg_to_add = str(manifest_path_or_pkg)
+            version_req = package_name if package_name is not None else version_req
+            manifest_path = self.project_dir / MANIFEST_FILE
+            package_name = pkg_to_add
+        else:
+            manifest_path = Path(manifest_path_or_pkg)
+
+        manifest = ProjectManifest.from_file(manifest_path)
+        if path:
+            dep = Dependency(name=package_name, version=version_req, path=path)
+            entry = self._resolve_one(package_name, dep)
+        elif git:
+            dep = Dependency(name=package_name, version=version_req, git=git)
+            entry = self._resolve_one(package_name, dep)
+        else:
+            entry = self.resolve_from_registry(package_name, version_req, registry)
+            dep = Dependency(name=package_name, version=entry.version)
+
+        if entry:
+            self.unpack_package(entry)
+
+        if dev:
+            manifest.dev_dependencies[package_name] = dep
+        else:
+            manifest.dependencies[package_name] = dep
+        manifest.save(manifest_path)
+
+        lock_path = manifest_path.parent / LOCK_FILE
+        lock = LockFile.load(lock_path) if lock_path.exists() else LockFile()
+        if entry:
+            lock.entries[package_name] = entry
+        lock.save(lock_path)
+
+        return entry
 
     @staticmethod
     def _hash_directory(path: Path) -> str:
@@ -1142,7 +1333,7 @@ __pycache__/
 
 @dataclass
 class PackageBundle:
-    """A publishable package archive."""
+    """A publishable package archive with reproducible SHA-256 packaging."""
     name: str
     version: str
     manifest: ProjectManifest
@@ -1151,8 +1342,7 @@ class PackageBundle:
     size: int
 
     @classmethod
-    def create(cls, project_dir: Path,
-               manifest: ProjectManifest) -> "PackageBundle":
+    def create(cls, project_dir: Path, manifest: ProjectManifest) -> "PackageBundle":
         """Create a package bundle for publishing."""
         files = []
         h = hashlib.sha256()
@@ -1179,6 +1369,175 @@ class PackageBundle:
             integrity=f"sha256-{h.hexdigest()}",
             size=total_size,
         )
+
+    @classmethod
+    def from_project_dir(cls, project_dir: Path) -> "PackageBundle":
+        """Load manifest and create a package bundle from project directory."""
+        project_dir = Path(project_dir)
+        manifest_path = project_dir / MANIFEST_FILE
+        manifest = ProjectManifest.from_file(manifest_path)
+        return cls.create(project_dir, manifest)
+
+    @classmethod
+    def publish_from_dir(cls, project_dir: Union[str, Path], registry: Optional[str] = None,
+                         token: Optional[str] = None, dry_run: bool = False) -> dict:
+        p = Path(project_dir)
+        bundle = cls.from_project_dir(p)
+        return bundle.publish(p, registry=registry, token=token, dry_run=dry_run)
+
+    def build_tarball(self, project_dir: Path, out_path: Optional[Path] = None) -> tuple[Path, str, int]:
+        """Create a deterministic, reproducible .tar.gz archive of the package."""
+        if isinstance(self, (str, Path)):
+            bundle = PackageBundle.from_project_dir(Path(self))
+            return bundle.build_tarball(Path(self), out_path=project_dir if isinstance(project_dir, (str, Path)) else None)
+
+        if not out_path:
+            out_dir = project_dir / "dist"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / f"{self.name}-{self.version}.tar.gz"
+        else:
+            out_path = Path(out_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with open(out_path, "wb") as f_out:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=f_out, mtime=0.0) as gz:
+                with tarfile.open(mode="w", fileobj=gz) as tar:
+                    for rel_file in sorted(self.files):
+                        full_path = project_dir / rel_file
+                        if full_path.is_file():
+                            tarinfo = tar.gettarinfo(str(full_path), arcname=rel_file)
+                            tarinfo.mtime = 0
+                            tarinfo.uid = 0
+                            tarinfo.gid = 0
+                            tarinfo.uname = ""
+                            tarinfo.gname = ""
+                            tarinfo.mode = 0o644
+                            with open(full_path, "rb") as f:
+                                tar.addfile(tarinfo, f)
+
+        h = hashlib.sha256()
+        with open(out_path, "rb") as f:
+            while chunk := f.read(65536):
+                h.update(chunk)
+        integrity = f"sha256-{h.hexdigest()}"
+        size = out_path.stat().st_size
+        return out_path, integrity, size
+
+    def publish(self, project_dir: Path, registry: Optional[str] = None,
+                token: Optional[str] = None, dry_run: bool = False) -> dict:
+        """Publish this package bundle to the specified registry (local path or remote URL)."""
+        tarball_path, integrity, size = self.build_tarball(project_dir)
+        self.integrity = integrity
+        self.size = size
+
+        if dry_run:
+            return {
+                "status": "dry-run",
+                "name": self.name,
+                "version": self.version,
+                "files": self.files,
+                "size": size,
+                "integrity": integrity,
+                "tarball": str(tarball_path),
+            }
+
+        target_registry = registry or os.environ.get("LATERALUS_REGISTRY")
+        if not target_registry:
+            default_local = project_dir / "tools" / "registry"
+            if not default_local.exists():
+                repo_root = Path(__file__).resolve().parent.parent
+                default_local = repo_root / "tools" / "registry"
+            if default_local.exists():
+                target_registry = str(default_local)
+            else:
+                target_registry = "https://registry.lateralus.dev"
+
+        is_local = False
+        reg_path = None
+        if target_registry.startswith("file://"):
+            is_local = True
+            reg_path = Path(target_registry[7:])
+        elif not (target_registry.startswith("http://") or target_registry.startswith("https://")):
+            is_local = True
+            reg_path = Path(target_registry)
+
+        if is_local:
+            assert reg_path is not None
+            pkg_dir = reg_path / "packages" / self.name / self.version
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            dest_tarball = pkg_dir / f"{self.name}-{self.version}.tar.gz"
+            shutil.copy2(tarball_path, dest_tarball)
+
+            index_path = reg_path / "index.json"
+            if index_path.exists():
+                try:
+                    index_data = json.loads(index_path.read_text(encoding="utf-8"))
+                except Exception:
+                    index_data = {"schema_version": 1, "name": "lateralus-package-registry", "packages": {}}
+            else:
+                index_data = {"schema_version": 1, "name": "lateralus-package-registry", "packages": {}}
+
+            packages = index_data.setdefault("packages", {})
+            pkg_entry = packages.setdefault(self.name, {
+                "name": self.name,
+                "description": self.manifest.description,
+                "latest": self.version,
+                "versions": {},
+            })
+            pkg_entry["latest"] = self.version
+            if self.manifest.description and not pkg_entry.get("description"):
+                pkg_entry["description"] = self.manifest.description
+
+            ver_record = {
+                "version": self.version,
+                "tarball": f"packages/{self.name}/{self.version}/{self.name}-{self.version}.tar.gz",
+                "sha256": integrity,
+                "size": size,
+                "main": self.manifest.main,
+                "dependencies": {k: v.version for k, v in self.manifest.dependencies.items()},
+                "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            pkg_entry["versions"][self.version] = ver_record
+
+            index_data["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            tmp_idx = index_path.with_suffix(".tmp")
+            tmp_idx.write_text(json.dumps(index_data, indent=2), encoding="utf-8")
+            tmp_idx.replace(index_path)
+
+            return {
+                "status": "published",
+                "registry": str(reg_path),
+                "package": ver_record,
+            }
+        else:
+            url = f"{target_registry.rstrip('/')}/api/publish"
+            with open(tarball_path, "rb") as f:
+                b64_content = base64.b64encode(f.read()).decode("ascii")
+            payload = json.dumps({
+                "name": self.name,
+                "version": self.version,
+                "description": self.manifest.description,
+                "main": self.manifest.main,
+                "dependencies": {k: v.version for k, v in self.manifest.dependencies.items()},
+                "sha256": integrity,
+                "tarball_base64": b64_content,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": f"lateralus-pkg/{self.version}",
+                    **({"Authorization": f"Bearer {token}"} if token else {}),
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+                    return {"status": "published", "registry": target_registry, "response": resp_data}
+            except Exception as e:
+                return {"status": "error", "error": str(e), "registry": target_registry}
 
     def to_dict(self) -> dict:
         return {
@@ -1216,6 +1575,7 @@ def main():
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry", default=None, help="Registry URL or local path")
 
     # remove
     rm_p = sub.add_parser("remove", help="Remove a dependency")
@@ -1242,6 +1602,8 @@ def main():
     pub_p = sub.add_parser("publish", help="Publish package")
     pub_p.add_argument("--dry-run", action="store_true",
                        help="Show what would be published without uploading")
+    pub_p.add_argument("--registry", default=None, help="Registry URL or local path")
+    pub_p.add_argument("--token", default=None, help="Auth token for remote registry")
 
     # info
     sub.add_parser("info", help="Show project info")
@@ -1290,18 +1652,22 @@ def main():
             print("No lateralus.toml found.")
             sys.exit(1)
         manifest = ProjectManifest.from_file(manifest_path)
-        dep = Dependency(
-            name=args.package,
-            version=args.version,
-            path=args.path,
-            git=getattr(args, "git", None),
-        )
-        if args.dev:
-            manifest.dev_dependencies[args.package] = dep
-        else:
-            manifest.dependencies[args.package] = dep
-        manifest.save(manifest_path)
-        print(f"Added {args.package}@{args.version}")
+        resolver = DependencyResolver(manifest_path.parent, registry=getattr(args, "registry", None))
+        try:
+            entry = resolver.add_package(
+                manifest_path,
+                args.package,
+                version_req=args.version,
+                registry=getattr(args, "registry", None),
+                dev=args.dev,
+                path=args.path,
+                git=getattr(args, "git", None),
+            )
+            print(f"✓ Added and unpacked {args.package}@{entry.version} into vendor/{args.package}/")
+            print(f"  Integrity: {entry.integrity}")
+        except Exception as e:
+            print(f"✗ Failed to add {args.package}: {e}", file=sys.stderr)
+            sys.exit(1)
 
     elif args.command == "remove":
         manifest_path = _find_manifest()
@@ -1354,7 +1720,13 @@ def main():
             sys.exit(1)
         manifest = ProjectManifest.from_file(manifest_path)
         bundle = PackageBundle.create(manifest_path.parent, manifest)
-        if getattr(args, "dry_run", False):
+        res = bundle.publish(
+            manifest_path.parent,
+            registry=getattr(args, "registry", None),
+            token=getattr(args, "token", None),
+            dry_run=getattr(args, "dry_run", False),
+        )
+        if res.get("status") == "dry-run":
             print(f"Would publish {bundle.name}@{bundle.version}")
             print(f"  Files: {len(bundle.files)}")
             print(f"  Size:  {bundle.size:,} bytes")
@@ -1363,10 +1735,13 @@ def main():
                 print(f"    {f}")
             if len(bundle.files) > 10:
                 print(f"    ... and {len(bundle.files) - 10} more")
+        elif res.get("status") == "published":
+            print(f"✓ Successfully published {bundle.name}@{bundle.version} to {res.get('registry')}")
+            print(f"  SHA-256: {bundle.integrity}")
+            print(f"  Size:    {bundle.size:,} bytes")
         else:
-            print(f"Publishing {bundle.name}@{bundle.version}"
-                  f" to registry.lateralus.dev ...")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            print(f"✗ Failed to publish: {res.get('error', 'unknown error')}")
+            sys.exit(1)
 
     else:
         parser.print_help()
