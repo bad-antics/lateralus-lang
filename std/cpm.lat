@@ -1,0 +1,231 @@
+module std.cpm;
+
+import std.map;
+import std.list;
+import std.string;
+
+pub struct Task {
+    name: str,
+    duration: int,
+    predecessors: list[str]
+}
+
+pub struct TaskResult {
+    name: str,
+    duration: int,
+    earliest_start: int,
+    earliest_finish: int,
+    latest_start: int,
+    latest_finish: int,
+    slack: int,
+    is_critical: bool
+}
+
+pub struct ScheduleResult {
+    project_length: int,
+    tasks: list[TaskResult],
+    critical_path: list[str]
+}
+
+--- Compute Critical Path Method (CPM) schedule for a set of tasks.
+pub fn schedule(tasks: list[Task]) -> Result[ScheduleResult, str] {
+    let mut task_map = map.new[str, Task]();
+    let mut successors = map.new[str, list[str]]();
+    let mut in_degree = map.new[str, int]();
+
+    for t in tasks {
+        if map.contains(task_map, t.name) {
+            return Result.err("Duplicate task name: " + t.name);
+        }
+        map.set(task_map, t.name, t);
+        map.set(in_degree, t.name, 0);
+        map.set(successors, t.name, list.new[str]());
+    }
+
+    for t in tasks {
+        for p in t.predecessors {
+            if !map.contains(task_map, p) {
+                return Result.err("Task " + t.name + " has unknown predecessor " + p);
+            }
+            let succ_list = map.get(successors, p);
+            list.push(succ_list, t.name);
+            map.set(successors, p, succ_list);
+
+            let deg = map.get(in_degree, t.name);
+            map.set(in_degree, t.name, deg + 1);
+        }
+    }
+
+    -- Topological sort / cycle detection via Kahn's algorithm
+    let mut queue = list.new[str]();
+    for t in tasks {
+        if map.get(in_degree, t.name) == 0 {
+            list.push(queue, t.name);
+        }
+    }
+    list.sort(queue);
+
+    let mut topo = list.new[str]();
+    let mut q_idx = 0;
+    while q_idx < list.length(queue) {
+        let u = list.get(queue, q_idx);
+        q_idx = q_idx + 1;
+        list.push(topo, u);
+
+        let succs = map.get(successors, u);
+        for v in succs {
+            let deg = map.get(in_degree, v) - 1;
+            map.set(in_degree, v, deg);
+            if deg == 0 {
+                list.push(queue, v);
+            }
+        }
+    }
+
+    if list.length(topo) != list.length(tasks) {
+        return Result.err("Cyclic dependency graph detected");
+    }
+
+    -- Forward Pass
+    let mut es = map.new[str, int]();
+    let mut ef = map.new[str, int]();
+    for t in tasks {
+        map.set(es, t.name, 0);
+        map.set(ef, t.name, 0);
+    }
+
+    let mut project_length = 0;
+    for u in topo {
+        let t = map.get(task_map, u);
+        let u_es = map.get(es, u);
+        let u_ef = u_es + t.duration;
+        map.set(ef, u, u_ef);
+
+        if u_ef > project_length {
+            project_length = u_ef;
+        }
+
+        let succs = map.get(successors, u);
+        for v in succs {
+            let v_es = map.get(es, v);
+            if u_ef > v_es {
+                map.set(es, v, u_ef);
+            }
+        }
+    }
+
+    -- Backward Pass
+    let mut ls = map.new[str, int]();
+    let mut lf = map.new[str, int]();
+    for t in tasks {
+        map.set(lf, t.name, project_length);
+        map.set(ls, t.name, project_length - t.duration);
+    }
+
+    let mut i = list.length(topo) - 1;
+    while i >= 0 {
+        let u = list.get(topo, i);
+        let u_lf = map.get(lf, u);
+        let t = map.get(task_map, u);
+        let u_ls = u_lf - t.duration;
+        map.set(ls, u, u_ls);
+
+        let preds = t.predecessors;
+        for p in preds {
+            let p_lf = map.get(lf, p);
+            if u_ls < p_lf {
+                map.set(lf, p, u_ls);
+            }
+        }
+        i = i - 1;
+    }
+
+    -- Results & Slack & Critical Path construction
+    let mut results = list.new[TaskResult]();
+    for t in tasks {
+        let e_start = map.get(es, t.name);
+        let e_finish = map.get(ef, t.name);
+        let l_start = map.get(ls, t.name);
+        let l_finish = map.get(lf, t.name);
+        let slack = l_start - e_start;
+        let is_crit = slack == 0;
+
+        list.push(results, TaskResult {
+            name: t.name,
+            duration: t.duration,
+            earliest_start: e_start,
+            earliest_finish: e_finish,
+            latest_start: l_start,
+            latest_finish: l_finish,
+            slack: slack,
+            is_critical: is_crit
+        });
+    }
+
+    -- Trace one critical path (ties broken by task name alphabetically)
+    let mut critical_path = list.new[str]();
+    let mut current_task = "";
+    let mut min_es = project_length + 1;
+
+    for tr in results {
+        if tr.is_critical && tr.earliest_start == 0 {
+            if current_task == "" || tr.name < current_task {
+                current_task = tr.name;
+            }
+        }
+    }
+
+    while current_task != "" {
+        list.push(critical_path, current_task);
+        let succs = map.get(successors, current_task);
+        let mut next_task = "";
+        for s in succs {
+            let mut s_tr = TaskResult { name: "", duration: 0, earliest_start: 0, earliest_finish: 0, latest_start: 0, latest_finish: 0, slack: 0, is_critical: false };
+            for tr in results {
+                if tr.name == s {
+                    s_tr = tr;
+                }
+            }
+            if s_tr.is_critical && s_tr.earliest_start == map.get(ef, current_task) {
+                if next_task == "" || s < next_task {
+                    next_task = s;
+                }
+            }
+        }
+        current_task = next_task;
+    }
+
+    return Result.ok(ScheduleResult {
+        project_length: project_length,
+        tasks: results,
+        critical_path: critical_path
+    });
+}
+
+@test
+pub fn test_cpm_demo_network() {
+    let tasks = list.from([
+        Task { name: "A", duration: 3, predecessors: list.new[str]() },
+        Task { name: "B", duration: 2, predecessors: list.from(["A"]) },
+        Task { name: "C", duration: 4, predecessors: list.from(["A"]) },
+        Task { name: "D", duration: 3, predecessors: list.from(["C"]) },
+        Task { name: "E", duration: 0, predecessors: list.from(["B", "D"]) }
+    ]);
+
+    let res = schedule(tasks);
+    assert!(res.is_ok());
+    let sched = res.unwrap();
+    assert_eq!(sched.project_length, 10);
+    assert_eq!(sched.critical_path, list.from(["A", "C", "D", "E"]));
+}
+
+@test
+pub fn test_cpm_cycle_detection() {
+    let tasks = list.from([
+        Task { name: "X", duration: 2, predecessors: list.from(["Y"]) },
+        Task { name: "Y", duration: 3, predecessors: list.from(["X"]) }
+    ]);
+
+    let res = schedule(tasks);
+    assert!(res.is_err());
+}
