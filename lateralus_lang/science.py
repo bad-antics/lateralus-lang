@@ -288,9 +288,16 @@ def ifft(x: list[complex]) -> list[complex]:
 
 
 def power_spectrum(x: list[float]) -> list[float]:
-    """Compute the power spectrum of a real signal."""
+    """Compute the one-sided power spectrum of a real signal.
+
+    Returns the squared magnitudes for all unique non-negative frequency bins
+    ``0 .. len(X) // 2`` inclusive (matching real-FFT convention, including the
+    Nyquist bin for even FFT lengths and the DC bin for single-sample inputs).
+    """
+    if not x:
+        return []
     X = fft([complex(v) for v in x])
-    return [abs(v) ** 2 for v in X[:len(X) // 2]]
+    return [abs(v) ** 2 for v in X[:len(X) // 2 + 1]]
 
 
 # --- Signal Processing ------------------------------------------------
