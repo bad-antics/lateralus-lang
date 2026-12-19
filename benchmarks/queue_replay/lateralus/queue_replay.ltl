@@ -1,0 +1,246 @@
+// Finite-buffer queue replay: native Lateralus implementation.
+//
+// Per tick: admit arrivals into the bounded FIFO first, then serve up to
+// `service` items. `waiting` is the number of queued items at each tick end,
+// summed over the run (item-ticks).
+//
+// Build:
+//   python -m lateralus_lang c benchmarks/queue_replay/lateralus/queue_replay.ltl -o queue_replay.c
+//   gcc -O2 -std=c99 -o queue_replay_c queue_replay.c -lm
+//   ./queue_replay_c < benchmarks/queue_replay/trace/trace_1m.bin
+//
+// stdin is the pinned raw trace: one byte per tick, 1,000,000 bytes total.
+// getchar() is used only for byte input; all queue logic is implemented here.
+
+struct Stats {
+    served: int,
+    dropped: int,
+    waiting: int,
+}
+
+extern fn getchar() -> i32
+
+// Aggregate simulator: tracks only queue length, never item timestamps.
+fn simulate(cap: int, svc: int, b0: int, b1: int, b2: int, b3: int, b4: int, b5: int, b6: int, b7: int, ticks: int) -> Stats {
+    let mut batches = [b0, b1, b2, b3, b4, b5, b6, b7]
+    let mut qlen = 0
+    let mut served = 0
+    let mut dropped = 0
+    let mut waiting = 0
+    let mut t = 0
+    while t < ticks {
+        let arrivals = batches[t]
+        let room = cap - qlen
+        let mut admitted = arrivals
+        if admitted > room {
+            admitted = room
+        }
+        dropped = dropped + (arrivals - admitted)
+        qlen = qlen + admitted
+
+        let mut take = svc
+        if take > qlen {
+            take = qlen
+        }
+        served = served + take
+        qlen = qlen - take
+        waiting = waiting + qlen
+        t = t + 1
+    }
+    return Stats { served: served, dropped: dropped, waiting: waiting }
+}
+
+// Independent check: each admitted item stores its arrival tick in a
+// 64-slot FIFO, and waiting is settled when the item leaves (or at end of run).
+// Capacities above 64 are rejected explicitly instead of overwriting timestamps.
+fn fifo_check(cap: int, svc: int, b0: int, b1: int, b2: int, b3: int, b4: int, b5: int, b6: int, b7: int, ticks: int) -> Stats {
+    if cap > 64 {
+        return Stats { served: -1, dropped: -1, waiting: -1 }
+    }
+    let mut batches = [b0, b1, b2, b3, b4, b5, b6, b7]
+    let mut arrival_tick = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut head = 0
+    let mut tail = 0
+    let mut count = 0
+    let mut served = 0
+    let mut dropped = 0
+    let mut waiting = 0
+    let mut t = 0
+    while t < ticks {
+        let arrivals = batches[t]
+        let mut i = 0
+        while i < arrivals {
+            if count < cap {
+                arrival_tick[tail] = t
+                tail = (tail + 1) % 64
+                count = count + 1
+            } else {
+                dropped = dropped + 1
+            }
+            i = i + 1
+        }
+
+        let mut s = 0
+        while s < svc {
+            if count == 0 {
+                break
+            }
+            waiting = waiting + (t - arrival_tick[head])
+            head = (head + 1) % 64
+            count = count - 1
+            served = served + 1
+            s = s + 1
+        }
+        t = t + 1
+    }
+
+    let mut left = 0
+    while left < count {
+        waiting = waiting + (ticks - arrival_tick[head])
+        head = (head + 1) % 64
+        left = left + 1
+    }
+    return Stats { served: served, dropped: dropped, waiting: waiting }
+}
+
+fn istr(v: int) -> str {
+    return str(v)
+}
+
+fn same3(a0: int, a1: int, a2: int, b0: int, b1: int, b2: int) -> int {
+    if a0 != b0 {
+        return 0
+    }
+    if a1 != b1 {
+        return 0
+    }
+    if a2 != b2 {
+        return 0
+    }
+    return 1
+}
+
+fn main() {
+    let mut all_ok = 1
+
+    let sp = simulate(5, 2, 4, 5, 0, 1, 0, 0, 0, 0, 4)
+    let sq = fifo_check(5, 2, 4, 5, 0, 1, 0, 0, 0, 0, 4)
+    let s_served: int = sp.served
+    let s_dropped: int = sp.dropped
+    let s_waiting: int = sp.waiting
+    let s_fserved: int = sq.served
+    let s_fdropped: int = sq.dropped
+    let s_fwaiting: int = sq.waiting
+    let s_same = same3(s_served, s_dropped, s_waiting, s_fserved, s_fdropped, s_fwaiting)
+    let mut s_parity = "FAIL"
+    if s_same == 1 {
+        s_parity = "ok"
+    } else {
+        all_ok = 0
+    }
+    println("sample cap=5 service=2 served=" + istr(s_served) + " dropped=" + istr(s_dropped) + " waiting=" + istr(s_waiting) + " fifo_served=" + istr(s_fserved) + " fifo_dropped=" + istr(s_fdropped) + " fifo_waiting=" + istr(s_fwaiting) + " parity=" + s_parity)
+
+    // Regression: capacity 9 exceeds the old 8-slot ring and spans two ticks.
+    let wide = fifo_check(9, 0, 5, 5, 0, 0, 0, 0, 0, 0, 2)
+    let wide_served: int = wide.served
+    let wide_dropped: int = wide.dropped
+    let wide_waiting: int = wide.waiting
+    if wide_served != 0 {
+        all_ok = 0
+    }
+    if wide_dropped != 1 {
+        all_ok = 0
+    }
+    if wide_waiting != 14 {
+        all_ok = 0
+    }
+    let rejected = fifo_check(65, 0, 20, 0, 0, 0, 0, 0, 0, 0, 1)
+    let rejected_served: int = rejected.served
+    if rejected_served != -1 {
+        all_ok = 0
+    }
+
+    let caps = [0, 1, 2, 3, 5, 8]
+    let svcs = [0, 1, 2, 3, 5, 8]
+    let mut matched = 0
+    let mut index = 0
+    let mut ci = 0
+    while ci < 6 {
+        let cap = caps[ci]
+        let mut si = 0
+        while si < 6 {
+            let svc = svcs[si]
+            index = index + 1
+            let p = simulate(cap, svc, 4, 5, 0, 1, 0, 3, 7, 2, 8)
+            let q = fifo_check(cap, svc, 4, 5, 0, 1, 0, 3, 7, 2, 8)
+            let p_served: int = p.served
+            let p_dropped: int = p.dropped
+            let p_waiting: int = p.waiting
+            let q_served: int = q.served
+            let q_dropped: int = q.dropped
+            let q_waiting: int = q.waiting
+            let same = same3(p_served, p_dropped, p_waiting, q_served, q_dropped, q_waiting)
+            let mut parity = "FAIL"
+            if same == 1 {
+                matched = matched + 1
+                parity = "ok"
+            } else {
+                all_ok = 0
+            }
+            println("case index=" + istr(index) + " cap=" + istr(cap) + " service=" + istr(svc) + " served=" + istr(p_served) + " dropped=" + istr(p_dropped) + " waiting=" + istr(p_waiting) + " fifo_served=" + istr(q_served) + " fifo_dropped=" + istr(q_dropped) + " fifo_waiting=" + istr(q_waiting) + " parity=" + parity)
+            si = si + 1
+        }
+        ci = ci + 1
+    }
+    println("summary cases=36 matched=" + istr(matched))
+    if matched != 36 {
+        all_ok = 0
+    }
+
+    // Trace loop: capacity 5, service 2, one raw byte per tick.
+    let mut bytes = 0
+    let mut input_hash = 0
+    let mut qlen = 0
+    let mut served = 0
+    let mut dropped = 0
+    let mut waiting = 0
+    let mut c: int = getchar()
+    while c != -1 {
+        bytes = bytes + 1
+        input_hash = (input_hash * 131 + c) % 2147483647
+
+        let room = 5 - qlen
+        let mut admitted = c
+        if admitted > room {
+            admitted = room
+        }
+        dropped = dropped + (c - admitted)
+        qlen = qlen + admitted
+
+        let take = 2
+        if take < qlen {
+            served = served + take
+            qlen = qlen - take
+        } else {
+            served = served + qlen
+            qlen = 0
+        }
+        waiting = waiting + qlen
+        c = getchar()
+    }
+
+    if bytes == 0 {
+        println("trace bytes=0 skipped=1")
+    } else {
+        if bytes == 1000000 {
+            println("trace bytes=" + istr(bytes) + " input_hash=" + istr(input_hash) + " served=" + istr(served) + " dropped=" + istr(dropped) + " waiting=" + istr(waiting) + " residual=" + istr(qlen))
+        } else {
+            println("trace bytes=" + istr(bytes) + " error=input_size")
+            sys.exit(1)
+        }
+    }
+
+    if all_ok == 0 {
+        sys.exit(1)
+    }
+}
