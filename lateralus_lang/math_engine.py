@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import statistics
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -677,6 +678,8 @@ def variance(data: List[float], population: bool = False) -> float:
 
 
 def std_dev(data: List[float], population: bool = False) -> float:
+    if len(data) >= 2 and all(math.isfinite(x) for x in data):
+        return statistics.pstdev(data) if population else statistics.stdev(data)
     return math.sqrt(variance(data, population))
 
 

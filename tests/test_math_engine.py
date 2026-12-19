@@ -265,6 +265,40 @@ class TestStatistics:
         data = [2, 4, 4, 4, 5, 5, 7, 9]
         assert std_dev(data) == pytest.approx(math.sqrt(variance(data)))
 
+    @pytest.mark.parametrize("a", [1e-200, 1e200])
+    def test_std_dev_extreme_population(self, a):
+        assert std_dev([-a, a], population=True) == a
+
+    @pytest.mark.parametrize("a", [1e-200, 1e200])
+    def test_std_dev_extreme_sample(self, a):
+        expected = math.sqrt(2.0) * a
+        result = std_dev([-a, a], population=False)
+        assert math.isclose(result, expected, rel_tol=1e-12, abs_tol=0.0)
+
+    @pytest.mark.parametrize(
+        ("population", "divisor"),
+        [(True, 2.0), (False, math.sqrt(2.0))],
+    )
+    def test_std_dev_asymmetric_large_finite_sample(self, population, divisor):
+        data = [1e200, 1.1e200]
+        expected = (data[1] - data[0]) / divisor
+        result = std_dev(data, population=population)
+        assert math.isclose(result, expected, rel_tol=1e-12, abs_tol=0.0)
+
+    @pytest.mark.parametrize("data", [[], [1.0]])
+    @pytest.mark.parametrize("population", [False, True])
+    def test_std_dev_short_sample_preserves_error(self, data, population):
+        with pytest.raises(ValueError, match="variance requires at least 2 data points"):
+            std_dev(data, population=population)
+
+    @pytest.mark.parametrize(
+        "data",
+        [[1.0, math.inf], [math.inf, -math.inf], [1.0, math.nan]],
+    )
+    @pytest.mark.parametrize("population", [False, True])
+    def test_std_dev_nonfinite_sample_preserves_nan(self, data, population):
+        assert math.isnan(std_dev(data, population=population))
+
     def test_correlation_perfect(self):
         x = [1, 2, 3, 4, 5]
         y = [2, 4, 6, 8, 10]
