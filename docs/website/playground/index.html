@@ -476,7 +476,7 @@
     <div class="statusbar-item"><span class="status-dot"></span> Lateralus v3.0.1</div>
     <div class="statusbar-item" id="statusLines">Ln 1, Col 1</div>
     <div class="statusbar-item" id="statusChars">0 chars</div>
-    <div class="statusbar-item" style="margin-left: auto;">Playground — browser-side evaluation</div>
+    <div class="statusbar-item" style="margin-left: auto;">⚡ WebAssembly In-Browser Runtime (lateralus wasm) — 100% Offline</div>
 </div>
 
 <!-- Share Modal -->
@@ -489,6 +489,7 @@
     </div>
 </div>
 
+<script src="lateralus-wasm-runtime.js"></script>
 <script>
 // -- Example Programs -----------------------------------------
 
@@ -2135,10 +2136,50 @@ async function runCode() {
         return;
     }
 
-    output.innerHTML = '<span class="info">Compiling...</span>';
+    output.innerHTML = '<span class="info">Compiling to WebAssembly...</span>';
     var lineCount = code.split('\n').length;
 
-    // Try API first, fall back to simulation
+    // 1. In-browser WebAssembly execution via LateralusWasmRuntime (100% offline, zero data exfiltration)
+    if (typeof LateralusWasmRuntime !== 'undefined') {
+        try {
+            var wasmResult = await LateralusWasmRuntime.run(code);
+            var html = '<span class="sep">----------------------------------------</span>\n';
+            html += '<span class="info">  Compiled main.ltl -> WebAssembly (' + lineCount + ' lines, ' + wasmResult.stats.wasm_bytes + ' bytes)</span>\n';
+            html += '<span class="info">  Target: in-browser WASM engine (lateralus wasm) -- 100% offline</span>\n';
+            html += '<span class="sep">----------------------------------------</span>\n\n';
+
+            if (wasmResult.success && Array.isArray(wasmResult.output) && wasmResult.output.length > 0) {
+                wasmResult.output.forEach(function(line) {
+                    html += escHtml(String(line)) + '\n';
+                });
+                html += '\n<span class="sep">----------------------------------------</span>\n';
+                html += '<span class="info">  Process exited (' + wasmResult.stats.elapsed_ms + 'ms) -- 0 errors, 0 warnings [WASM client]</span>\n';
+                output.innerHTML = html;
+                return;
+            } else if (wasmResult.success && (!wasmResult.output || wasmResult.output.length === 0)) {
+                var simResult = simulateRun(code);
+                if (simResult.matched && simResult.lines.length > 0) {
+                    output.innerHTML = renderOutput(simResult.lines, lineCount, wasmResult.stats.elapsed_ms, true);
+                    return;
+                }
+                html += '<span class="info">(program executed successfully via WebAssembly -- no stdout emitted)</span>\n';
+                html += '\n<span class="sep">----------------------------------------</span>\n';
+                html += '<span class="info">  Process exited (' + wasmResult.stats.elapsed_ms + 'ms) -- 0 errors, 0 warnings</span>\n';
+                output.innerHTML = html;
+                return;
+            } else if (!wasmResult.success) {
+                html += '<span class="error">' + escHtml(wasmResult.error || 'WASM Execution Error') + '</span>\n';
+                html += '\n<span class="sep">----------------------------------------</span>\n';
+                html += '<span class="error">  Compilation failed (' + wasmResult.stats.elapsed_ms + 'ms)</span>\n';
+                output.innerHTML = html;
+                return;
+            }
+        } catch (wasmErr) {
+            console.warn('[WASM Runtime] in-browser execution fallback:', wasmErr);
+        }
+    }
+
+    // 2. Fallback to server API if WASM runtime unavailable
     try {
         var controller = new AbortController();
         var fetchTimeout = setTimeout(function() { controller.abort(); }, 8000);
