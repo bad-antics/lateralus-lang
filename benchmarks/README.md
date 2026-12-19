@@ -32,6 +32,37 @@ three backends produce byte-identical output before recording timings.
 Output is written to `benchmarks/results/results.json` and
 `benchmarks/results/results.md`.
 
+## Python-to-Lateralus Port Examples
+
+Beyond micro-benchmarks, the `reference/` and `src/` directories also contain
+practical algorithm ports demonstrating Python-to-Lateralus translation:
+
+### Inventory Allocation (FEFO)
+
+**Files:** `reference/inventory_alloc.py`, `src/inventory_alloc.ltl`
+
+A perishable inventory allocation system using **First Expiring, First Out (FEFO)**
+strategy. Demonstrates:
+
+- Sorting by expiry date to minimize waste
+- Handling expiry-day edge cases (items expiring today are still valid)
+- Stockout scenarios (insufficient inventory to fulfill orders)
+- Tracking expired items and calculating waste
+
+**Run the example:**
+
+    # Python reference
+    python3 benchmarks/reference/inventory_alloc.py
+    
+    # Lateralus implementation
+    python3 -m lateralus_lang run benchmarks/src/inventory_alloc.ltl
+
+Both implementations produce identical output across all test cases, validating
+the correctness of the port.
+
+**Test coverage:** `tests/test_inventory_allocation.py` verifies both implementations
+exist, compile, run, and produce consistent results.
+
 ## Methodology & Caveats
 
 - **Wall time** measured via `time.perf_counter()` wrapping
