@@ -387,3 +387,18 @@ class TestEdgeCases:
                   .where(lambda n: n > 3)
                   .execute())
         assert result == [4, 5]
+
+
+class TestAggregateNullableCallable:
+    """#2233: callable selectors get the same NULL-skip as field names."""
+
+    def test_callable_matches_field_for_nullable_column(self):
+        from lateralus_lang.query_engine import Query
+        rows = [{"amount": 0}, {"amount": None}, {"amount": 12}]
+
+        def q(op, field):
+            return Query().from_(rows).aggregate("v", op, field).execute()[0]["v"]
+
+        assert q("count", "amount") == q("count", lambda r: r["amount"]) == 2
+        assert q("sum", "amount") == q("sum", lambda r: r["amount"]) == 12
+        assert q("avg", "amount") == q("avg", lambda r: r["amount"]) == 6.0

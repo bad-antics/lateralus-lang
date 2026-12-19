@@ -376,7 +376,10 @@ class Query:
                 if agg_field == "*":
                     vals = list(range(len(group_rows)))
                 elif callable(agg_field):
-                    vals = [agg_field(r) for r in group_rows]
+                    # Callables get the same NULL-skipping semantics as
+                    # field names; zeros still count (#2233).
+                    vals = [v for v in (agg_field(r) for r in group_rows)
+                            if v is not None]
                 else:
                     vals = [r.get(agg_field) for r in group_rows if r.get(agg_field) is not None]
                 out[alias] = fn(vals)
