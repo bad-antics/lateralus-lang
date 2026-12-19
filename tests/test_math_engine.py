@@ -296,3 +296,21 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+    def test_simpson_survives_cancelling_panels(self):
+        # #2344: three quadratic pulses whose outer panels cancel exactly.
+        # Sequential summation returned 0.0 at 2**54.
+        for amplitude in (2.0**50, 2.0**54):
+            heights = (amplitude, 1.0, -amplitude)
+
+            def pulse(x, heights=heights):
+                i = min(int(x // 2), 2)
+                return heights[i] * (1 - (x - (2 * i + 1)) ** 2)
+
+            samples = [pulse(i) for i in range(7)]
+            expected = math.fsum(4 * v for v in samples[1::2]) / 3
+            assert simpson_integrate(pulse, 0.0, 6.0, 6) == pytest.approx(expected, abs=1e-12)
+
+    def test_simpson_odd_n_still_rounded_up(self):
+        result = simpson_integrate(lambda x: x * x, 0, 1, 999)
+        assert result == pytest.approx(1 / 3, abs=1e-9)
