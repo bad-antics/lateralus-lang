@@ -271,3 +271,22 @@ class TestInterpolation:
     def test_lagrange_single_point(self):
         points = [(3, 7)]
         assert lagrange_interpolate(points, 3) == 7
+
+
+class TestConvolveOverflow:
+    """#2328: exact sums must survive intermediate product overflow."""
+
+    def test_convolve_exact_at_float_max_scale(self):
+        from lateralus_lang.science import convolve, cross_correlate
+        for fn in (convolve, cross_correlate):
+            for e in (0, 1022, 1023):
+                a = 2.0 ** e
+                out = fn([a, -a], [1.0, 2.0, 1.0])
+                assert [v / a for v in out] == [1.0, 1.0, -1.0, -1.0], (fn, e)
+
+    def test_convolve_exact_with_split_scale(self):
+        from lateralus_lang.science import convolve
+        sig, ker = 2.0 ** 512, 2.0 ** 511
+        out = convolve([sig, -sig], [ker, 2 * ker, ker])
+        assert [v / sig for v in out] == [
+            2.0 ** 511, 2.0 ** 511, -2.0 ** 511, -2.0 ** 511]
