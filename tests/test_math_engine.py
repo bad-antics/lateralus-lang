@@ -258,6 +258,24 @@ class TestStatistics:
     def test_median_even(self):
         assert median([1, 2, 3, 4]) == pytest.approx(2.5)
 
+    def test_median_even_overflow_positive(self):
+        x = 2.0**1023
+        result = median([x, 1.5 * x])
+        assert math.isfinite(result)
+        assert result == 1.25 * x
+
+    def test_median_even_overflow_negative(self):
+        x = 2.0**1023
+        result = median([-x, -1.5 * x])
+        assert math.isfinite(result)
+        assert result == -1.25 * x
+
+    def test_median_even_subnormal_pair(self):
+        sub = math.ulp(0.0)
+        result = median([sub, sub])
+        assert result == sub
+        assert result != 0.0
+
     def test_variance(self):
         assert variance([2, 4, 4, 4, 5, 5, 7, 9]) == pytest.approx(4.571, abs=0.01)
 
