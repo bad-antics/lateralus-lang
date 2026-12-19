@@ -894,7 +894,8 @@ class LateralusLSP:
                 return {"jsonrpc": "2.0", "id": msg_id, "result": []}
             # Return a single TextEdit covering the whole document
             last_line = len(doc.lines) - 1
-            last_char = len(doc.lines[-1]) if doc.lines else 0
+            # LSP character offsets default to UTF-16 code units.
+            last_char = len(doc.lines[-1].encode("utf-16-le")) // 2 if doc.lines else 0
             edits = [{
                 "range": {
                     "start": {"line": 0, "character": 0},
