@@ -626,6 +626,7 @@ def lint_file(path: Path, strict: bool = False) -> LintResult:
 
 def main():
     import argparse
+    import json
 
     parser = argparse.ArgumentParser(prog="ltllint", description="LATERALUS Linter")
     parser.add_argument("files", nargs="*", default=["."])
@@ -644,24 +645,57 @@ def main():
             files.extend(sorted(p.rglob("*.ltl")))
 
     if not files:
-        print("No .ltl files found.")
+        if args.json:
+            print(json.dumps({"files": [], "total_issues": 0, "total_errors": 0}))
+        else:
+            print("No .ltl files found.")
         return
 
     total_issues = 0
     total_errors = 0
+    file_results = []
 
     for f in files:
         result = lint_file(f, strict=args.strict)
 
+        file_issues = []
         for issue in result.issues:
             if args.errors_only and issue.severity != Severity.ERROR:
                 continue
-            print(str(issue))
+            if not args.json:
+                print(str(issue))
+            else:
+                file_issues.append({
+                    "file": str(f),
+                    "line": issue.line,
+                    "column": issue.column,
+                    "severity": issue.severity.value,
+                    "rule": issue.rule,
+                    "message": issue.message,
+                    "suggestion": issue.suggestion,
+                })
             total_issues += 1
 
         total_errors += result.error_count
 
-    print(f"\n  {total_issues} issues ({total_errors} errors) in {len(files)} files")
+        if args.json:
+            file_results.append({
+                "file": str(f),
+                "issues": file_issues,
+                "issue_count": len(file_issues),
+                "error_count": result.error_count,
+            })
+
+    if args.json:
+        output = {
+            "files": file_results,
+            "total_issues": total_issues,
+            "total_errors": total_errors,
+            "file_count": len(files),
+        }
+        print(json.dumps(output, indent=2))
+    else:
+        print(f"\n  {total_issues} issues ({total_errors} errors) in {len(files)} files")
 
     if total_errors > 0:
         sys.exit(1)
