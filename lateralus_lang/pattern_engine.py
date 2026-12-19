@@ -548,6 +548,8 @@ class PatternParser:
                         inclusive = False
                     # Parse end number
                     end_start = self._pos
+                    if self._peek() == "-" and self._rest[1:2].isdigit():
+                        self._advance()
                     while self._pos < len(self._source) and (
                         self._source[self._pos].isdigit() or self._source[self._pos] == "."
                     ):
