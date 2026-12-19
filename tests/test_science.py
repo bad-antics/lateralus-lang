@@ -16,6 +16,7 @@ from lateralus_lang.science import (
     Quantity,
     binomial_pmf,
     convolve,
+    cross_correlate,
     euler_step,
     exponential_pdf,
     fft,
@@ -223,6 +224,19 @@ class TestSignalProcessing:
         result = convolve(signal, kernel)
         assert result[0] == 0
         assert result[1] == 1
+
+    @pytest.mark.parametrize("operation", [convolve, cross_correlate])
+    @pytest.mark.parametrize("signal,kernel", [
+        ([], [0.25, 0.5, 0.25]),
+        ([0.25, 0.5, 0.25], []),
+        ([], []),
+    ])
+    def test_empty_signal_operations_produce_no_samples(self, operation, signal, kernel):
+        assert operation(signal, kernel) == []
+
+    @pytest.mark.parametrize("operation", [convolve, cross_correlate])
+    def test_zero_sample_is_not_an_empty_signal(self, operation):
+        assert operation([0.0], [0.25, 0.5, 0.25]) == [0.0, 0.0, 0.0]
 
 
 class TestDistributions:
