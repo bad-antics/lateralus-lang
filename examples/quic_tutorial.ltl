@@ -1,0 +1,56 @@
+// ===================================================================
+// examples/quic_tutorial.ltl
+//
+// Tutorial: QUIC wire-format primer from `stdlib/quic.ltl`
+// (RFC 9000 §16 varints + long/short header parsing).
+// Demonstrates:
+// 1. enc_varint / dec_varint across all four length tiers.
+// 2. Long-header field extraction (type, version, DCID/SCID, token,
+//    length, payload offset).
+// 3. Short-header DCID extraction with caller-supplied length.
+// 4. STREAM frame tag composition (OFF/LEN/FIN bits).
+// NOTE: header protection / packet-number decoding is out of scope.
+// ===================================================================
+
+import quic
+
+pub fn main() {
+    print("=== Lateralus QUIC Tutorial ===")
+
+    // 1. Varints.
+    let samples = [0, 63, 64, 16383, 16384, 1073741823]
+    let i = 0
+    while i < len(samples) {
+        let v = samples[i]
+        let enc = quic_enc_varint(v)
+        let dec = quic_dec_varint(enc, 0)
+        print("v=" + to_str(v) + " enc=" + to_str(enc) +
+              " dec=" + to_str(dec[0]) + " consumed=" + to_str(dec[1]))
+        i = i + 1
+    }
+
+    // 2. Long header (Initial, version 1).
+    let buf = [0xC0, 0, 0, 0, 1,
+               8, 1, 2, 3, 4, 5, 6, 7, 8,
+               4, 9, 10, 11, 12,
+               0,          // empty token
+               64, 50,     // length = 50
+               0xAA, 0xBB]
+    let h = quic_parse_long_header(buf)
+    print("type    = " + to_str(h["type"]))
+    print("version = " + to_str(h["version"]))
+    print("dcid    = " + to_str(h["dcid"]))
+    print("scid    = " + to_str(h["scid"]))
+    print("length  = " + to_str(h["length"]))
+    print("payload_offset = " + to_str(h["payload_offset"]))
+
+    // 3. Short header needs the DCID length from connection state.
+    let sh = quic_parse_short_header([0x4C, 0xDE, 0xAD, 0xBE, 0xEF], 4)
+    print("spin=" + to_str(sh["spin_bit"]) +
+          " key_phase=" + to_str(sh["key_phase"]) +
+          " dcid=" + to_str(sh["dcid"]))
+
+    // 4. STREAM frame tag bits.
+    print("stream tag (off,len,fin) = " +
+          to_str(quic_stream_frame_tag(true, true, true)))
+}
