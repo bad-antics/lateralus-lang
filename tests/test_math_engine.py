@@ -243,6 +243,19 @@ class TestDual:
         assert result.val == pytest.approx(math.e)
         assert result.dot == pytest.approx(math.e)
 
+    @pytest.mark.parametrize("value,seed", [
+        (-800.0, 2.0 ** 1000),
+        (-800.0, -(2.0 ** 1000)),
+        (-800.0, 0.0),
+        (-744.0, 2.0 ** 1000),
+        (-1600.0, 2.0 ** 1000),
+    ])
+    def test_dual_exp_preserves_a_scaled_tangent_when_the_value_underflows(self, value, seed):
+        result = dual_exp(Dual(value, seed))
+        expected = math.copysign(math.exp(value + math.log(abs(seed))), seed) if seed else 0.0
+        assert result.val == math.exp(value)
+        assert result.dot == pytest.approx(expected, rel=1e-12, abs=0.0)
+
 
 # -------------------------------------------------------------------------
 # Statistics
