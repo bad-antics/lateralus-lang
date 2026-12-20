@@ -103,6 +103,25 @@ def parse_toml(text: str) -> dict:
     return result
 
 
+def _strip_toml_comment(raw: str) -> str:
+    """Strip a trailing # comment that is outside quoted strings."""
+    quote = ""
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if quote:
+            if quote == '"' and ch == "\\" and not escaped:
+                escaped = True
+                continue
+            if ch == quote and not escaped:
+                quote = ""
+            escaped = False
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "#":
+            return raw[:idx].rstrip()
+    return raw
+
+
 def _parse_toml_value(raw: str, lines: list[str] = None,
                       line_idx: int = 0) -> Any:
     """Parse a single TOML value."""
@@ -164,6 +183,10 @@ def _parse_toml_value(raw: str, lines: list[str] = None,
     if re.match(r'^-?\d+\.\d+$', raw):
         return float(raw)
 
+    # Strip trailing comments after container values
+    if raw.startswith("[") or raw.startswith("{"):
+        raw = _strip_toml_comment(raw)
+
     # Array
     if raw.startswith("["):
         return _parse_toml_array(raw, lines, line_idx)
@@ -185,8 +208,8 @@ def _parse_toml_array(raw: str, lines: list[str] = None,
     bracket_depth = content.count("[") - content.count("]")
     while bracket_depth > 0 and lines and line_idx + extra + 1 < len(lines):
         extra += 1
-        next_line = lines[line_idx + extra].strip()
-        if next_line.startswith("#"):
+        next_line = _strip_toml_comment(lines[line_idx + extra].strip())
+        if not next_line:
             continue
         content += " " + next_line
         bracket_depth = content.count("[") - content.count("]")
