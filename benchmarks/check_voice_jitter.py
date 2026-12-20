@@ -20,21 +20,33 @@ def build(source, folder):
     return [executable]
 
 
+def check_equal(label, actual, expected):
+    # Benchmark results must be validated even under python -O.
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected}, got {actual}")
+
+
 def verify(source, folder):
     calls, expected = [], []
     for a, b in itertools.product([-1, 59, 60, 61], repeat=2):
         copies = [x for x in (a, b) if x >= 0]
         status = int(min(copies) > 60) if copies else 2
-        assert classify(a, b, 60) == status
+        check_equal(f"copies {(a, b)}", classify(a, b, 60), status)
         name = f"s{len(expected)}"
         calls.append(f"let {name} = classify({a}, {b}, 60)")
         calls.append(f"println({name})")
         expected.append(status)
-    for args in [(0, 60, 1), (1, 0, 7), (500, 100, 0), (5000, 40, 19)]:
+    # Small traces with hand-checked totals, including a gap ending at EOF.
+    for args, totals in [((0, 60, 1), (0, 0, 0, 0)), ((3, 0, 1), (0, 3, 0, 3))]:
+        check_equal(str(args), simulate(*args), totals)
+        calls.append(f"simulate{args}")
+        expected.extend(totals)
+    for args in [(1, 0, 7), (500, 100, 0), (5000, 40, 19)]:
         calls.append(f"simulate{args}")
         expected.extend(simulate(*args))
     test = source.split("fn main()")[0] + "fn main() {\n" + "\n".join(calls) + "\n}\nmain()\n"
-    assert list(map(int, subprocess.check_output(build(test, folder)).split())) == expected
+    output = subprocess.check_output(build(test, folder))
+    check_equal("native cases", list(map(int, output.split())), expected)
 
 
 def benchmark(native):
@@ -45,7 +57,7 @@ def benchmark(native):
             start = time.perf_counter()
             output = subprocess.check_output(commands[key])
             elapsed = time.perf_counter() - start
-            assert list(map(int, output.split())) == [610090, 339352, 50558, 9]
+            check_equal(key, list(map(int, output.split())), [610090, 339352, 50558, 9])
             if trial:
                 samples[key].append(elapsed)
     for key, times in samples.items():
