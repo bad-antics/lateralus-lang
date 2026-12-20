@@ -80,6 +80,28 @@ def test_stdlib_laws_pass_multiple_seeds(seed: int):
 EXHAUSTIVE_ORACLE_FILE = REPO_ROOT / "tests" / "laws" / "exhaustive_and_oracle_laws.ltl"
 
 
+def test_oracle_mismatch_reports_an_admissible_counterexample(tmp_path):
+    source = tmp_path / "oracle.ltl"
+    source.write_text("""
+fn reference(n: int) -> int { return n }
+
+@law(oracle = reference)
+fn candidate(n: int) -> int {
+    assume(n > 0)
+    return n + 1
+}
+""", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "lateralus_lang", "verify", str(source),
+         "--seed", "42", "--trials", "20"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 1, result.stderr
+    output = _strip_ansi(result.stdout)
+    assert "counter-example: n=1" in output
+    assert "fn=2  oracle=1" in output
+
+
 def test_exhaustive_and_oracle_laws():
     """Verify the three novel law modes: auto-exhaustive, bounded-exhaustive, oracle."""
     assert EXHAUSTIVE_ORACLE_FILE.exists(), f"missing: {EXHAUSTIVE_ORACLE_FILE}"
