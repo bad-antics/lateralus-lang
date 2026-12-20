@@ -265,6 +265,13 @@ class Query:
         for pred in self._having:
             rows = [r for r in rows if pred(r)]
 
+        # Apply ORDER BY
+        for key, desc in reversed(self._order_keys):
+            if callable(key):
+                rows = sorted(rows, key=key, reverse=desc)
+            else:
+                rows = sorted(rows, key=lambda r, k=key: _get_field(r, k), reverse=desc)
+
         # Apply callable column transforms before DISTINCT (so distinct works on projected values)
         callable_columns = [col for col in self._columns if callable(col)]
         if callable_columns:
@@ -296,13 +303,6 @@ class Query:
                     seen.append(key)
                     unique.append(r)
             rows = unique
-
-        # Apply ORDER BY
-        for key, desc in reversed(self._order_keys):
-            if callable(key):
-                rows = sorted(rows, key=key, reverse=desc)
-            else:
-                rows = sorted(rows, key=lambda r, k=key: _get_field(r, k), reverse=desc)
 
         # Apply OFFSET
         if self._offset_val:
