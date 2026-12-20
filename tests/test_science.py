@@ -259,6 +259,13 @@ class TestDistributions:
 
 
 class TestInterpolation:
+    def test_lagrange_at_sample_with_large_values(self):
+        points = [(0.0, 1e308), (1.0, 1.0), (4.0, 2.0)]
+        assert lagrange_interpolate(points, 4.0) == 2.0
+        assert lagrange_interpolate(points[::-1], 4.0) == 2.0
+        with pytest.raises(ZeroDivisionError):
+            lagrange_interpolate(points + [(1.0, 3.0)], 4.0)
+
     def test_lagrange_exact(self):
         # Interpolate through known points of y = x^2
         points = [(0, 0), (1, 1), (2, 4)]

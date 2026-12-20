@@ -379,6 +379,11 @@ def chi_squared_pdf(x: float, k: int) -> float:
 def lagrange_interpolate(points: list[tuple[float, float]], x: float) -> float:
     """Lagrange polynomial interpolation."""
     n = len(points)
+    for xi, yi in points:
+        if x == xi:
+            if len({sample_x for sample_x, _ in points}) != n:
+                raise ZeroDivisionError("lagrange_interpolate: duplicate sample positions")
+            return float(yi)
     result = 0.0
     for i in range(n):
         xi, yi = points[i]
