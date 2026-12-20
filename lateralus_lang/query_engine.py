@@ -477,12 +477,12 @@ def _parse_condition(expr: str) -> Predicate:
     expr = expr.strip()
 
     # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
+    if re.search(r'\sAND\s', expr, re.IGNORECASE):
         parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: all(p(r) for p in ps)
 
-    if " OR " in expr.upper():
+    if re.search(r'\sOR\s', expr, re.IGNORECASE):
         parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: any(p(r) for p in ps)
@@ -617,7 +617,7 @@ def parse_lql(lql_string: str) -> LQLStatement:
 
     # Extract WHERE
     where_clause = None
-    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE)
+    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE | re.DOTALL)
     if m:
         where_clause = m.group(1).strip()
         s = s[:m.start()] + s[m.end():]
