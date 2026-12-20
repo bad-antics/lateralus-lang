@@ -284,6 +284,21 @@ class TestLQLParser:
         result = lql("SELECT * FROM users WHERE dept = 'eng'", context)
         assert len(result) == 3
 
+    def test_lql_null_checks_use_the_nested_field_value(self):
+        rows = [
+            {"id": 1, "stats": {"score": None}},
+            {"id": 2, "stats": {"score": 0}},
+            {"id": 3, "stats": {"score": False}},
+            {"id": 4, "stats": {}},
+        ]
+        context = {"users": rows}
+        assert lql("SELECT id FROM users WHERE stats.score IS NULL", context) == [
+            {"id": 1}, {"id": 4},
+        ]
+        assert lql("SELECT id FROM users WHERE stats.score IS NOT NULL", context) == [
+            {"id": 2}, {"id": 3},
+        ]
+
     def test_lql_select_with_order(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM users ORDER BY age", context)
