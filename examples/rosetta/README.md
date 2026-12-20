@@ -30,6 +30,13 @@ reference and as discoverability ("Rosetta Code in X" searches).
 | FNV-1a Hash                 | [`fnv_hash.ltl`](fnv_hash.ltl)              | https://rosettacode.org/wiki/FNV_hash                        | hash function                    |
 | HTML Escape                 | [`html_escape.ltl`](html_escape.ltl)        | https://rosettacode.org/wiki/HTML_entities                   | entity escaping                  |
 | Palindrome                  | [`palindrome.ltl`](palindrome.ltl)          | https://rosettacode.org/wiki/Palindrome_detection            | string symmetry                  |
+| Base32 Encode               | [`base32_encode.ltl`](base32_encode.ltl)    | https://rosettacode.org/wiki/Base32                          | codec                            |
+| ROT47                       | [`rot47.ltl`](rot47.ltl)                    | https://rosettacode.org/wiki/ROT47                           | substitution cipher              |
+| Hamming Distance            | [`hamming_distance.ltl`](hamming_distance.ltl) | https://rosettacode.org/wiki/Hamming_distance              | string distance                  |
+| Longest Common Subsequence  | [`longest_common_subsequence.ltl`](longest_common_subsequence.ltl) | https://rosettacode.org/wiki/Longest_common_subsequence | DP |
+| Run-Length Encode           | [`run_length_encode.ltl`](run_length_encode.ltl) | https://rosettacode.org/wiki/Run-length_encoding           | codec                            |
+| Soundex                     | [`soundex.ltl`](soundex.ltl)                | https://rosettacode.org/wiki/Soundex                         | phonetic encoding                |
+| Caesar Cipher Brute Force   | [`caesar_bruteforce.ltl`](caesar_bruteforce.ltl) | https://rosettacode.org/wiki/Caesar_cipher                 | search, brute force              |
 
 ## Verifying
 
