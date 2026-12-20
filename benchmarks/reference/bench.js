@@ -66,7 +66,12 @@ function nbody(nBodies, iterations) {
       ys[k] += 0.01 * vys[k];
     }
   }
-  return xs.reduce((a, b) => a + b, 0) + ys.reduce((a, b) => a + b, 0);
+  // Match the per-body accumulation order in benchmarks/src/nbody.ltl.
+  let checksum = 0;
+  for (let i = 0; i < xs.length; i++) {
+    checksum = checksum + xs[i] + ys[i];
+  }
+  return checksum;
 }
 
 function makeTree(depth) {
