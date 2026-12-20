@@ -10,6 +10,7 @@ from lateralus_lang.package_manager import (
     LockFile,
     ProjectManifest,
     SemVer,
+    parse_toml,
     scaffold_project,
 )
 
@@ -202,3 +203,60 @@ class TestDependencyResolver:
         resolver = DependencyResolver(tmp_path)
         resolver.install(lock)
         assert (tmp_path / "ltl_modules").exists()
+
+
+class TestParseTomlTrailingComments:
+    """Regression tests for #2507: comments after tables/arrays."""
+
+    def test_inline_table_with_trailing_comment(self):
+        data = parse_toml(
+            '[dependencies]\n'
+            'math = { version = "^1.0", path = "../math" } # local checkout\n'
+        )
+        assert data["dependencies"]["math"] == {
+            "version": "^1.0",
+            "path": "../math",
+        }
+
+    def test_inline_table_comment_keeps_dependency_path(self):
+        data = parse_toml(
+            '[dependencies]\n'
+            'math = { version = "^1.0", path = "../math" } # local checkout\n'
+        )
+        dep = ProjectManifest._from_data(data).dependencies["math"]
+        assert dep.version == "^1.0"
+        assert dep.path == "../math"
+
+    def test_array_with_trailing_comment(self):
+        data = parse_toml('[package]\nnums = [1, 2, 3] # three nums\n')
+        assert data["package"]["nums"] == [1, 2, 3]
+
+    def test_hash_inside_string_is_not_a_comment(self):
+        data = parse_toml(
+            '[package]\ntags = ["a#b", "c"] # trailing\n'
+            'quoted = "a # b" # real comment\n'
+        )
+        assert data["package"]["tags"] == ["a#b", "c"]
+        assert data["package"]["quoted"] == "a # b"
+
+    def test_multiline_array_with_comments(self):
+        data = parse_toml(
+            '[package]\nitems = [\n  "one", # first\n  "two",\n] # done\n'
+        )
+        assert data["package"]["items"] == ["one", "two"]
+
+    def test_nested_table_and_array_with_comment(self):
+        data = parse_toml(
+            '[package]\nnested = { inner = { x = 1 }, list = [1, [2, 3]] } # deep\n'
+        )
+        assert data["package"]["nested"] == {
+            "inner": {"x": 1},
+            "list": [1, [2, 3]],
+        }
+
+    def test_empty_containers_with_comments(self):
+        data = parse_toml(
+            '[package]\nempty = [] # none\nempty_table = {} # none either\n'
+        )
+        assert data["package"]["empty"] == []
+        assert data["package"]["empty_table"] == {}
