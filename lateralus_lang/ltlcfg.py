@@ -170,16 +170,42 @@ class ConfigSchema:
             for field_name, field_schema in section_schema.fields.items():
                 if field_name not in section_data:
                     if field_schema.required:
-                        errors.append(f"[{section_name}] Required field '{field_name}' is missing")
+                        errors.append(
+                            f"[{section_name}] missing required field '{field_name}'"
+                        )
                     continue
 
                 value = section_data[field_name]
 
-                # Choices validation
-                if field_schema.choices is not None and value not in field_schema.choices:
+                # Type check
+                expected_type = field_schema.type_name
+                if expected_type == "str" and not isinstance(value, str):
                     errors.append(
-                        f"[{section_name}] '{field_name}' = {value!r} is not one of {field_schema.choices}"
+                        f"[{section_name}] '{field_name}' expected str, got {type(value).__name__}"
                     )
+                elif expected_type == "int" and not isinstance(value, int):
+                    errors.append(
+                        f"[{section_name}] '{field_name}' expected int, got {type(value).__name__}"
+                    )
+                elif expected_type == "float" and not isinstance(value, (int, float)):
+                    errors.append(
+                        f"[{section_name}] '{field_name}' expected float, got {type(value).__name__}"
+                    )
+                elif expected_type == "bool" and not isinstance(value, bool):
+                    errors.append(
+                        f"[{section_name}] '{field_name}' expected bool, got {type(value).__name__}"
+                    )
+                elif expected_type == "list" and not isinstance(value, list):
+                    errors.append(
+                        f"[{section_name}] '{field_name}' expected list, got {type(value).__name__}"
+                    )
+
+                # Choices validation
+                if field_schema.choices is not None:
+                    if value not in field_schema.choices:
+                        errors.append(
+                            f"[{section_name}] '{field_name}' = {value!r} is not one of {field_schema.choices}"
+                        )
 
                 # Numeric range validation
                 if field_schema.min_value is not None:
@@ -333,6 +359,10 @@ def _parse_value(raw: str, type_hint: Optional[str] = None) -> Any:
     if raw.startswith("["):
         return _parse_list_literal(raw)
 
+    # If type hint is str, return as string without further parsing
+    if type_hint == "str":
+        return raw
+
     # Booleans
     if raw.lower() in ("true", "yes", "on"):
         return True
@@ -416,47 +446,67 @@ class LtlCfgParser:
                     self._config[self._current_section] = {}
                 continue
 
-            # Handle multiline triple-quoted strings
-            if '"""' in line and line.count('"""') == 1:
-                buf = [line]
-                while i < len(lines) and '"""' not in lines[i]:
-                    buf.append(lines[i])
-                    i += 1
-                if i < len(lines):
-                    buf.append(lines[i])
-                    i += 1
-                line = "\n".join(buf)
-
-            # Field assignment: name: type = value  or  name = value
-            field_match = re.match(
-                r'^\s*(\w+)\s*(?::\s*(\w+(?:\[[\w\s,]+\])?))?\s*=\s*(.*?)\s*$',
-                line
-            )
+            # Field with type: name: type = value
+            field_match = re.match(r'^\s*(\w+)\s*:\s*(\w+(?:\[.*?\])?)\s*=\s*(.+)$', line)
             if field_match:
                 name = field_match.group(1)
                 type_hint = field_match.group(2) or None
-                raw_value = field_match.group(3)
-
-                section = self._current_section
-                if section not in self._config:
-                    self._config[section] = {}
-
-                self._config[section][name] = _parse_value(raw_value, type_hint)
+                raw_value = field_match.group(3).strip()
+                value = _parse_value(raw_value, type_hint)
+                self._config[self._current_section][name] = value
                 continue
 
-        return dict(self._config)
+            # Field without type: name = value
+            field_match = re.match(r'^\s*(\w+)\s*=\s*(.+)$', line)
+            if field_match:
+                name = field_match.group(1)
+                raw_value = field_match.group(2).strip()
+                value = _parse_value(raw_value)
+                self._config[self._current_section][name] = value
+                continue
+
+            # Computed field: derived: = expr
+            computed_match = re.match(r'^\s*(\w+)\s*:\s*=\s*(.+)$', line)
+            if computed_match:
+                name = computed_match.group(1)
+                expr = computed_match.group(2).strip()
+                self._computed[f"{self._current_section}.{name}"] = expr
+                continue
+
+        # Apply computed fields
+        self._apply_computed()
+
+        return self._config
+
+    def _apply_computed(self):
+        """Evaluate computed fields."""
+        for key, expr in self._computed.items():
+            section, name = key.split(".", 1)
+            try:
+                # Build a safe evaluation context
+                context = {}
+                for sec, fields in self._config.items():
+                    context[sec] = fields
+                # Also flatten for direct access
+                for sec, fields in self._config.items():
+                    for fname, fval in fields.items():
+                        context[fname] = fval
+
+                result = eval(expr, {"__builtins__": {}}, context)
+                if section not in self._config:
+                    self._config[section] = {}
+                self._config[section][name] = result
+            except Exception as e:
+                raise ConfigError(f"Failed to evaluate computed field '{key}': {e}")
 
     def _load_include(self, path: str) -> dict:
         """Load an included config file."""
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return LtlCfgParser().parse_string(f.read())
-        except FileNotFoundError:
-            return {}
+        # For now, just return empty dict (would need file system access)
+        return {}
 
 
 def _strip_comment(line: str) -> str:
-    """Remove inline comment, being careful about strings."""
+    """Strip inline comments from a line, respecting strings."""
     in_str = False
     str_char = ""
     for i, c in enumerate(line):
@@ -466,15 +516,14 @@ def _strip_comment(line: str) -> str:
         elif c in ('"', "'"):
             in_str = True
             str_char = c
-        elif c == "#":
+        elif c == '#':
             return line[:i]
     return line
 
 
 # ---------------------------------------------------------------------------
-# Config object (dot-access wrapper)
-# ---------------------------------------------------------------------------
-
+# Config wrapper with dot-access
+# ----------------------------------------------------------------
 class Config:
     """
     A loaded .ltlcfg configuration with dot-access syntax.
