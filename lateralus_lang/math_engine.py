@@ -108,10 +108,10 @@ class LTLNumber:
         b = _unwrap(other)
         if b == 0:
             raise ZeroDivisionError("LATERALUS DivisionError: integer division by zero")
-        return LTLNumber(_coerce_op(self._val, b, operator.floordiv))
+        return LTLNumber(_coerce_op(self._val, b, _floor_divide))
 
     def __mod__(self, other):
-        return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.mod))
+        return LTLNumber(_coerce_op(self._val, _unwrap(other), _floor_remainder))
 
     def __pow__(self, other):
         return LTLNumber(_coerce_op(self._val, _unwrap(other), operator.pow))
@@ -160,6 +160,23 @@ class LTLNumber:
 def _unwrap(v):
     """Extract raw value from LTLNumber or pass through."""
     return v._val if isinstance(v, LTLNumber) else v
+
+
+def _floor_divide(a, b):
+    quotient = a // b
+    # Decimal division truncates toward zero, unlike int and Fraction.
+    if (isinstance(a, Decimal) and quotient.is_finite() and b.is_finite()
+            and a.is_signed() != b.is_signed() and a % b):
+        return quotient - 1
+    return quotient
+
+
+def _floor_remainder(a, b):
+    remainder = a % b
+    if (isinstance(a, Decimal) and remainder.is_finite() and b.is_finite()
+            and remainder and remainder.is_signed() != b.is_signed()):
+        return remainder + b
+    return remainder
 
 
 def _coerce_op(a, b, op):
