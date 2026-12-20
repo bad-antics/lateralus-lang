@@ -603,8 +603,9 @@ def parse_lql(lql_string: str) -> LQLStatement:
     if m:
         for part in m.group(1).split(","):
             part = part.strip()
-            desc = part.upper().endswith(" DESC")
-            key = re.sub(r'\s+(ASC|DESC)$', '', part, flags=re.IGNORECASE).strip()
+            direction = re.search(r'\s+(ASC|DESC)$', part, re.IGNORECASE)
+            key = part[:direction.start()] if direction else part
+            desc = direction is not None and direction.group(1).upper() == "DESC"
             order_by.append((key, desc))
         s = s[:m.start()] + s[m.end():]
 
