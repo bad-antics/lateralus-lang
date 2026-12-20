@@ -1,8 +1,6 @@
 // Advent of Code 2024 · Day 20 · Race Condition
-// Racetrack maze; normal path has one route.
-// A "cheat" lets the robot pass through walls for exactly 2 picoseconds.
-// Part 1: how many cheats save >= 100 picoseconds? (sample: >= 2 for counting)
-// Part 2: cheats can last up to 20 picoseconds.
+// Part 1: count cheats of length <= 2 ps saving at least 20 ps.
+// Part 2: count cheats of length <= 20 ps saving at least 70 ps.
 
 let SAMPLE = "###############
 #...#...#.....#
@@ -14,70 +12,75 @@ let SAMPLE = "###############
 ###..E#...#...#
 ###.#######.###
 #...###...#...#
-#.###.###.#.###
-##.#...#.#.#.##
-###.###.#.#.###
+#.#####.#.###.#
+#.#...#.#.#...#
+#.#.#.#.#.#.###
 #...#...#...###
 ###############"
 
 fn parse_grid(text: str) -> list {
-    let lines = str_split(text, "\n")
-    let grid = []
+    let raw = str_split(text, "\n")
+    let lines = []
     let i = 0
-    while i < len(lines) {
-        let row = str_trim(lines[i])
-        if len(row) > 0 { grid = grid + [row] }
+    while i < len(raw) {
+        let line = str_trim(raw[i])
+        if len(line) > 0 {
+            lines = lines + [line]
+        }
         i = i + 1
     }
-    return grid
+    return lines
 }
 
-fn get_cell(grid: list, r: int, c: int) -> str {
-    if r < 0 || r >= len(grid) { return "#" }
-    let row = grid[r]
-    if c < 0 || c >= len(row) { return "#" }
-    return slice(row, c, c + 1)
+fn char_at(grid: list, r: int, c: int) -> str {
+    let line = grid[r]
+    return slice(line, c, c + 1)
 }
 
-fn find_char(grid: list, ch: str) -> list {
+fn find_pos(grid: list, target: str) -> list {
     let r = 0
     while r < len(grid) {
         let c = 0
         while c < len(grid[r]) {
-            if get_cell(grid, r, c) == ch { return [r, c] }
+            if char_at(grid, r, c) == target {
+                return [r, c]
+            }
             c = c + 1
         }
         r = r + 1
     }
-    return [-1, -1]
+    return [0, 0]
 }
 
-// BFS from start, return distance map for all reachable non-wall cells
-fn bfs_dist(grid: list, start_r: int, start_c: int) -> map {
-    let dist = {}
-    let queue = [[start_r, start_c, 0]]
-    dist[str(start_r) + "," + str(start_c)] = 0
+fn get_track_path(grid: list, start: list, end: list) -> list {
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let path = [start]
+    let cur = start
+    let prev = [-1, -1]
+    let dr = [-1, 1, 0, 0]
+    let dc = [0, 0, -1, 1]
 
-    while len(queue) > 0 {
-        let cur = queue[0]
-        queue = queue[1:]
+    while cur[0] != end[0] || cur[1] != end[1] {
         let r = cur[0]
         let c = cur[1]
-        let d = cur[2]
-        let neighbors = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]
-        let i = 0
-        while i < len(neighbors) {
-            let nr = neighbors[i][0]
-            let nc = neighbors[i][1]
-            let nk = str(nr) + "," + str(nc)
-            if get_cell(grid, nr, nc) != "#" && !contains(dist, nk) {
-                dist[nk] = d + 1
-                queue = queue + [[nr, nc, d + 1]]
+        let found_next = false
+        let d = 0
+        while d < 4 && found_next == false {
+            let nr = r + dr[d]
+            let nc = c + dc[d]
+            if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+                if (nr != prev[0] || nc != prev[1]) && char_at(grid, nr, nc) != "#" {
+                    prev = cur
+                    cur = [nr, nc]
+                    path = path + [cur]
+                    found_next = true
+                }
             }
-            i = i + 1
+            d = d + 1
         }
     }
-    return dist
+    return path
 }
 
 fn abs_i(n: int) -> int {
@@ -85,61 +88,21 @@ fn abs_i(n: int) -> int {
     return n
 }
 
-// Count cheats with duration <= max_cheat that save >= threshold
-fn count_cheats(grid: list, threshold: int, max_cheat: int) -> int {
-    let start = find_char(grid, "S")
-    let end_pos = find_char(grid, "E")
-    let dist_from_start = bfs_dist(grid, start[0], start[1])
-    let dist_from_end = bfs_dist(grid, end_pos[0], end_pos[1])
-
-    // Normal path length
-    let normal_key = str(end_pos[0]) + "," + str(end_pos[1])
-    if !contains(dist_from_start, normal_key) { return 0 }
-    let normal_len = dist_from_start[normal_key]
-
-    // For each pair of track cells within cheat distance, check savings
+fn count_cheats(path: list, max_cheat_ps: int, min_save: int) -> int {
+    let n = len(path)
     let count = 0
-    let rows = len(grid)
-    let cols = len(grid[0])
-
-    // Collect all track cells
-    let track = []
-    let r = 0
-    while r < rows {
-        let c = 0
-        while c < cols {
-            let k = str(r) + "," + str(c)
-            if get_cell(grid, r, c) != "#" && contains(dist_from_start, k) {
-                track = track + [[r, c]]
-            }
-            c = c + 1
-        }
-        r = r + 1
-    }
-
     let i = 0
-    while i < len(track) {
-        let r1 = track[i][0]
-        let c1 = track[i][1]
-        let k1 = str(r1) + "," + str(c1)
-        let d1 = dist_from_start[k1]
-
-        let j = i + 1
-        while j < len(track) {
-            let r2 = track[j][0]
-            let c2 = track[j][1]
-            let manhattan = abs_i(r2 - r1) + abs_i(c2 - c1)
-            if manhattan <= max_cheat {
-                let k2 = str(r2) + "," + str(c2)
-                let d2e = dist_from_end[k2]
-                // path: start→(r1,c1) + cheat + (r2,c2)→end
-                let cheat_len = d1 + manhattan + d2e
-                if normal_len - cheat_len >= threshold { count = count + 1 }
-                // Also try reversed
-                let d2 = dist_from_start[k2]
-                let d1e = dist_from_end[k1]
-                let cheat_len2 = d2 + manhattan + d1e
-                if normal_len - cheat_len2 >= threshold { count = count + 1 }
+    while i < n {
+        let p1 = path[i]
+        let j = i + min_save
+        while j < n {
+            let p2 = path[j]
+            let dist = abs_i(p2[0] - p1[0]) + abs_i(p2[1] - p1[1])
+            if dist <= max_cheat_ps {
+                let saved = (j - i) - dist
+                if saved >= min_save {
+                    count = count + 1
+                }
             }
             j = j + 1
         }
@@ -148,25 +111,35 @@ fn count_cheats(grid: list, threshold: int, max_cheat: int) -> int {
     return count
 }
 
-// For sample, threshold=2 gives meaningful results
 fn part1(text: str) -> int {
-    return count_cheats(parse_grid(text), 2, 2)
+    let grid = parse_grid(text)
+    let s = find_pos(grid, "S")
+    let e = find_pos(grid, "E")
+    let path = get_track_path(grid, s, e)
+    return count_cheats(path, 2, 20)
 }
 
 fn part2(text: str) -> int {
-    return count_cheats(parse_grid(text), 50, 20)
+    let grid = parse_grid(text)
+    let s = find_pos(grid, "S")
+    let e = find_pos(grid, "E")
+    let path = get_track_path(grid, s, e)
+    return count_cheats(path, 20, 70)
 }
 
 @test
 fn test_part1() {
-    // Sample: cheats saving >= 2 picoseconds
-    let result = part1(SAMPLE)
-    assert_eq(result > 0, true)
+    assert_eq(part1(SAMPLE), 5)
+}
+
+@test
+fn test_part2() {
+    assert_eq(part2(SAMPLE), 41)
 }
 
 fn main() {
-    print("Day 20 Part 1 (cheats saving >= 2ps): " + str(part1(SAMPLE)))
-    print("Day 20 Part 2 (cheats saving >= 50ps, up to 20 steps): " + str(part2(SAMPLE)))
+    print("Day 20 Part 1: " + str(part1(SAMPLE)))
+    print("Day 20 Part 2: " + str(part2(SAMPLE)))
 }
 
 main()

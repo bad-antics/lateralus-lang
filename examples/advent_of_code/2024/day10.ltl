@@ -1,8 +1,6 @@
 // Advent of Code 2024 · Day 10 · Hoof It
-// Topographic map of heights 0-9. Trailheads are at 0.
-// Part 1: for each trailhead, count distinct 9s reachable via step-by-step +1 paths.
-//         Sum all trailhead scores.
-// Part 2: for each trailhead, count distinct hiking trails (paths) to any 9.
+// Part 1: sum of scores (number of reachable 9s) for each trailhead (0).
+// Part 2: sum of ratings (number of distinct hiking trails) for each trailhead.
 
 let SAMPLE = "89010123
 78121874
@@ -14,116 +12,115 @@ let SAMPLE = "89010123
 10456732"
 
 fn parse_grid(text: str) -> list {
-    let lines = str_split(text, "\n")
-    let grid = []
+    let raw = str_split(text, "\n")
+    let lines = []
     let i = 0
-    while i < len(lines) {
-        let row = str_trim(lines[i])
-        if len(row) > 0 {
-            grid = grid + [row]
+    while i < len(raw) {
+        let line = str_trim(raw[i])
+        if len(line) > 0 {
+            lines = lines + [line]
         }
         i = i + 1
     }
-    return grid
+    return lines
 }
 
-fn get_height(grid: list, r: int, c: int) -> int {
-    if r < 0 || r >= len(grid) { return -1 }
-    let row = grid[r]
-    if c < 0 || c >= len(row) { return -1 }
-    let ch = slice(row, c, c + 1)
-    if ch == "." { return -1 }
+fn height_at(grid: list, r: int, c: int) -> int {
+    let line = grid[r]
+    let ch = slice(line, c, c + 1)
     return int(ch)
 }
 
-// BFS from (sr, sc) with height 0; returns set of reachable 9-positions
-fn score_trailhead(grid: list, sr: int, sc: int) -> map {
-    let nines = {}
-    let queue = [[sr, sc]]
-    let visited = {}
-    visited[str(sr) + "," + str(sc)] = true
-
-    while len(queue) > 0 {
-        let cur = queue[0]
-        queue = queue[1:]
-        let r = cur[0]
-        let c = cur[1]
-        let h = get_height(grid, r, c)
-
-        if h == 9 {
-            nines[str(r) + "," + str(c)] = true
-        } else {
-            let neighbors = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]
-            let i = 0
-            while i < len(neighbors) {
-                let nr = neighbors[i][0]
-                let nc = neighbors[i][1]
-                let nh = get_height(grid, nr, nc)
-                if nh == h + 1 {
-                    let key = str(nr) + "," + str(nc)
-                    if !contains(visited, key) {
-                        visited[key] = true
-                        queue = queue + [[nr, nc]]
-                    }
-                }
-                i = i + 1
+fn find_trailheads(grid: list) -> list {
+    let heads = []
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let r = 0
+    while r < rows {
+        let c = 0
+        while c < cols {
+            if height_at(grid, r, c) == 0 {
+                heads = heads + [[r, c]]
             }
+            c = c + 1
         }
+        r = r + 1
     }
-    return nines
+    return heads
 }
 
-// DFS counting distinct paths to any 9
-fn count_paths(grid: list, r: int, c: int, h: int) -> int {
-    if h == 9 { return 1 }
-    let total = 0
-    let neighbors = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]
-    let i = 0
-    while i < len(neighbors) {
-        let nr = neighbors[i][0]
-        let nc = neighbors[i][1]
-        let nh = get_height(grid, nr, nc)
-        if nh == h + 1 {
-            total = total + count_paths(grid, nr, nc, nh)
+fn dfs_p1(grid: list, r: int, c: int, reachable_9s: dict) {
+    let h = height_at(grid, r, c)
+    if h == 9 {
+        let key = str(r) + "," + str(c)
+        reachable_9s[key] = true
+        return
+    }
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let dr = [-1, 1, 0, 0]
+    let dc = [0, 0, -1, 1]
+    let d = 0
+    while d < 4 {
+        let nr = r + dr[d]
+        let nc = c + dc[d]
+        if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+            if height_at(grid, nr, nc) == h + 1 {
+                dfs_p1(grid, nr, nc, reachable_9s)
+            }
         }
-        i = i + 1
+        d = d + 1
+    }
+}
+
+fn count_paths(grid: list, r: int, c: int) -> int {
+    let h = height_at(grid, r, c)
+    if h == 9 { return 1 }
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let dr = [-1, 1, 0, 0]
+    let dc = [0, 0, -1, 1]
+    let total = 0
+    let d = 0
+    while d < 4 {
+        let nr = r + dr[d]
+        let nc = c + dc[d]
+        if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+            if height_at(grid, nr, nc) == h + 1 {
+                total = total + count_paths(grid, nr, nc)
+            }
+        }
+        d = d + 1
     }
     return total
 }
 
 fn part1(text: str) -> int {
     let grid = parse_grid(text)
-    let total = 0
-    let r = 0
-    while r < len(grid) {
-        let c = 0
-        while c < len(grid[r]) {
-            if get_height(grid, r, c) == 0 {
-                let nines = score_trailhead(grid, r, c)
-                total = total + len(nines)
-            }
-            c = c + 1
-        }
-        r = r + 1
+    let heads = find_trailheads(grid)
+    let total_score = 0
+    let i = 0
+    while i < len(heads) {
+        let h = heads[i]
+        let r9s = {}
+        dfs_p1(grid, h[0], h[1], r9s)
+        total_score = total_score + len(r9s)
+        i = i + 1
     }
-    return total
+    return total_score
 }
 
 fn part2(text: str) -> int {
     let grid = parse_grid(text)
-    let total = 0
-    let r = 0
-    while r < len(grid) {
-        let c = 0
-        while c < len(grid[r]) {
-            if get_height(grid, r, c) == 0 {
-                total = total + count_paths(grid, r, c, 0)
-            }
-            c = c + 1
-        }
-        r = r + 1
+    let heads = find_trailheads(grid)
+    let total_rating = 0
+    let i = 0
+    while i < len(heads) {
+        let h = heads[i]
+        total_rating = total_rating + count_paths(grid, h[0], h[1])
+        i = i + 1
     }
-    return total
+    return total_rating
 }
 
 @test

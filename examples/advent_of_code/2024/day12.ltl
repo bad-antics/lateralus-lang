@@ -1,7 +1,6 @@
 // Advent of Code 2024 · Day 12 · Garden Groups
-// Connected regions of same letter.
-// Part 1: price = area * perimeter for each region; sum all.
-// Part 2: price = area * sides (number of straight fence sides).
+// Part 1: total fence price = sum(area * perimeter).
+// Part 2: total fence price with discount = sum(area * number_of_sides/corners).
 
 let SAMPLE = "RRRRIICCFF
 RRRRIICCCF
@@ -15,173 +14,177 @@ MIIISIJEEE
 MMMISSJEEE"
 
 fn parse_grid(text: str) -> list {
-    let lines = str_split(text, "\n")
-    let grid = []
+    let raw = str_split(text, "\n")
+    let lines = []
     let i = 0
-    while i < len(lines) {
-        let row = str_trim(lines[i])
-        if len(row) > 0 {
-            grid = grid + [row]
+    while i < len(raw) {
+        let line = str_trim(raw[i])
+        if len(line) > 0 {
+            lines = lines + [line]
         }
         i = i + 1
     }
-    return grid
+    return lines
 }
 
-fn get_cell(grid: list, r: int, c: int) -> str {
-    if r < 0 || r >= len(grid) { return "." }
-    let row = grid[r]
-    if c < 0 || c >= len(row) { return "." }
-    return slice(row, c, c + 1)
+fn char_at(grid: list, r: int, c: int) -> str {
+    let line = grid[r]
+    return slice(line, c, c + 1)
 }
 
-// BFS to find all cells in a region; returns list of [r,c] pairs
-fn flood_fill(grid: list, sr: int, sc: int, visited: map) -> list {
-    let ch = get_cell(grid, sr, sc)
-    let region = []
-    let queue = [[sr, sc]]
-    let key = str(sr) + "," + str(sc)
-    visited[key] = true
-
-    while len(queue) > 0 {
-        let cur = queue[0]
-        queue = queue[1:]
-        region = region + [cur]
-        let r = cur[0]
-        let c = cur[1]
-        let neighbors = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]
-        let i = 0
-        while i < len(neighbors) {
-            let nr = neighbors[i][0]
-            let nc = neighbors[i][1]
-            let nk = str(nr) + "," + str(nc)
-            if !contains(visited, nk) && get_cell(grid, nr, nc) == ch {
-                visited[nk] = true
-                queue = queue + [[nr, nc]]
-            }
-            i = i + 1
-        }
-    }
-    return region
-}
-
-fn calc_perimeter(region: list, grid: list) -> int {
-    let ch = get_cell(grid, region[0][0], region[0][1])
-    let cells = {}
-    let i = 0
-    while i < len(region) {
-        cells[str(region[i][0]) + "," + str(region[i][1])] = true
-        i = i + 1
-    }
-    let peri = 0
-    let j = 0
-    while j < len(region) {
-        let r = region[j][0]
-        let c = region[j][1]
-        let neighbors = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]
-        let k = 0
-        while k < len(neighbors) {
-            let nk = str(neighbors[k][0]) + "," + str(neighbors[k][1])
-            if !contains(cells, nk) {
-                peri = peri + 1
-            }
-            k = k + 1
-        }
-        j = j + 1
-    }
-    return peri
-}
-
-// Count sides using corner counting: each convex/concave corner = 1 side change.
-// Number of sides = number of corners.
-fn calc_sides(region: list) -> int {
-    let cells = {}
-    let i = 0
-    while i < len(region) {
-        cells[str(region[i][0]) + "," + str(region[i][1])] = true
-        i = i + 1
-    }
-
-    fn has(r: int, c: int) -> bool {
-        return contains(cells, str(r) + "," + str(c))
-    }
-
-    let corners = 0
-    let j = 0
-    while j < len(region) {
-        let r = region[j][0]
-        let c = region[j][1]
-        // Check all 4 corner types: each corner of the cell square
-        // Convex corner: two adjacent sides missing
-        // Concave corner: two adjacent sides present but diagonal missing
-        let configs = [
-            [[-1,0],[0,-1],[-1,-1]],
-            [[-1,0],[0,1],[-1,1]],
-            [[1,0],[0,-1],[1,-1]],
-            [[1,0],[0,1],[1,1]]
-        ]
-        let k = 0
-        while k < len(configs) {
-            let dr1 = configs[k][0][0]
-            let dc1 = configs[k][0][1]
-            let dr2 = configs[k][1][0]
-            let dc2 = configs[k][1][1]
-            let dr3 = configs[k][2][0]
-            let dc3 = configs[k][2][1]
-            let a = has(r + dr1, c + dc1)
-            let b = has(r + dr2, c + dc2)
-            let d = has(r + dr3, c + dc3)
-            // Convex corner: neither neighbor is in the region
-            if !a && !b { corners = corners + 1 }
-            // Concave corner: both neighbors in region but diagonal is not
-            if a && b && !d { corners = corners + 1 }
-            k = k + 1
-        }
-        j = j + 1
-    }
-    return corners
-}
-
-fn part1(text: str) -> int {
+fn solve_regions(text: str) -> list {
     let grid = parse_grid(text)
+    let rows = len(grid)
+    let cols = len(grid[0])
     let visited = {}
-    let total = 0
+    let regions = []
+
     let r = 0
-    while r < len(grid) {
+    while r < rows {
         let c = 0
-        while c < len(grid[r]) {
+        while c < cols {
             let key = str(r) + "," + str(c)
-            if !contains(visited, key) {
-                let region = flood_fill(grid, r, c, visited)
-                let area = len(region)
-                let peri = calc_perimeter(region, grid)
-                total = total + area * peri
+            if contains(visited, key) == false {
+                // BFS for this region
+                let plant = char_at(grid, r, c)
+                let queue = [[r, c]]
+                visited[key] = true
+                let cells = []
+                let q_head = 0
+
+                while q_head < len(queue) {
+                    let curr = queue[q_head]
+                    cells = cells + [curr]
+                    let cr = curr[0]
+                    let cc = curr[1]
+                    let dr = [-1, 1, 0, 0]
+                    let dc = [0, 0, -1, 1]
+                    let d = 0
+                    while d < 4 {
+                        let nr = cr + dr[d]
+                        let nc = cc + dc[d]
+                        if nr >= 0 && nr < rows && nc >= 0 && nc < cols {
+                            let nkey = str(nr) + "," + str(nc)
+                            if contains(visited, nkey) == false && char_at(grid, nr, nc) == plant {
+                                visited[nkey] = true
+                                queue = queue + [[nr, nc]]
+                            }
+                        }
+                        d = d + 1
+                    }
+                    q_head = q_head + 1
+                }
+                regions = regions + [cells]
             }
             c = c + 1
         }
         r = r + 1
+    }
+    return [grid, regions]
+}
+
+fn part1(text: str) -> int {
+    let res = solve_regions(text)
+    let grid = res[0]
+    let regions = res[1]
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let total = 0
+
+    let ri = 0
+    while ri < len(regions) {
+        let cells = regions[ri]
+        let area = len(cells)
+        let cell_set = {}
+        let i = 0
+        while i < area {
+            let k = str(cells[i][0]) + "," + str(cells[i][1])
+            cell_set[k] = true
+            i = i + 1
+        }
+
+        let perimeter = 0
+        let ci = 0
+        while ci < area {
+            let cr = cells[ci][0]
+            let cc = cells[ci][1]
+            let dr = [-1, 1, 0, 0]
+            let dc = [0, 0, -1, 1]
+            let d = 0
+            while d < 4 {
+                let nr = cr + dr[d]
+                let nc = cc + dc[d]
+                let nk = str(nr) + "," + str(nc)
+                if contains(cell_set, nk) == false {
+                    perimeter = perimeter + 1
+                }
+                d = d + 1
+            }
+            ci = ci + 1
+        }
+        total = total + area * perimeter
+        ri = ri + 1
     }
     return total
 }
 
 fn part2(text: str) -> int {
-    let grid = parse_grid(text)
-    let visited = {}
+    let res = solve_regions(text)
+    let grid = res[0]
+    let regions = res[1]
     let total = 0
-    let r = 0
-    while r < len(grid) {
-        let c = 0
-        while c < len(grid[r]) {
-            let key = str(r) + "," + str(c)
-            if !contains(visited, key) {
-                let region = flood_fill(grid, r, c, visited)
-                let area = len(region)
-                let sides = calc_sides(region)
-                total = total + area * sides
-            }
-            c = c + 1
+
+    let ri = 0
+    while ri < len(regions) {
+        let cells = regions[ri]
+        let area = len(cells)
+        let cell_set = {}
+        let i = 0
+        while i < area {
+            let k = str(cells[i][0]) + "," + str(cells[i][1])
+            cell_set[k] = true
+            i = i + 1
         }
-        r = r + 1
+
+        let corners = 0
+        let ci = 0
+        while ci < area {
+            let cr = cells[ci][0]
+            let cc = cells[ci][1]
+
+            // 4 corners around (cr, cc)
+            // Top-left
+            let n_up = contains(cell_set, str(cr - 1) + "," + str(cc))
+            let n_left = contains(cell_set, str(cr) + "," + str(cc - 1))
+            let n_upleft = contains(cell_set, str(cr - 1) + "," + str(cc - 1))
+            if (n_up == false && n_left == false) || (n_up && n_left && n_upleft == false) {
+                corners = corners + 1
+            }
+
+            // Top-right
+            let n_right = contains(cell_set, str(cr) + "," + str(cc + 1))
+            let n_upright = contains(cell_set, str(cr - 1) + "," + str(cc + 1))
+            if (n_up == false && n_right == false) || (n_up && n_right && n_upright == false) {
+                corners = corners + 1
+            }
+
+            // Bottom-left
+            let n_down = contains(cell_set, str(cr + 1) + "," + str(cc))
+            let n_downleft = contains(cell_set, str(cr + 1) + "," + str(cc - 1))
+            if (n_down == false && n_left == false) || (n_down && n_left && n_downleft == false) {
+                corners = corners + 1
+            }
+
+            // Bottom-right
+            let n_downright = contains(cell_set, str(cr + 1) + "," + str(cc + 1))
+            if (n_down == false && n_right == false) || (n_down && n_right && n_downright == false) {
+                corners = corners + 1
+            }
+
+            ci = ci + 1
+        }
+        total = total + area * corners
+        ri = ri + 1
     }
     return total
 }
