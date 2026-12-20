@@ -296,3 +296,39 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+# -------------------------------------------------------------------------
+# Degenerate / extreme-scale regression cases (#2436, #2443)
+# -------------------------------------------------------------------------
+
+class TestDegenerateStatistics:
+    def test_linear_regression_repeated_point_raises(self):
+        # The rounded mean of [0.1]*3 leaves identical nonzero
+        # residuals, so ss_xx > 0 and the old zero check missed it.
+        for n in (3, 4):
+            with pytest.raises(ValueError, match="all x values are identical"):
+                linear_regression([0.1] * n, [0.1] * n)
+
+    def test_linear_regression_close_but_distinct_x_still_fits(self):
+        slope, _ = linear_regression(
+            [0.1, 0.1 + 1e-9, 0.1 + 2e-9], [1.0, 2.0, 3.0]
+        )
+        assert slope == pytest.approx(1e9, rel=1e-6)
+
+    def test_correlation_tiny_scales_stay_within_bounds(self):
+        for k in (1.0, 4e-162, 4e-150, 1e-300, 1e150):
+            x = [-k, k]
+            assert correlation(x, [-1.0, 1.0]) == pytest.approx(1.0, abs=1e-14)
+            assert correlation(x, [1.0, -1.0]) == pytest.approx(-1.0, abs=1e-14)
+
+    def test_correlation_scale_invariant(self):
+        x = [1.0, 2.0, 4.0, 8.0]
+        y = [1.0, 3.0, 2.0, 5.0]
+        base = correlation(x, y)
+        assert correlation([v * 1e-160 for v in x], y) == pytest.approx(
+            base, abs=1e-12
+        )
+        assert correlation(x, [v * 1e160 for v in y]) == pytest.approx(
+            base, abs=1e-12
+        )
