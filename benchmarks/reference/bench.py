@@ -67,7 +67,11 @@ def nbody(n_bodies, iterations):
         for k in range(n_bodies):
             xs[k] += 0.01 * vxs[k]
             ys[k] += 0.01 * vys[k]
-    return sum(xs) + sum(ys)
+    # Match the per-body accumulation order in benchmarks/src/nbody.ltl.
+    checksum = 0.0
+    for x, y in zip(xs, ys):
+        checksum = checksum + x + y
+    return checksum
 
 
 class Tree:
