@@ -797,12 +797,12 @@ def simpson_integrate(
     if n % 2 == 1:
         n += 1
     h = (b - a) / n
-    s = f(a) + f(b)
-    for i in range(1, n, 2):
-        s += 4 * f(a + i * h)
-    for i in range(2, n, 2):
-        s += 2 * f(a + i * h)
-    return s * h / 3
+    # Sum with math.fsum: sequential += loses the whole integral when the
+    # outer panels nearly cancel (see #2344).
+    weights = [1] + [4 if i % 2 else 2 for i in range(1, n)] + [1]
+    samples = [f(a + i * h) for i in range(n + 1)]
+    samples[0], samples[-1] = f(a), f(b)
+    return math.fsum(w * y for w, y in zip(weights, samples)) * h / 3
 
 
 # -----------------------------------------------------------------------------
