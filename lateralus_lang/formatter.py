@@ -14,6 +14,7 @@ Usage:
 """
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,12 +71,37 @@ class LateralusFormatter:
         # Phase 8: Consecutive blank line collapse
         lines = self._collapse_blank_lines(lines)
 
+        if self.config.brace_style == "next_line":
+            lines = self._place_block_braces_on_next_line(lines)
+
         result = "\n".join(lines)
 
         # Phase 7: Trailing newline
         if self.config.trailing_newline and not result.endswith("\n"):
             result += "\n"
 
+        return result
+
+    def _place_block_braces_on_next_line(self, lines: list[str]) -> list[str]:
+        """Move standalone block openers after declaration and control-flow headers.
+
+        Keep inline blocks, comments and collection literals unchanged.
+        """
+        header = re.compile(
+            r"^(?:}\s*)?(?:(?:pub|async)\s+)*(?:fn|if|elif|else|while|for|loop|"
+            r"match|try|recover|ensure|struct|enum|impl|trait|module)\b"
+        )
+        result = []
+        for line in lines:
+            stripped = line.strip()
+            if (header.match(stripped) and stripped.endswith("{")
+                    and "//" not in stripped and "/*" not in stripped
+                    and "#" not in stripped):
+                indent = line[:len(line) - len(line.lstrip())]
+                result.append(line.rstrip()[:-1].rstrip())
+                result.append(indent + "{")
+            else:
+                result.append(line)
         return result
 
     def _normalize_whitespace(self, lines: list[str]) -> list[str]:
