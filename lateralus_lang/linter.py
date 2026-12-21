@@ -303,7 +303,11 @@ class LateralusLinter:
             ))
 
     def _check_empty_block(self, line: str, lineno: int, filename: str, all_lines: list[str]):
-        if line.endswith("{}") or line.endswith("{ }"):
+        empty = re.search(r"\{\s*\}$", line)
+        if empty:
+            prefix = line[:empty.start()].rstrip()
+            if re.search(r"(?<![=!<>])=$|\breturn$", prefix):
+                return
             self.issues.append(LintIssue(
                 rule="empty-block",
                 message="Empty block — use 'pass' if intentional",
