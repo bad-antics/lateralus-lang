@@ -1,0 +1,142 @@
+// examples/statsd_tutorial.ltl — demo for stdlib/statsd.ltl
+// Self-contained inline mirror (examples cannot import .ltl stdlib modules).
+// Wire format: <name>:<value>|<type>[|@<rate>][|#tag1:v1,tag2:v2]
+
+fn index_of(hay: str, needle: str) -> int {
+    let i = 0
+    let limit = len(hay) - len(needle) + 1
+    while i < limit {
+        if slice(hay, i, i + len(needle)) == needle { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn split(s: str, sep: str) -> list {
+    let out = []
+    let cur = ""
+    let i = 0
+    while i < len(s) {
+        let ch = slice(s, i, i + 1)
+        if ch == sep { out = out + [cur]; cur = "" }
+        else { cur = cur + ch }
+        i = i + 1
+    }
+    return out + [cur]
+}
+
+fn char_at(s: str, i: int) -> str { return slice(s, i, i + 1) }
+
+fn format_tags(tags: list) -> str {
+    if len(tags) == 0 { return "" }
+    let out = "|#"
+    let i = 0
+    while i < len(tags) {
+        if i > 0 { out = out + "," }
+        let t = tags[i]
+        if t[1] == "" { out = out + t[0] }
+        else          { out = out + t[0] + ":" + t[1] }
+        i = i + 1
+    }
+    return out
+}
+
+fn format_rate(rate: str) -> str {
+    if rate == "" { return "" }
+    return "|@" + rate
+}
+
+fn counter(name: str, delta: int, rate: str, tags: list) -> str {
+    return name + ":" + str(delta) + "|c" + format_rate(rate) + format_tags(tags)
+}
+
+fn gauge(name: str, value: str, tags: list) -> str {
+    return name + ":" + value + "|g" + format_tags(tags)
+}
+
+fn gauge_delta(name: str, delta: str, tags: list) -> str {
+    return name + ":" + delta + "|g" + format_tags(tags)
+}
+
+fn timer(name: str, ms: str, rate: str, tags: list) -> str {
+    return name + ":" + ms + "|ms" + format_rate(rate) + format_tags(tags)
+}
+
+fn histogram(name: str, value: str, rate: str, tags: list) -> str {
+    return name + ":" + value + "|h" + format_rate(rate) + format_tags(tags)
+}
+
+fn distribution(name: str, value: str, rate: str, tags: list) -> str {
+    return name + ":" + value + "|d" + format_rate(rate) + format_tags(tags)
+}
+
+fn set_metric(name: str, member: str, tags: list) -> str {
+    return name + ":" + member + "|s" + format_tags(tags)
+}
+
+fn parse_tags_str(s: str) -> list {
+    let out = []
+    let parts = split(s, ",")
+    let i = 0
+    while i < len(parts) {
+        let p = parts[i]
+        let c = index_of(p, ":")
+        if c < 0 { out = out + [[p, ""]] }
+        else     { out = out + [[slice(p, 0, c), slice(p, c + 1, len(p))]] }
+        i = i + 1
+    }
+    return out
+}
+
+fn parse_line(line: str) -> map {
+    let colon = index_of(line, ":")
+    if colon < 0 { return nil }
+    let name = slice(line, 0, colon)
+    let rest = slice(line, colon + 1, len(line))
+    let parts = split(rest, "|")
+    if len(parts) < 2 { return nil }
+    let m = {}
+    m["name"]  = name
+    m["value"] = parts[0]
+    m["kind"]  = parts[1]
+    m["rate"]  = ""
+    m["tags"]  = []
+    let i = 2
+    while i < len(parts) {
+        let p = parts[i]
+        if len(p) > 1 {
+            let head = char_at(p, 0)
+            if head == "@" {
+                m["rate"] = slice(p, 1, len(p))
+            } else if head == "#" {
+                m["tags"] = parse_tags_str(slice(p, 1, len(p)))
+            }
+        }
+        i = i + 1
+    }
+    return m
+}
+
+fn main() {
+    println(counter("app.requests", 1, "", []))                    // app.requests:1|c
+    println(counter("app.requests", 5, "0.5", [["region", "in"]])) // app.requests:5|c|@0.5|#region:in
+    println(gauge("mem.used", "73", []))                           // mem.used:73|g
+    println(gauge_delta("conn.delta", "+2", []))                   // conn.delta:+2|g
+    println(timer("db.query", "12", "", []))                       // db.query:12|ms
+    println(histogram("payload.bytes", "4096", "", []))            // payload.bytes:4096|h
+    println(distribution("latency", "88", "", []))                 // latency:88|d
+    println(set_metric("users.unique", "u42", []))                 // users.unique:u42|s
+
+    let line = counter("app.requests", 5, "0.5", [["region", "in"], ["dc", "bom1"]])
+    let m = parse_line(line)
+    println(m["name"])                                             // app.requests
+    println(m["value"])                                            // 5
+    println(m["kind"])                                             // c
+    println(m["rate"])                                             // 0.5
+    println(m["tags"])                                             // [[region, in], [dc, bom1]]
+
+    let bare = parse_line("mem.used:73|g")
+    println(bare["kind"])                                          // g
+    println(bare["rate"])                                          // (empty)
+    println(parse_line("no-colon"))                                // nil (invalid line)
+}
