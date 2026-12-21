@@ -707,6 +707,11 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
         raise ValueError("all x values are identical — infinite slope")
     slope = ss_xy / ss_xx
     intercept = my - slope * mx
+    if math.isinf(intercept) and all(map(math.isfinite, (my, slope, mx))):
+        try:
+            intercept = float(Fraction(my) - Fraction(slope) * Fraction(mx))
+        except OverflowError:
+            pass
     return (slope, intercept)
 
 
