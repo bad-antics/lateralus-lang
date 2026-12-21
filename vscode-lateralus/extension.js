@@ -1047,12 +1047,17 @@ function runCurrentFile() {
         restoreRunStatusSoon();
     };
 
+    // On Windows the CLI is often a .cmd shim, so the spawn needs a shell. That
+    // also means Node concatenates the arguments without quoting them, which
+    // breaks any path containing spaces. Quote the path ourselves in that case.
+    const isWindows = process.platform === "win32";
+    const quotedPath = `"${filePath.replace(/"/g, '\\"')}"`;
+
     let child;
     try {
-        child = spawn("lateralus", ["run", filePath], {
-            shell: process.platform === "win32",
-            windowsHide: true,
-        });
+        child = isWindows
+            ? spawn(`lateralus run ${quotedPath}`, { shell: true, windowsHide: true })
+            : spawn("lateralus", ["run", filePath], { windowsHide: true });
     } catch (err) {
         outputChannel.appendLine(`[lateralus] Failed to launch: ${err.message}`);
         vscode.window.showErrorMessage(`Lateralus: failed to launch CLI — ${err.message}`);
