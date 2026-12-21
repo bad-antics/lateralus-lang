@@ -1,7 +1,7 @@
 """
 Tests for the LATERALUS formatter and linter.
 """
-from lateralus_lang.formatter import FormatConfig, LateralusFormatter
+from lateralus_lang.formatter import FormatConfig, LateralusFormatter, format_file
 from lateralus_lang.linter import LateralusLinter, Severity
 
 
@@ -41,6 +41,18 @@ class TestFormatter:
     def test_comment_preserved(self):
         result = self.fmt.format("// This is a comment\nlet x = 42\n")
         assert "// This is a comment" in result
+
+    def test_format_file_preserves_lf(self, tmp_path):
+        path = tmp_path / "sample.ltl"
+        path.write_bytes(b"// keep\n  // fix\n// end\n")
+        assert format_file(path) is False
+        assert path.read_bytes() == b"// keep\n// fix\n// end\n"
+
+    def test_format_file_preserves_crlf(self, tmp_path):
+        path = tmp_path / "sample.ltl"
+        path.write_bytes(b"// keep\r\n  // fix\r\n// end\r\n")
+        assert format_file(path) is False
+        assert path.read_bytes() == b"// keep\r\n// fix\r\n// end\r\n"
 
     def test_custom_indent(self):
         fmt = LateralusFormatter(FormatConfig(indent_size=2))
