@@ -524,7 +524,11 @@ def _parse_condition(expr: str) -> Predicate:
         f = m.group(1)
         pattern = m.group(2).replace("%", ".*").replace("_", ".")
         regex = re.compile(f"^{pattern}$", re.IGNORECASE)
-        return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
+        def matches(record: Record) -> bool:
+            value = _get_field(record, f)
+            return value is not None and bool(regex.match(str(value)))
+
+        return matches
 
     # Truthy field reference
     return lambda r, fn=expr: bool(_get_field(r, fn))
