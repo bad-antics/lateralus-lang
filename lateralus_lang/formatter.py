@@ -15,7 +15,7 @@ Usage:
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -65,7 +65,10 @@ class LateralusFormatter:
             lines = self._sort_imports(lines)
 
         # Phase 7: Trailing comma normalization
-        lines = self._normalize_trailing_commas(lines)
+        if self.config.brace_style == "next_line":
+            lines = self._format_next_line_braces(lines)
+        else:
+            lines = self._normalize_trailing_commas(lines)
 
         # Phase 8: Consecutive blank line collapse
         lines = self._collapse_blank_lines(lines)
@@ -77,6 +80,49 @@ class LateralusFormatter:
             result += "\n"
 
         return result
+
+    def _format_next_line_braces(self, lines: list[str]) -> list[str]:
+        """Move parsed block openings without splitting braces in expressions."""
+        from .ast_nodes import BlockStmt
+        from .lexer import LexError, TK, lex
+        from .parser import ParseError, parse
+
+        positions = set()
+
+        def collect(node):
+            if isinstance(node, BlockStmt):
+                positions.add((node.span.line - 1, node.span.col - 1))
+            if is_dataclass(node):
+                for field in fields(node):
+                    if field.name != "span":
+                        collect(getattr(node, field.name))
+            elif isinstance(node, (list, tuple)):
+                for child in node:
+                    collect(child)
+
+        source = "\n".join(lines)
+        try:
+            collect(parse(source))
+            tokens = lex(source)
+        except (LexError, ParseError):
+            return self._normalize_trailing_commas(lines)
+
+        stack = []
+        block_closings = set()
+        for token in tokens:
+            if token.kind == TK.LBRACE:
+                stack.append((token.line - 1, token.col - 1))
+            elif token.kind == TK.RBRACE and stack and stack.pop() in positions:
+                block_closings.add(token.line - 1)
+        lines = self._normalize_trailing_commas(lines, block_closings)
+
+        for row, col in sorted(positions, reverse=True):
+            line = lines[row]
+            prefix = line[:col].rstrip()
+            if prefix and line[col:col + 1] == "{":
+                indent = line[:len(line) - len(line.lstrip())]
+                lines[row:row + 1] = [prefix, indent + line[col:]]
+        return lines
 
     def _normalize_whitespace(self, lines: list[str]) -> list[str]:
         """Remove trailing whitespace and normalize tabs to spaces."""
@@ -261,14 +307,16 @@ class LateralusFormatter:
             return import_lines + [""] + other_lines
         return other_lines
 
-    def _normalize_trailing_commas(self, lines: list[str]) -> list[str]:
+    def _normalize_trailing_commas(
+        self, lines: list[str], block_closings: frozenset[int] | set[int] = frozenset(),
+    ) -> list[str]:
         """Ensure trailing commas on multi-line struct/enum/list definitions."""
         result = []
         for i, line in enumerate(lines):
             stripped = line.strip()
 
             # If the next line is a closing bracket/brace, add trailing comma
-            if i + 1 < len(lines):
+            if i + 1 < len(lines) and i + 1 not in block_closings:
                 next_stripped = lines[i + 1].strip()
                 if next_stripped in ("}", "]", ")"):
                     # Current line is last item — ensure trailing comma
