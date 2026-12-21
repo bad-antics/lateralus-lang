@@ -523,7 +523,7 @@ class LateralusLinter:
     def _check_constant_condition(self, line: str, lineno: int, filename: str):
         """Detect constant boolean conditions in if/while statements."""
         # Match if true / if false / while true / while false
-        m = re.match(r"(if|while|guard)\s+(true|false)\b", line)
+        m = re.match(r"(if|while|guard)\s+(true|false)\s*(?=\{|\belse\b|$)", line)
         if m:
             keyword, value = m.group(1), m.group(2)
             # while true is an intentional infinite loop pattern — only hint
