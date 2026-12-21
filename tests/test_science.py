@@ -268,6 +268,29 @@ class TestInterpolation:
         points = [(0, 0), (1, 1)]
         assert abs(lagrange_interpolate(points, 0.5) - 0.5) < 1e-10
 
+    def test_lagrange_large_span_midpoint(self):
+        points = [(-1e308, 2.0), (1e308, 4.0)]
+        assert lagrange_interpolate(points, 0.0) == 3.0
+
+    @pytest.mark.parametrize("query", [0, 0.0])
+    def test_lagrange_large_integer_span(self, query):
+        span = 10**320
+        points = [(-span, 2.0), (span, 4.0)]
+        assert lagrange_interpolate(points, query) == 3.0
+
+    @pytest.mark.parametrize("query", [2, 3])
+    def test_lagrange_large_constant(self, query):
+        points = [(0, 1e308), (1, 1e308)]
+        assert lagrange_interpolate(points, query) == 1e308
+
+    def test_lagrange_large_query_distance(self):
+        points = [(-1e308, 2.0), (0.0, 3.0)]
+        assert lagrange_interpolate(points, 1e308) == 4.0
+
+    def test_lagrange_large_span_and_query_distance(self):
+        points = [(-1e308, 2.0), (1e308, 4.0)]
+        assert lagrange_interpolate(points, 9e307) == pytest.approx(3.9)
+
     def test_lagrange_single_point(self):
         points = [(3, 7)]
         assert lagrange_interpolate(points, 3) == 7
