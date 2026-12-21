@@ -308,9 +308,10 @@ fn hello() {
 """ * 3  # Repeat for larger document
 
     suite.add(run_benchmark("Parse small doc", lambda: parse_ltlml(small_doc), iterations))
-    suite.add(run_benchmark("Parse medium doc", lambda: parse_ltlml(medium_doc), iterations // 5))
+    medium_iterations = max(1, iterations // 5)
+    suite.add(run_benchmark("Parse medium doc", lambda: parse_ltlml(medium_doc), medium_iterations))
     suite.add(run_benchmark("Render small doc", lambda: render_ltlml(small_doc), iterations))
-    suite.add(run_benchmark("Render medium doc", lambda: render_ltlml(medium_doc), iterations // 5))
+    suite.add(run_benchmark("Render medium doc", lambda: render_ltlml(medium_doc), medium_iterations))
 
     return suite
 
