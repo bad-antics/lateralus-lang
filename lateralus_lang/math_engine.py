@@ -701,11 +701,17 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     if n != len(y):
         raise ValueError("x and y must have same length")
     mx, my = mean(x), mean(y)
-    ss_xx = sum((xi - mx) ** 2 for xi in x)
-    ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
-    if ss_xx == 0:
+    dx = [xi - mx for xi in x]
+    dy = [yi - my for yi in y]
+    sx = max((abs(v) for v in dx), default=0.0)
+    sy = max((abs(v) for v in dy), default=0.0)
+    if sx == 0.0:
         raise ValueError("all x values are identical — infinite slope")
-    slope = ss_xy / ss_xx
+    if sy == 0.0:
+        return (0.0, my)
+    ss_xx = sum((v / sx) ** 2 for v in dx)
+    ss_xy = sum((v / sx) * (w / sy) for v, w in zip(dx, dy))
+    slope = (ss_xy / ss_xx) * (sy / sx)
     intercept = my - slope * mx
     return (slope, intercept)
 

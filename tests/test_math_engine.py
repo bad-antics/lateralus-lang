@@ -277,6 +277,13 @@ class TestStatistics:
         assert slope == pytest.approx(2.0, abs=0.1)
         assert intercept == pytest.approx(0.0, abs=0.5)
 
+    def test_linear_regression_tiny_magnitude_slope(self):
+        for k in (0, -500):
+            a, b = 2.0**k, 2.0**(k - 80)
+            slope, intercept = linear_regression([-a, a], [-b, b])
+            assert slope == 2.0**-80
+            assert intercept == 0.0
+
 
 # -------------------------------------------------------------------------
 # Numerical methods
