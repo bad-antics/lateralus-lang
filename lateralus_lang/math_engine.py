@@ -58,6 +58,17 @@ def set_precision(digits: int) -> None:
     getcontext().prec = digits
 
 
+def cbrt(x: float) -> float:
+    """Real cube root, correct for negative inputs.
+
+    ``x ** (1/3)`` raises a negative base to a fractional power, which
+    Python evaluates as a complex number (e.g. ``(-8) ** (1/3)`` is
+    ``1.0000000000000002+1.7320508075688772j``, not ``-2.0``). Route
+    through the magnitude and reapply the sign to stay on the real line.
+    """
+    return math.copysign(abs(x) ** (1 / 3), x)
+
+
 # -----------------------------------------------------------------------------
 # LTLNumber — the core numeric type
 # -----------------------------------------------------------------------------
@@ -826,7 +837,7 @@ MATH_BUILTINS: Dict[str, Any] = {
     "NAN": float("nan"),
     # Functions
     "sqrt": math.sqrt,
-    "cbrt": lambda x: x ** (1/3),
+    "cbrt": cbrt,
     "abs": abs,
     "floor": math.floor,
     "ceil": math.ceil,
