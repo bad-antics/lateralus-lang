@@ -1,0 +1,147 @@
+// examples/expiring_inventory.ltl
+// Expiring inventory allocation — FEFO (First Expired, First Out)
+// Port of expiring_inventory.py to Lateralus
+// AI-assisted implementation — discloses AI assistance per BOUNTIES.md rules
+//
+// Allocates perishable stock by earliest expiry date to fulfill orders.
+// Handles expiry-day (stock expiring today is still usable) and stockout cases.
+
+import io
+import collections
+
+fn allocate(stock_sku: list, stock_expiry: list, stock_qty: list,
+            order_sku: list, order_qty: list, today: int) -> list {
+    let mut stock_qty = stock_qty
+
+    // 1) Group stock by SKU: each entry [expiry, qty, stock_index]
+    //    Sorted ascending by expiry (FEFO)
+    let by_sku = {}
+    for s in range(len(stock_sku)) {
+        let sku = stock_sku[s]
+        if not contains(keys(by_sku), sku) {
+            by_sku[sku] = []
+        }
+        by_sku[sku] = by_sku[sku] + [[stock_expiry[s], stock_qty[s], s]]
+    }
+    for sku in keys(by_sku) {
+        by_sku[sku] = sort(by_sku[sku])
+    }
+
+    // 2) Allocate each order against earliest-expiry non-expired stock
+    let allocations = []
+    let unfulfilled = []
+
+    for o in range(len(order_sku)) {
+        let sku = order_sku[o]
+        let mut remaining = order_qty[o]
+        let mut done = false
+
+        if contains(keys(by_sku), sku) {
+            let batches = by_sku[sku]
+            for i in range(len(batches)) {
+                if not done and remaining > 0 {
+                    let batch = batches[i]
+                    let expiry = batch[0]
+                    let idx = batch[2]
+                    if expiry >= today and stock_qty[idx] > 0 {
+                        let mut take = stock_qty[idx]
+                        if remaining < stock_qty[idx] { take = remaining }
+                        stock_qty[idx] = stock_qty[idx] - take
+                        remaining = remaining - take
+                        allocations = allocations + [[sku, expiry, take]]
+                    }
+                }
+                if remaining <= 0 { done = true }
+            }
+        }
+
+        if remaining > 0 {
+            unfulfilled = unfulfilled + [[sku, remaining]]
+        }
+    }
+
+    return [allocations, unfulfilled]
+}
+
+fn main() {
+    let today = 10
+    let sku_names = ["MILK", "BREAD"]
+    let stock_sku = [0, 0, 0, 1, 1]
+    let stock_expiry = [12, 10, 8, 11, 15]
+    let stock_qty = [10, 5, 20, 8, 12]
+    let order_sku = [0, 0, 1]
+    let order_qty = [10, 10, 15]
+
+    let result = allocate(stock_sku, stock_expiry, stock_qty, order_sku, order_qty, today)
+    let allocations = result[0]
+    let unfulfilled = result[1]
+
+    io.println("=== Allocations ===")
+    for i in range(len(allocations)) {
+        io.println("  " + sku_names[allocations[i][0]] + " <- expiry=" + str(allocations[i][1]) + ", qty=" + str(allocations[i][2]))
+    }
+    io.println("=== Unfulfilled ===")
+    for i in range(len(unfulfilled)) {
+        io.println("  " + sku_names[unfulfilled[i][0]] + ": " + str(unfulfilled[i][1]) + " units unfulfilled")
+    }
+}
+
+// --- Tests (lateralus test file.ltl) ----------------------------------
+
+pub fn test_fefo_basic() -> bool {
+    let stock_sku = [0, 0, 1]
+    let stock_expiry = [10, 12, 11]
+    let stock_qty = [5, 10, 8]
+    let order_sku = [0, 0, 1]
+    let order_qty = [10, 15]
+    let today = 10
+
+    let result = allocate(stock_sku, stock_expiry, stock_qty, order_sku, order_qty, today)
+    let allocations = result[0]
+    let unfulfilled = result[1]
+
+    // MILK: needs 10, FEFO uses expiry=10 (5) + expiry=12 (5)
+    // BREAD: needs 15, has expiry=11 (8) → 7 unfulfilled
+    if len(allocations) != 2 { return false }
+    if allocations[0][2] != 5 { return false }
+    if allocations[1][2] != 5 { return false }
+    if len(unfulfilled) != 1 { return false }
+    if unfulfilled[0][1] != 7 { return false }
+    return true
+}
+
+pub fn test_expired_skipped() -> bool {
+    let stock_sku = [0]
+    let stock_expiry = [5]   // expired (today=10)
+    let stock_qty = [100]
+    let order_sku = [0]
+    let order_qty = [10]
+    let today = 10
+
+    let result = allocate(stock_sku, stock_expiry, stock_qty, order_sku, order_qty, today)
+    let unfulfilled = result[1]
+
+    // All stock expired → 10 unfulfilled
+    if len(unfulfilled) != 1 { return false }
+    if unfulfilled[0][1] != 10 { return false }
+    return true
+}
+
+pub fn test_expiry_day_usable() -> bool {
+    let stock_sku = [0]
+    let stock_expiry = [10]   // expires today — still usable (expiry >= today)
+    let stock_qty = [10]
+    let order_sku = [0]
+    let order_qty = [10]
+    let today = 10
+
+    let result = allocate(stock_sku, stock_expiry, stock_qty, order_sku, order_qty, today)
+    let allocations = result[0]
+    let unfulfilled = result[1]
+
+    // Stock expiring today is allocatable
+    if len(allocations) != 1 { return false }
+    if allocations[0][2] != 10 { return false }
+    if len(unfulfilled) != 0 { return false }
+    return true
+}
