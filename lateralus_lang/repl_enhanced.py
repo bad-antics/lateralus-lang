@@ -218,9 +218,24 @@ class REPLSession:
 
     def needs_continuation(self, code: str) -> bool:
         """Check if code needs more lines (unclosed braces, etc.)."""
-        opens = code.count("{") + code.count("(") + code.count("[")
-        closes = code.count("}") + code.count(")") + code.count("]")
-        return opens > closes
+        depth = 0
+        quote = None
+        escaped = False
+        for char in code:
+            if escaped:
+                escaped = False
+            elif quote:
+                if char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+            elif char in ('"', "'"):
+                quote = char
+            elif char in "{([":
+                depth += 1
+            elif char in "})]":
+                depth -= 1
+        return depth > 0
 
     def handle_special(self, command: str) -> Optional[str]:
         """Handle special REPL commands. Returns output or None."""
