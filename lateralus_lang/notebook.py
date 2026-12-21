@@ -352,6 +352,7 @@ class Notebook:
             title=title,
             cells=cells,
             metadata=metadata,
+            author=metadata.get("author", ""),
             created_at=d.get("created_at", ""),
             modified_at=d.get("modified_at", ""),
             kernel_info=d.get("kernel_info", {}),
