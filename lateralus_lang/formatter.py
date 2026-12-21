@@ -235,6 +235,13 @@ class LateralusFormatter:
 
     def _sort_imports(self, lines: list[str]) -> list[str]:
         """Sort import statements."""
+        # Preserve the file header while sorting the imports immediately after it.
+        start = 0
+        while start < len(lines) and (not lines[start].strip() or lines[start].startswith("//")):
+            start += 1
+        header = lines[:start]
+        lines = lines[start:]
+
         # Collect import blocks
         import_lines = []
         other_lines = []
@@ -258,8 +265,10 @@ class LateralusFormatter:
         import_lines.sort()
 
         if import_lines:
-            return import_lines + [""] + other_lines
-        return other_lines
+            if header and (not other_lines or not other_lines[0].strip()):
+                return header + import_lines + other_lines
+            return header + import_lines + [""] + other_lines
+        return header + other_lines
 
     def _normalize_trailing_commas(self, lines: list[str]) -> list[str]:
         """Ensure trailing commas on multi-line struct/enum/list definitions."""
