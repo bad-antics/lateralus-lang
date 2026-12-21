@@ -376,8 +376,9 @@ class LtlCfgParser:
         !include   := '!include' PATH
     """
 
-    def __init__(self) -> None:
+    def __init__(self, base_dir: Optional[Path] = None) -> None:
         self._config: dict[str, dict] = {}
+        self._base_dir = base_dir
         self._current_section: str = "__root__"
         self._computed: dict[str, str] = {}   # section.field -> expr
 
@@ -448,9 +449,12 @@ class LtlCfgParser:
 
     def _load_include(self, path: str) -> dict:
         """Load an included config file."""
+        include = Path(path)
+        if self._base_dir is not None:
+            include = self._base_dir / include
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                return LtlCfgParser().parse_string(f.read())
+            with include.open(encoding="utf-8") as f:
+                return LtlCfgParser(include.parent).parse_string(f.read())
         except FileNotFoundError:
             return {}
 
@@ -540,17 +544,19 @@ def load_config(path: Union[str, Path],
         raise ConfigError(f"Config file not found: {path}")
 
     content = path.read_text(encoding="utf-8")
-    return parse_config(content, schema)
+    return parse_config(content, schema, base_dir=path.parent)
 
 
 def parse_config(content: str,
-                 schema: Optional[ConfigSchema] = None) -> Config:
+                 schema: Optional[ConfigSchema] = None, *,
+                 base_dir: Optional[Path] = None) -> Config:
     """
     Parse a .ltlcfg string, optionally validating against a schema.
 
+    Relative includes use base_dir, or the current directory when omitted.
     Returns a Config object.
     """
-    parser = LtlCfgParser()
+    parser = LtlCfgParser(base_dir)
     raw = parser.parse_string(content)
 
     if schema:
