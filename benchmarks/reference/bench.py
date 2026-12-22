@@ -90,12 +90,72 @@ def check_tree(node):
     return 1 + check_tree(node.left) + check_tree(node.right)
 
 
+def daily_stock_span(prices):
+    """
+    Calculate the stock span for each day using a monotonic stack.
+    
+    The span of a day is the number of consecutive days (including the current day)
+    where the price was less than or equal to the current day's price.
+    
+    Uses a monotonic decreasing stack for O(n) time complexity.
+    """
+    n = len(prices)
+    if n == 0:
+        return []
+    
+    spans = [0] * n
+    # Stack stores indices of prices in decreasing order
+    stack = []
+    
+    for i in range(n):
+        # Pop all indices where price is less than or equal to current price
+        while stack and prices[stack[-1]] <= prices[i]:
+            stack.pop()
+        
+        # Span is distance to previous greater element (or i+1 if none)
+        if stack:
+            spans[i] = i - stack[-1]
+        else:
+            spans[i] = i + 1
+        
+        # Push current index
+        stack.append(i)
+    
+    return spans
+
+
+def stock_span_benchmark():
+    """
+    Benchmark stock span algorithm with realistic data.
+    
+    Generates 1000 days of stock prices with realistic volatility
+    and computes the span for each day.
+    """
+    import random
+    random.seed(42)
+    
+    # Generate realistic stock prices with random walk
+    prices = [100.0]
+    for _ in range(999):
+        # Random walk with slight upward drift
+        change = random.gauss(0.001, 0.02)  # 0.1% drift, 2% volatility
+        new_price = prices[-1] * (1 + change)
+        prices.append(new_price)
+    
+    # Compute spans
+    spans = daily_stock_span(prices)
+    
+    # Return sum of spans as a checksum
+    return sum(spans)
+
+
 BENCHMARKS = {
     "fib": lambda: fib(32),
     "sieve": lambda: sieve(50000),
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "stock_span": lambda: stock_span_benchmark(),
 }
 
 
