@@ -67,18 +67,39 @@ def measure(cmd: list[str], *, warmup: int, iters: int) -> dict:
         time_cmd(cmd)
     # Measured
     samples = []
-    output = ""
+    outputs = []
     for _ in range(iters):
         t, out = time_cmd(cmd)
         samples.append(t)
-        output = out
+        outputs.append(out)
     return {
         "min": min(samples),
         "median": statistics.median(samples),
         "mean": statistics.mean(samples),
         "samples": samples,
-        "output": output,
+        "output": outputs[-1],
+        "outputs": outputs,
+        "output_stable": all(o == outputs[0] for o in outputs),
     }
+
+
+def cross_check_outputs(backs: dict) -> tuple[bool, dict[str, str], list[str]]:
+    """Cross-backend agreement, requiring each backend to be self-consistent.
+
+    A backend whose measured outputs differ between iterations fails the
+    bench outright instead of being dropped: dropping it could leave a
+    single unique output and fake agreement.
+    """
+    outs: dict[str, str] = {}
+    unstable: list[str] = []
+    for b, v in backs.items():
+        if "output" not in v:
+            continue
+        outs[b] = v["output"]
+        if not v.get("output_stable", True):
+            unstable.append(b)
+    ok = not unstable and len(set(outs.values())) == 1
+    return ok, outs, unstable
 
 
 def have(tool: str) -> bool:
@@ -156,10 +177,10 @@ def main() -> int:
     # Cross-check outputs match
     print("\n=== Correctness ===")
     for bench, backs in results["benchmarks"].items():
-        outs = {b: v.get("output") for b, v in backs.items() if "output" in v}
-        unique = set(outs.values())
-        status = "OK" if len(unique) == 1 else "MISMATCH"
-        print(f"  {bench:14s} {status}  {outs}")
+        ok, outs, unstable = cross_check_outputs(backs)
+        status = "OK" if ok else "MISMATCH"
+        note = f"  unstable={unstable}" if unstable else ""
+        print(f"  {bench:14s} {status}  {outs}{note}")
 
     # Markdown table
     md_lines = ["# Lateralus Benchmark Results\n"]
