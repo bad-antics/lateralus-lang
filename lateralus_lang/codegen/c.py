@@ -633,6 +633,7 @@ class CTranspiler(ASTVisitor):
         self._in_fn = False
         self._local_types: Dict[str, str] = {}    # name → C type for current fn
         self._fn_return_types: Dict[str, str] = {}  # fn name → C return type
+        self._fn_param_types: Dict[str, List[str]] = {}  # fn name → C parameter types
         self._list_elem_types: Dict[str, str] = {}  # name → elem C type (typed C arrays)
 
     # ── helpers ───────────────────────────────────────────────────────────
@@ -882,6 +883,9 @@ class CTranspiler(ASTVisitor):
         self._w.line(f"static {ret} {name}({params});")
         self._functions.append(name)
         self._fn_return_types[name] = ret  # track for type inference
+        self._fn_param_types[name] = [
+            _c_type(getattr(p, "type_", None), "ltl_value_t") for p in (node.params or [])
+        ]
 
     def _format_params(self, params: List[Param]) -> str:
         if not params:
@@ -902,6 +906,7 @@ class CTranspiler(ASTVisitor):
         params = self._format_params(node.params)
 
         self._in_fn = True
+        self._current_return = ret
         self._local_vars = set()
         self._local_types = {}
         self._list_elem_types = {}
@@ -1018,6 +1023,10 @@ class CTranspiler(ASTVisitor):
     def _visit_ReturnStmt(self, node: ReturnStmt):
         if node.value:
             val = self._visit_expr(node.value)
+            # An untyped function returns a value: box whatever comes back so
+            # numbers, lists and strings all fit the same return slot.
+            if getattr(self, "_current_return", None) == "ltl_value_t":
+                val = f"ltl_box_any({val})"
             self._w.line(f"return {val};")
         else:
             self._w.line("return;")
@@ -1300,6 +1309,13 @@ class CTranspiler(ASTVisitor):
                 return f"ltl_str_concat({left}, {right})"
         left  = self._visit_expr(node.left)
         right = self._visit_expr(node.right)
+        # Arithmetic and bitwise operators work on numbers. A value the emitter
+        # could not type (an indexed element, a call result) arrives boxed.
+        if op in ("-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", ">", "<=", ">=", "==", "!="):
+            if self._infer_ctype_from_expr(node.left) in ("ltl_value_t", None):
+                left = f"ltl_int_of({left})"
+            if self._infer_ctype_from_expr(node.right) in ("ltl_value_t", None):
+                right = f"ltl_int_of({right})"
         op_map = {
             "+": "+", "-": "-", "*": "*", "/": "/", "%": "%",
             "==": "==", "!=": "!=",
@@ -1364,7 +1380,19 @@ class CTranspiler(ASTVisitor):
                 if src == "ltl_list_t*": return f"ltl_value_to_str(ltl_box_list({arg}))"
                 return f"ltl_to_str({arg})"
         func = self._visit_expr(node.callee)
-        args = ", ".join(self._visit_expr(a) for a in node.args)
+        # A parameter declared untyped is an ltl_value_t; a numeric or string
+        # argument has to be boxed to reach it.
+        params = None
+        if isinstance(node.callee, Ident):
+            params = self._fn_param_types.get(self._mangle(node.callee.name))
+        rendered = []
+        for i, a in enumerate(node.args):
+            text = self._visit_expr(a)
+            if params is not None and i < len(params) and params[i] == "ltl_value_t":
+                if self._infer_ctype_from_expr(a) not in ("ltl_value_t", None):
+                    text = f"ltl_box_any({text})"
+            rendered.append(text)
+        args = ", ".join(rendered)
         return f"{func}({args})"
 
     def _expr_IndexExpr(self, node: IndexExpr) -> str:

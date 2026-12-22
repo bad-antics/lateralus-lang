@@ -493,6 +493,31 @@ fn kernel_main() {
         assert "kernel_main" in c_src
 
 
+class TestUntypedValues:
+    """A function whose parameter and return are untyped carries a value."""
+
+    SRC = """
+fn shift(v) {
+    return v << 2
+}
+
+fn main() {
+    println(shift(5))
+}
+"""
+
+    def test_compiles(self):
+        result = gcc_syntax_check(check_c(self.SRC))
+        assert result.returncode == 0, f"gcc errors: {result.stderr}"
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs gcc")
+    def test_runs(self, tmp_path):
+        binary = tmp_path / "untyped"
+        subprocess.run(["gcc", "-O0", "-x", "c", "-o", str(binary), "-"], input=check_c(self.SRC), text=True, check=True)
+        out = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout
+        assert out.strip() == "20"
+
+
 class TestListSupport:
     """A list has to survive the lane: index, push, range, length, print."""
 
