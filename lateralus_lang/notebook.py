@@ -608,21 +608,42 @@ def _simple_md(text: str) -> str:
 # Markdown renderer
 # ---------------------------------------------------------------------------
 
+def _fence(content: str, info_string: str = "") -> str:
+    """Return a Markdown fenced-code-block delimiter whose backtick run is
+    strictly longer than any backtick run in *content* (minimum 3)."""
+    max_run = 0
+    cur = 0
+    for ch in content:
+        if ch == "`":
+            cur += 1
+            if cur > max_run:
+                max_run = cur
+        else:
+            cur = 0
+    length = max(3, max_run + 1)
+    return "`" * length + info_string
+
+
 def _render_markdown(notebook: Notebook) -> str:
     lines = [f"# {notebook.title}", "", f"> LATERALUS Notebook · {notebook.created_at[:10]}", ""]
     for cell in notebook.cells:
         if cell.cell_type == CellType.CODE:
             ec = f" [{cell.execution_count}]" if cell.execution_count else ""
-            lines.append(f"```lateralus{ec}")
+            fence_open = _fence(cell.source, f"lateralus{ec}")
+            fence_close = "`" * (len(fence_open) - len(f"lateralus{ec}"))
+            lines.append(fence_open)
             lines.append(cell.source)
-            lines.append("```")
+            lines.append(fence_close)
             for out in cell.outputs:
                 if out.output_type in (OutputType.STREAM, OutputType.EXECUTE_RESULT):
                     text = out.data.get("text/plain", "")
                     if text:
-                        lines.append("```")
-                        lines.append(str(text))
-                        lines.append("```")
+                        text_str = str(text)
+                        fence_open = _fence(text_str)
+                        fence_close = "`" * len(fence_open)
+                        lines.append(fence_open)
+                        lines.append(text_str)
+                        lines.append(fence_close)
         elif cell.cell_type == CellType.MARKDOWN:
             lines.append(cell.source)
         elif cell.cell_type == CellType.MATH:
