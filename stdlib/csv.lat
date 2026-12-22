@@ -1,0 +1,88 @@
+-- stdlib/csv.lat -- CSV and TSV parsing module for Lateralus standard library
+
+module csv
+
+import io
+import string
+
+pub struct CsvReader {
+    delimiter: char,
+    has_headers: bool,
+}
+
+pub fn new_reader() -> CsvReader {
+    CsvReader {
+        delimiter: ',',
+        has_headers: true,
+    }
+}
+
+pub fn with_delimiter(delim: char) -> CsvReader {
+    CsvReader {
+        delimiter: delim,
+        has_headers: true,
+    }
+}
+
+--- Parse a CSV or TSV string into a list of dictionaries mapping headers to values.
+--- Preserves all-empty rows and correctly honors the specified delimiter.
+pub fn parse_dict(input: str, delim: char) -> List[Map[str, str]] {
+    let lines = input.lines()
+    if lines.is_empty() {
+        return []
+    }
+
+    -- Extract headers from the first line
+    let header_line = lines[0]
+    let headers = parse_row(header_line, delim)
+
+    let mut result = []
+    let mut i = 1
+    while i < lines.len() {
+        let line = lines[i]
+        let fields = parse_row(line, delim)
+        
+        let mut row_map = Map::new()
+        let mut h_idx = 0
+        while h_idx < headers.len() {
+            let key = headers[h_idx]
+            let val = if h_idx < fields.len() { fields[h_idx] } else { "" }
+            row_map.insert(key, val)
+            h_idx = h_idx + 1
+        }
+        
+        result.push(row_map)
+        i = i + 1
+    }
+
+    result
+}
+
+--- Helper function to parse a single CSV/TSV row respecting quotes and delimiters
+fn parse_row(line: str, delim: char) -> List[str] {
+    let mut fields = []
+    let mut current_field = ""
+    let mut in_quotes = false
+    let chars = line.chars()
+    let mut idx = 0
+
+    while idx < chars.len() {
+        let c = chars[idx]
+        if c == '"' {
+            if in_quotes && idx + 1 < chars.len() && chars[idx + 1] == '"' {
+                current_field.push('"')
+                idx = idx + 1
+            } else {
+                in_quotes = !in_quotes
+            }
+        } else if c == delim && !in_quotes {
+            fields.push(current_field)
+            current_field = ""
+        } else if c != '\r' {
+            current_field.push(c)
+        }
+        idx = idx + 1
+    }
+    fields.push(current_field)
+    fields
+}
