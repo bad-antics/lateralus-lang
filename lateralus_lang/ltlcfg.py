@@ -247,7 +247,9 @@ def _parse_list_literal(s: str) -> list:
     for raw_item in _split_list_items(inner):
         item = raw_item.strip()
         if item.startswith('"') or item.startswith("'"):
-            items.append(item.strip('"\''))
+            quote = item[0]
+            value = item[1:-1] if item.endswith(quote) else item[1:]
+            items.append(re.sub(r"\\([\\" + quote + "])", r"\1", value))
         elif item.lower() in ("true", "yes"):
             items.append(True)
         elif item.lower() in ("false", "no"):
@@ -275,10 +277,15 @@ def _split_list_items(s: str) -> list[str]:
     str_char = ""
     buf: list[str] = []
 
+    escaped = False
     for c in s:
         if in_str:
             buf.append(c)
-            if c == str_char:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == str_char:
                 in_str = False
         elif c in ('"', "'"):
             in_str = True
