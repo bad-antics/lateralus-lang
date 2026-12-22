@@ -305,6 +305,24 @@ class TestSubject:
         assert 1 in result
         assert 2 not in result
 
+    def test_completed_subject_notifies_late_observable_subscriber(self):
+        subj = Subject()
+        view = subj.as_observable()
+        subj.complete()
+        events = []
+        view.subscribe(on_next=events.append, on_complete=lambda: events.append("done"))
+        subj.emit(1)
+        assert events == ["done"]
+
+    def test_errored_subject_notifies_late_observable_subscriber(self):
+        subj = Subject()
+        error = ValueError("boom")
+        subj.error(error)
+        events = []
+        subj.as_observable().subscribe(on_next=events.append, on_error=events.append)
+        subj.emit(1)
+        assert events == [error]
+
 
 class TestBehaviorSubject:
     def test_initial_value_replayed(self):
