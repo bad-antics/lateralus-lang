@@ -297,6 +297,10 @@ class LateralusFormatter:
             if i + 1 < len(lines):
                 next_stripped = lines[i + 1].strip()
                 if next_stripped in ("}", "]", ")"):
+                    # Statements end without commas, even immediately before a block closes.
+                    if next_stripped == "}" and re.match(r"^(return|break|continue|let|var)\b", stripped):
+                        result.append(line)
+                        continue
                     # Current line is last item — ensure trailing comma
                     if stripped and not stripped.endswith(",") and not stripped.endswith("{") \
                             and not stripped.endswith("(") and not stripped.endswith("[") \
