@@ -684,8 +684,19 @@ def covariance(x: List[float], y: List[float]) -> float:
     if len(x) != len(y):
         raise ValueError("covariance: x and y must have same length")
     n = len(x)
+    if n < 2:
+        raise ValueError("covariance requires at least 2 data points")
     mx, my = mean(x), mean(y)
-    return sum((xi - mx) * (yi - my) for xi, yi in zip(x, y)) / (n - 1)
+    dx = [xi - mx for xi in x]
+    dy = [yi - my for yi in y]
+    # Scale before squaring: the individual products can overflow even when the
+    # covariance itself is finite (issue #2067).
+    scale = max(max((abs(v) for v in dx), default=0.0),
+                max((abs(v) for v in dy), default=0.0))
+    if scale == 0.0:
+        return 0.0
+    total = sum((a / scale) * (b / scale) for a, b in zip(dx, dy))
+    return (scale * (total / (n - 1))) * scale
 
 
 def correlation(x: List[float], y: List[float]) -> float:
