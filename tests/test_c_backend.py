@@ -493,6 +493,49 @@ fn kernel_main() {
         assert "kernel_main" in c_src
 
 
+class TestListSupport:
+    """A list has to survive the lane: index, push, range, length, print."""
+
+    SRC = """
+fn collect(n: int) -> list {
+    let mut out = []
+    for i in range(0, n) {
+        out = push(out, i * 2)
+    }
+    return out
+}
+
+fn main() {
+    let rows: list = collect(3)
+    println(rows)
+    println(rows[1])
+    println(len(rows))
+}
+"""
+
+    def test_helpers_are_emitted(self):
+        c_src = check_c(self.SRC)
+        for helper in ("ltl_list_repr", "ltl_box_list", "ltl_unbox_int", "ltl_int_of"):
+            assert helper in c_src
+
+    def test_compiles(self):
+        c_src = check_c(self.SRC)
+        result = gcc_syntax_check(c_src)
+        assert result.returncode == 0, f"gcc errors: {result.stderr}"
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs gcc")
+    def test_runs(self, tmp_path):
+        c_src = check_c(self.SRC)
+        binary = tmp_path / "lists"
+        subprocess.run(["gcc", "-O0", "-x", "c", "-o", str(binary), "-"], input=c_src, text=True, check=True)
+        out = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout
+        assert out.splitlines() == ["[0, 2, 4]", "2", "3"]
+
+    def test_list_return_type_is_a_pointer(self):
+        c_src = check_c("fn rows() -> list { return [] }")
+        assert "ltl_list_t* rows(void)" in c_src
+
+
 # ===============================================================================
 # CTranspiler API Tests
 # ===============================================================================
