@@ -665,7 +665,12 @@ def median(data: List[float]) -> float:
     n = len(s)
     if n % 2 == 1:
         return s[n // 2]
-    return (s[n // 2 - 1] + s[n // 2]) / 2
+    lo, hi = s[n // 2 - 1], s[n // 2]
+    total = lo + hi
+    if (isinstance(total, float) and math.isinf(total)
+            and math.isfinite(lo) and math.isfinite(hi)):
+        return lo / 2 + hi / 2
+    return total / 2
 
 
 def variance(data: List[float], population: bool = False) -> float:
