@@ -197,6 +197,43 @@ class Compiler:
             bridge.submit(ctx)
             return self._failed(reporter, filename, target, t0)
 
+        # -- 2b. Inline stdlib modules -----------------------------------------
+        # `import <name>` for a module under stdlib/ pulls that module's
+        # functions into the program, prefixed with the module name
+        # (xxhash.hash64 -> xxhash_hash64).  Without this the modules are
+        # unreachable from .ltl source and every file that uses them
+        # (examples/spiral_speedway.ltl, tests/stdlib_spiral_wave_7.ltl)
+        # fails with NameError.
+        #
+        # A module that cannot be loaded (it uses syntax this compiler
+        # does not support yet, or a backend feature that is missing) is
+        # reported as a warning and skipped — it must not fail the whole
+        # program, because several examples import such a module and
+        # still compile fine without it.
+        try:
+            from .stdlib_loader import load_stdlib_modules
+            load_result = load_stdlib_modules(ast)
+        except Exception:
+            # Anything unexpected: fall back to the previous behaviour
+            # (the import is emitted verbatim) and let the runtime
+            # report it.
+            load_result = None
+        if load_result is not None:
+            for sk in load_result.skipped:
+                ctx = ErrorContext(
+                    severity    = Severity.WARNING,
+                    code        = "StdlibModuleSkipped",
+                    message     = (
+                        f"stdlib module '{sk.name}' could not be loaded: "
+                        f"{sk.reason}"
+                    ),
+                    file        = filename,
+                    line        = 0,
+                    col         = 0,
+                )
+                reporter.add(ctx)
+                bridge.submit(ctx)
+
         if target == Target.CHECK:
             return self._success(reporter, filename, target, t0)
 
@@ -424,7 +461,7 @@ class Compiler:
         warns = [c for c in reporter.all() if c.severity == Severity.WARNING]
         return CompileResult(ok=False, target=target, source_file=filename,
                              ir_module=ir_module, elapsed_ms=elapsed,
-                             errors=errs, warnings=warns)
+                             errors=errs, warnings=warns, exit_code=1)
 
     @staticmethod
     def _success(reporter: ErrorReporter, filename: str, target: Target,
