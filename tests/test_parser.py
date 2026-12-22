@@ -14,6 +14,7 @@ from lateralus_lang.ast_nodes import (
     IfStmt,
     LetDecl,
     Literal,
+    MapExpr,
     MatchStmt,
     Program,
     TryStmt,
@@ -75,6 +76,11 @@ class TestFnDecl:
 
 
 class TestLetDecl:
+    def test_map_starts_with_a_string_key(self):
+        stmt = ast('let values = {"a": 1, "b": 2}').body[0]
+        assert isinstance(stmt.value, MapExpr)
+        assert [(key.value, value.value) for key, value in stmt.value.pairs] == [("a", 1), ("b", 2)]
+
     def test_let_with_value(self):
         p = ast("let x = 42")
         stmt = p.body[0]
