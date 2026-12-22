@@ -204,6 +204,30 @@ class LateralusFormatter:
             "pub fn ", "pub struct ", "pub enum ", "pub trait ",
         )
 
+        def _is_prefix(s: str) -> bool:
+            # Doc comments and annotations attach to the declaration below.
+            return s.startswith("///") or s.startswith("@")
+
+        # Group adjacent documentation/annotations with the declaration they
+        # precede; spacing applies only before the whole group (#2277).
+        n = len(lines)
+        group_start = [False] * n
+        suppress = [False] * n
+        i = 0
+        while i < n:
+            s = lines[i].strip()
+            if _is_prefix(s):
+                j = i
+                while j < n and _is_prefix(lines[j].strip()):
+                    j += 1
+                if j < n and lines[j].strip().startswith(_block_starters):
+                    group_start[i] = True
+                    for k in range(i + 1, j + 1):
+                        suppress[k] = True
+                i = j
+            else:
+                i += 1
+
         for i, line in enumerate(lines):
             stripped = line.strip()
 
@@ -215,9 +239,9 @@ class LateralusFormatter:
             is_block = (stripped.startswith(_block_starters)
                         or stripped.startswith("@"))
 
-            if is_block:
-                # Insert blank lines before block declarations when previous
-                # content is non-empty (either prev_was_fn_end or just code)
+            if (group_start[i] or (is_block and not suppress[i])):
+                # Insert blank lines before block declarations (or the start
+                # of a doc/annotation group) when previous content exists
                 prev_non_empty = any(r.strip() for r in result[-1:])
                 if prev_was_fn_end or (prev_non_empty and result):
                     # Strip existing trailing blanks then add proper count
