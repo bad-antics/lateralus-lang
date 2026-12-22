@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import sys
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -780,8 +781,13 @@ def trapezoidal_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
-    h = (b - a) / n
+    width = b - a
+    h = width / n
     s = 0.5 * (f(a) + f(b))
+    if abs(h) < sys.float_info.min:
+        for i in range(1, n):
+            s += f(a + width * (i / n))
+        return (s / n) * width
     for i in range(1, n):
         s += f(a + i * h)
     return s * h
@@ -796,8 +802,15 @@ def simpson_integrate(
     """Approximate ∫f(x)dx from a to b using Simpson's rule."""
     if n % 2 == 1:
         n += 1
-    h = (b - a) / n
+    width = b - a
+    h = width / n
     s = f(a) + f(b)
+    if abs(h) < sys.float_info.min:
+        for i in range(1, n, 2):
+            s += 4 * f(a + width * (i / n))
+        for i in range(2, n, 2):
+            s += 2 * f(a + width * (i / n))
+        return (s / (3 * n)) * width
     for i in range(1, n, 2):
         s += 4 * f(a + i * h)
     for i in range(2, n, 2):
