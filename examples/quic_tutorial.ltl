@@ -1,0 +1,41 @@
+// examples/quic_tutorial.ltl — demo for stdlib/quic.ltl
+// Inlined RFC9000 varint mirror (import quic does not resolve yet, #260).
+
+fn enc_varint(v: int) -> list {
+    if v < 64 { return [v] }
+    if v < 16384 {
+        let hi = idiv(v, 256) & 0x3f
+        return [0x40 | hi, v & 255]
+    }
+    if v < 1073741824 {
+        let b0 = 0x80 | (idiv(v, 16777216) & 0x3f)
+        return [b0, idiv(v, 65536) & 255, idiv(v, 256) & 255, v & 255]
+    }
+    return [0xc0, idiv(v, 72057594037927936) & 0x3f, idiv(v, 281474976710656) & 255,
+            idiv(v, 1099511627776) & 255, idiv(v, 4294967296) & 255,
+            idiv(v, 16777216) & 255, idiv(v, 65536) & 255, idiv(v, 256) & 255, v & 255]
+}
+
+fn dec_varint(buf: list, i: int) -> list {
+    let b0 = buf[i]
+    let length_bits = (b0 >> 6) & 3
+    let mut vlen = 1
+    if length_bits == 1 { vlen = 2 }
+    if length_bits == 2 { vlen = 4 }
+    if length_bits == 3 { vlen = 8 }
+    let mut v = b0 & 0x3f
+    let mut k = 1
+    while k < vlen {
+        v = v * 256 + buf[i + k]
+        k = k + 1
+    }
+    return [v, vlen]
+}
+
+fn main() {
+    println(enc_varint(63))                  // [63]
+    println(enc_varint(64))                  // [64,64]
+    println(enc_varint(16384))               // [128,0,64,0]
+    println(dec_varint([64, 64], 0))         // [64,2]
+    println(dec_varint(enc_varint(16384), 0)) // round trip
+}
