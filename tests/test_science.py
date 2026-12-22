@@ -189,9 +189,38 @@ class TestFFT:
     def test_power_spectrum(self):
         signal = [math.sin(2 * math.pi * k / 8) for k in range(8)]
         ps = power_spectrum(signal)
-        assert len(ps) == 4
+        # Real FFT yields N // 2 + 1 unique bins (DC through Nyquist inclusive)
+        assert len(ps) == 5
         # Should have peak at frequency 1
         assert ps[1] > ps[0]
+        assert ps[4] < 1e-10
+
+    def test_power_spectrum_nyquist_alternating_signal(self):
+        # Alternating Nyquist-rate signal must not collapse to silence
+        alt = power_spectrum([1, -1, 1, -1])
+        zeros = power_spectrum([0, 0, 0, 0])
+        assert len(alt) == 3
+        assert len(zeros) == 3
+        assert abs(alt[0]) < 1e-10
+        assert abs(alt[1]) < 1e-10
+        assert abs(alt[2] - 16.0) < 1e-10
+        assert zeros == [0.0, 0.0, 0.0]
+
+    def test_power_spectrum_single_sample_and_empty(self):
+        assert power_spectrum([]) == []
+        single = power_spectrum([3])
+        assert len(single) == 1
+        assert abs(single[0] - 9.0) < 1e-10
+
+    def test_power_spectrum_one_sided_parseval(self):
+        # One-sided spectrum preserves full signal energy when Nyquist is included
+        signal = [1.0, -2.0, 3.0, -4.0, 2.0, -1.0, 0.5, -1.5]
+        n = len(signal)
+        ps = power_spectrum(signal)
+        assert len(ps) == n // 2 + 1
+        time_energy = sum(v ** 2 for v in signal)
+        freq_energy = (ps[0] + ps[-1] + 2.0 * sum(ps[1:-1])) / n
+        assert abs(time_energy - freq_energy) < 1e-8
 
     def test_parseval(self):
         # Energy in time domain should equal energy in frequency domain
