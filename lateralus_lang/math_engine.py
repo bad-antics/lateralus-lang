@@ -756,7 +756,12 @@ def bisection(
     tol: float = 1e-12,
     max_iter: int = 100,
 ) -> float:
-    """Find root of f(x)=0 in [a, b] using bisection method."""
+    """Find root of f(x)=0 in [a, b] using bisection method.
+
+    Endpoints may be supplied in either order; they are normalized before use.
+    """
+    if a > b:
+        a, b = b, a
     fa, fb = f(a), f(b)
     if fa * fb > 0:
         raise ValueError("bisection: f(a) and f(b) must have opposite signs")

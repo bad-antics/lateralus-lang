@@ -287,6 +287,29 @@ class TestNumericalMethods:
         result = bisection(lambda x: x*x - 2, 1, 2)
         assert result == pytest.approx(math.sqrt(2), abs=1e-10)
 
+    @pytest.mark.parametrize(
+        "a, b, root",
+        [
+            (0.0, 4.0, 1.0),
+            (4.0, 0.0, 1.0),
+            (-4.0, 0.0, -1.0),
+            (0.0, -4.0, -1.0),
+        ],
+    )
+    def test_bisection_endpoint_order(self, a, b, root):
+        result = bisection(lambda x: x - root, a, b)
+        assert result == pytest.approx(root, abs=1e-10)
+        assert abs(result - root) < 1e-12
+
+    def test_bisection_normalizes_before_first_evaluation(self):
+        calls_ascending = []
+        bisection(lambda x: calls_ascending.append(x) or x - 1, 0.0, 4.0)
+        calls_descending = []
+        bisection(lambda x: calls_descending.append(x) or x - 1, 4.0, 0.0)
+        assert calls_ascending[:2] == [0.0, 4.0]
+        assert calls_descending[:2] == [0.0, 4.0]
+        assert calls_descending == calls_ascending
+
     def test_trapezoidal(self):
         # ∫₀¹ x² dx = 1/3
         result = trapezoidal_integrate(lambda x: x*x, 0, 1, 10000)
