@@ -1,6 +1,67 @@
 """Python reference implementations matching benchmarks/src/*.ltl exactly."""
 import math
 import sys
+from pathlib import Path
+
+# Make the lateralus-friendly module shims (benchmarks/*.py) importable.
+_BENCH_ROOT = str(Path(__file__).resolve().parent.parent)
+if _BENCH_ROOT not in sys.path:
+    sys.path.insert(0, _BENCH_ROOT)
+
+import aho_corasick as _aho
+import chacha20 as _chacha20
+import lz4 as _lz4
+import radix_sort as _radix
+import xxhash as _xxhash
+
+
+# -- stdlib micro-benchmark data helpers (identical to src/stdlib.ltl) -------
+
+def _seed_block():
+    return bytes((i * 31) % 256 for i in range(256))
+
+
+def _grow(base: bytes, n: int) -> bytes:
+    out = base
+    while len(out) < n:
+        out += out
+    return out[:n]
+
+
+def xxhash64():
+    data = _grow(_seed_block(), 2 << 20)
+    return f"xxhash64 {_xxhash.xxh64(data, 0)}"
+
+
+def lz4():
+    data = _grow(_seed_block(), 4 << 20)
+    c = _lz4.compress(data)
+    d = bytes(_lz4.decompress(c))
+    return f"lz4 ok={str(d == data).lower()} clen={len(c)} digest={_xxhash.xxh64(d, 0)}"
+
+
+def chacha20():
+    data = _grow(_seed_block(), 1 << 20)
+    key, nonce = _seed_block()[:32], _seed_block()[:12]
+    ct = _chacha20.encrypt(key, nonce, 0, data)
+    return (f"chacha20 len={len(ct)} head={bytes(ct[:16]).hex()} "
+            f"digest={_xxhash.xxh64(ct, 0)}")
+
+
+def aho_corasick():
+    pats = ["pa" + str(1000 + i) for i in range(1000)]
+    tb = "".join(pats[:30]).encode() + bytes(120 + f % 7 for f in range(76))
+    text = _grow(tb, 1 << 20)
+    return f"aho_corasick hits={_aho.count_matches(pats, text)}"
+
+
+def radix_sort_u32():
+    keys = [(i * 2654435761 + 12345) % (1 << 32) for i in range(100000)]
+    s = _radix.radix_sort_u32(keys)
+    ok = all(s[k] >= s[k - 1] for k in range(1, len(s)))
+    return (f"radix_sort_u32 ok={str(ok).lower()} "
+            f"head={s[0]},{s[1]},{s[2]},{s[3]} "
+            f"tail={s[-4]},{s[-3]},{s[-2]},{s[-1]}")
 
 
 def fib(n):
@@ -96,6 +157,11 @@ BENCHMARKS = {
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "xxhash64": xxhash64,
+    "lz4": lz4,
+    "chacha20": chacha20,
+    "aho_corasick": aho_corasick,
+    "radix_sort_u32": radix_sort_u32,
 }
 
 
