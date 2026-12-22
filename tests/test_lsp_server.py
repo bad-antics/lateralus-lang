@@ -535,3 +535,33 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestStdlibHover:
+    """Stdlib functions parsed from stdlib/*.ltl at startup."""
+
+    def test_stdlib_index_is_loaded(self):
+        from lateralus_lang.lsp_server import load_stdlib_index
+        assert len(load_stdlib_index()) > 0
+
+    def test_stdlib_hover_shows_signature_and_doc(self):
+        from lateralus_lang.lsp_server import load_stdlib_index, get_stdlib_hover
+        name = next(iter(load_stdlib_index()))
+        hover = get_stdlib_hover(name)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert "fn " in value
+        assert "stdlib/" in value
+
+    def test_stdlib_hover_through_get_hover(self):
+        from lateralus_lang.lsp_server import load_stdlib_index, TextDocument, get_hover
+        name = next(iter(load_stdlib_index()))
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, name + "(x)")
+        hover = get_hover(doc, 0, 1)
+        assert hover is not None
+        assert name in hover["contents"]["value"]
+
+    def test_unknown_word_still_none(self):
+        from lateralus_lang.lsp_server import TextDocument, get_hover
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "zzz_not_a_symbol")
+        assert get_hover(doc, 0, 3) is None
