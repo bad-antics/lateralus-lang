@@ -296,8 +296,34 @@ class Matrix:
         if n == 2:
             return float(self._data[0][0] * self._data[1][1] -
                          self._data[0][1] * self._data[1][0])
+        # Exact rational elimination when entries are int/Fraction so that
+        # large integers that collapse to the same binary64 value (e.g.
+        # 2**53 and 2**53 + 1) keep their distinction (#1842).
+        if _is_exact(self._data):
+            return float(self._exact_det())
         # LU decomposition for n >= 3
         return float(self._lu_det())
+
+    def _exact_det(self) -> "Fraction":
+        """Determinant via exact Fraction arithmetic (no rounding)."""
+        n = self.rows
+        lu = [[Fraction(self._data[r][c]) for c in range(n)] for r in range(n)]
+        sign = 1
+        for col in range(n):
+            max_row = max(range(col, n), key=lambda r: abs(lu[r][col]))
+            if lu[max_row][col] == 0:
+                return Fraction(0)
+            if max_row != col:
+                lu[col], lu[max_row] = lu[max_row], lu[col]
+                sign *= -1
+            for row in range(col + 1, n):
+                factor = lu[row][col] / lu[col][col]
+                for k in range(col, n):
+                    lu[row][k] -= factor * lu[col][k]
+        d = Fraction(sign)
+        for i in range(n):
+            d *= lu[i][i]
+        return d
 
     def _lu_det(self) -> float:
         n = self.rows
@@ -326,12 +352,37 @@ class Matrix:
         if self.rows != self.cols:
             raise ValueError("inverse requires a square matrix")
         n = self.rows
+        # Exact Gauss-Jordan when entries are int/Fraction: avoids rounding
+        # distinct large integers onto the same binary64 value (#1842).
+        if _is_exact(self._data):
+            return self._exact_inverse()
         aug = [[float(self._data[r][c]) for c in range(n)] +
                [1.0 if r == c else 0.0 for c in range(n)]
                for r in range(n)]
         for col in range(n):
             max_row = max(range(col, n), key=lambda r: abs(aug[r][col]))
             if abs(aug[max_row][col]) < 1e-15:
+                raise ValueError("Matrix is singular — no inverse exists")
+            aug[col], aug[max_row] = aug[max_row], aug[col]
+            pivot = aug[col][col]
+            for j in range(2 * n):
+                aug[col][j] /= pivot
+            for row in range(n):
+                if row != col:
+                    factor = aug[row][col]
+                    for j in range(2 * n):
+                        aug[row][j] -= factor * aug[col][j]
+        return Matrix([[aug[r][n + c] for c in range(n)] for r in range(n)])
+
+    def _exact_inverse(self) -> "Matrix":
+        """Inverse via exact Fraction arithmetic (no rounding)."""
+        n = self.rows
+        aug = [[Fraction(self._data[r][c]) for c in range(n)] +
+               [Fraction(1 if r == c else 0) for c in range(n)]
+               for r in range(n)]
+        for col in range(n):
+            max_row = max(range(col, n), key=lambda r: abs(aug[r][col]))
+            if aug[max_row][col] == 0:
                 raise ValueError("Matrix is singular — no inverse exists")
             aug[col], aug[max_row] = aug[max_row], aug[col]
             pivot = aug[col][col]
@@ -374,6 +425,15 @@ class Matrix:
 
 def _to_num(v):
     return v if isinstance(v, LTLNumber) else v
+
+
+def _is_exact(matrix_data):
+    """True when every entry is an int or Fraction (no lossy floats)."""
+    for row in matrix_data:
+        for v in row:
+            if isinstance(v, bool) or not isinstance(v, (int, Fraction)):
+                return False
+    return True
 
 
 def _assert_same_shape(a: Matrix, b: Matrix, op: str):
