@@ -42,6 +42,31 @@ class TestFormatter:
         result = self.fmt.format("// This is a comment\nlet x = 42\n")
         assert "// This is a comment" in result
 
+    def test_nested_block_preserves_parent_indent(self):
+        source = """fn main() {
+    if true {
+        println("inside")
+        // End branch
+    }
+    println("after")
+    // End function
+}
+"""
+        assert self.fmt.format(source) == source
+
+    def test_else_reopens_block_at_same_depth(self):
+        lines = ["fn main() {", "if true {", "// yes", "} else {", "// no", "}", "// after", "}"]
+        assert self.fmt._fix_indentation(lines) == [
+            "fn main() {",
+            "    if true {",
+            "        // yes",
+            "    } else {",
+            "        // no",
+            "    }",
+            "    // after",
+            "}",
+        ]
+
     def test_custom_indent(self):
         fmt = LateralusFormatter(FormatConfig(indent_size=2))
         result = fmt.format("fn hello() {\nprintln(42)\n}\n")
