@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>stdlib.calendar — Gregorian Dates, ISO Weeks, and Pinned Vectors</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "stdlib.calendar — Gregorian Dates, ISO Weeks, and Pinned Vectors"
+author: KaushalGoud
+date: 2026-12-22
+abstract: A hands-on tutorial for the Calendar lane of the Lateralus standard library: Gregorian leap years, month lengths, day-of-week, ISO 8601 week dates, and day arithmetic — with a runnable .ltl example and 41 pinned test vectors.
+---
+
+# stdlib.calendar: Gregorian Dates, ISO Weeks, and Pinned Vectors
+
+Calendars look simple until you hit century years, leap days, and the last
+week of December that belongs to *next* year's ISO week calendar. The
+`stdlib/calendar.ltl` lane documents a small but deceptively tricky set of
+utilities: leap-year detection, month names and lengths, day-of-week
+calculation, date arithmetic, and ISO week numbers.
+
+This tutorial walks through each operation in order, builds a runnable
+Lateralus program for the whole lane, and pins the results to external
+standards so regressions show up immediately.
+
+{note "Status of stdlib/calendar.ltl"}
+`stdlib/calendar.ltl` is currently a design sketch (its `import math / import
+strings` header and `then`/`else` placeholders do not parse with the current
+compiler — see issue #114). The example in `examples/stdlib_calendar.ltl` is
+therefore a self-contained, runnable reference implementation of the lane's
+documented API, and `tests/stdlib_calendar_vector.ltl` pins its output. When
+the module itself is implemented, these vectors can be pointed straight at
+its functions.
+{/note}
+
+## 1. Gregorian Leap Years
+
+The proleptic Gregorian rule has three clauses, in priority order:
+
+1. Years divisible by 400 **are** leap years (`1600`, `2000`, `2400`).
+2. Otherwise, years divisible by 100 are **not** leap years (`1700`, `1800`,
+   `1900`, `2100`).
+3. Otherwise, years divisible by 4 **are** leap years (`2024`).
+
+```lateralus
+fn isLeapYear(year: int) -> bool {
+    if year % 400 == 0 { return true }
+    if year % 100 == 0 { return false }
+    return year % 4 == 0
+}
+```
+
+Notice why order matters: checking `% 400` first is what rescues `2000` from
+the century rule. This single function drives February's length:
+
+```lateralus
+fn daysInMonth(year: int, month: int) -> int {
+    let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if month == 2 && isLeapYear(year) { return 29 }
+    return lengths[month - 1]
+}
+```
+
+And the month name lookup is a direct index into a 12-element list:
+
+```lateralus
+fn getMonthName(month: int) -> str {
+    let names = ["January", "February", "March", "April", "May", "June",
+                 "July", "August", "September", "October", "November", "December"]
+    return names[month - 1]
+}
+```
+
+## 2. Serial Day Numbers
+
+Rather than carrying `(year, month, day)` triples through every calculation,
+convert a date to a single integer: the number of days since `1970-01-01`
+(the Unix epoch). Day `0` is Thursday, 1970-01-01; day `-1` is Wednesday,
+1969-12-31.
+
+Howard Hinnant's `days_from_civil` / `civil_from_days` algorithms do this in
+O(1) with integer division, using a 400-year "era" of 146,097 days:
+
+```lateralus
+fn daysFromCivil(year: int, month: int, day: int) -> int {
+    let y = year
+    if month <= 2 { y = y - 1 }        // Jan/Feb belong to previous March-based year
+    let era = idiv(y, 400)
+    let yoe = y - era * 400            // year of era: [0, 399]
+    let mp = month - 3
+    if month <= 2 { mp = mp + 12 }     // Mar=0 .. Feb=11
+    let doy = idiv(153 * mp + 2, 5) + day - 1
+    let doe = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+```
+
+The inverse function maps a serial day back to `[year, month, day]`:
+
+```lateralus
+fn civilFromDays(z: int) -> list {
+    let z2 = z + 719468
+    let era = idiv(z2, 146097)
+    let doe = z2 - era * 146097
+    let yoe = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp = idiv(5 * doy + 2, 153)
+    let d = doy - idiv(153 * mp + 2, 5) + 1
+    let m = mp + 3
+    if m > 12 { m = m - 12; y = y + 1 }
+    return [y, m, d]
+}
+```
+
+{tip "Truncation vs floor division"}
+Always use `idiv` (floor division) here, never floating-point division.
+`idiv(-1, 400) == -1`, which keeps negative years and pre-1970 dates on the
+correct era boundary.
+{/tip}
+
+Date arithmetic now becomes a one-liner:
+
+```lateralus
+fn dateArithmetic(year: int, month: int, day: int, delta: int) -> list {
+    return civilFromDays(daysFromCivil(year, month, day) + delta)
+}
+```
+
+So `dateArithmetic(2024, 2, 28, 2)` returns `[2024, 3, 1]` — the leap day is
+handled automatically, with no month-length special cases.
+
+## 3. Day of Week
+
+Since 1970-01-01 was a Thursday (index `3` on a Monday-first week), the
+weekday is just the serial day shifted by 3 and reduced modulo 7:
+
+```lateralus
+let WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday", "Sunday"]
+
+fn dayOfWeek(year: int, month: int, day: int) -> int {
+    return imod(daysFromCivil(year, month, day) + 3, 7)
+}
+
+fn dayName(year: int, month: int, day: int) -> str {
+    return WEEKDAYS[dayOfWeek(year, month, day)]
+}
+
+fn getFirstDayOfWeek(year: int) -> str {
+    return dayName(year, 1, 1)
+}
+```
+
+`dayOfWeek` returns `0` for Monday through `6` for Sunday, as specified by
+ISO 8601. A practical companion is `nextWeekday`, which advances past a
+weekend:
+
+```lateralus
+fn nextWeekday(year: int, month: int, day: int) -> list {
+    let d = dateArithmetic(year, month, day, 1)
+    let dow = dayOfWeek(d[0], d[1], d[2])
+    if dow < 5 { return d }
+    return dateArithmetic(d[0], d[1], d[2], 7 - dow)
+}
+```
+
+Friday 2024-12-27 → Monday 2024-12-30, skipping the weekend.
+
+## 4. ISO 8601 Week Dates
+
+This is where calendar code usually bites. ISO week 1 is the week containing
+the year's first Thursday (equivalently, the week containing January 4), and
+every ISO week starts on Monday. Two consequences surprise people:
+
+- **2021-01-01** is a Friday, so its Thursday is **2020-12-31** → ISO
+  **2020-W53**, *not* 2021-W01.
+- **2024-12-30** is a Monday whose Thursday is **2025-01-02** → ISO
+  **2025-W01**, *not* 2024-W53.
+
+The trick is to find the Thursday of the date's week; its calendar year is
+the ISO week-year. Then count weeks from the Monday of week 1:
+
+```lateralus
+fn isoWeek(year: int, month: int, day: int) -> list {
+    let dow = dayOfWeek(year, month, day)
+    let thursday = dateArithmetic(year, month, day, 3 - dow)
+    let iso_year = thursday[0]
+    let week1_monday = daysFromCivil(iso_year, 1, 4) - dayOfWeek(iso_year, 1, 4)
+    let thursday_days = daysFromCivil(thursday[0], thursday[1], thursday[2])
+    let week = idiv(thursday_days - week1_monday, 7) + 1
+    return [iso_year, week]
+}
+```
+
+`isoWeek` returns `[iso_year, week]`, so callers never confuse the calendar
+year with the ISO week-year.
+
+## 5. Running the Example
+
+The complete implementation lives in `examples/stdlib_calendar.ltl`:
+
+```bash
+lateralus run examples/stdlib_calendar.ltl
+```
+
+Expected output:
+
+```text
+Calendar — stdlib/calendar.ltl reference implementation
+
+February 29, 2000 = Tuesday, ISO 2000-W9, leap=True
+February 28, 1900 = Wednesday, ISO 1900-W9, leap=False
+January 1, 2021 = Friday, ISO 2020-W53, leap=False
+December 30, 2024 = Monday, ISO 2025-W1, leap=True
+
+2024-02-28 + 2 days  = [2024, 3, 1]
+Next weekday after 2024-12-27 = [2024, 12, 30]
+First day of 2026 = Thursday
+Days in Feb 2024 = 29
+```
+
+## 6. Pinned Test Vectors
+
+`tests/stdlib_calendar_vector.ltl` contains **41 pinned assertions** grouped
+into five vector lanes. Each is checkable against the Gregorian calendar and
+ISO 8601 independently of our implementation:
+
+| Lane | Pinned examples |
+| --- | --- |
+| Leap years | `1600=true`, `1700=false`, `1900=false`, `2000=true`, `2024=true`, `2100=false`, `2400=true` |
+| Month lengths | `Feb 1900=28`, `Feb 2000=29`, `Feb 2024=29`, `Apr 2024=30`, `Dec 2024=31` |
+| Weekdays (0=Mon) | `1969-12-31=2`, `1970-01-01=3`, `2000-02-29=1`, `2021-01-01=4`, `2024-01-01=0`, `2026-12-22=1` |
+| ISO weeks | `2019-12-30 → 2020-W01`, `2021-01-01 → 2020-W53`, `2021-01-04 → 2021-W01`, `2024-12-30 → 2025-W01` |
+| Date arithmetic | `2024-02-28 + 2 → [2024, 3, 1]`, `2024-01-01 - 1 → [2023, 12, 31]`, `2024-01-01 + 366 → [2025, 1, 1]` |
+
+Run the pinned vector suite:
+
+```bash
+lateralus run tests/stdlib_calendar_vector.ltl
+```
+
+A passing run ends with `PASS 41  FAIL 0` and exit code `0`. Any broken
+assertion triggers `assert_eq` and exits nonzero, so the vector doubles as a
+CI gate.
+
+## Takeaways
+
+- Put the strongest rule first in `isLeapYear` (400 before 100 before 4).
+- Convert dates to a serial day integer to make arithmetic O(1) and free of
+  month-boundary bugs; use floor division (`idiv`) for negative eras.
+- Anchor ISO week calculations to the Thursday of the week, and return the
+  ISO week-year alongside the week number.
+- Pin boundary dates (`1900`, `2000`, `2021-01-01`, `2024-12-30`) — ordinary
+  mid-month dates rarely catch calendar bugs.
+
+This tutorial and its companion files are original work released under the
+repository's MIT license.
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
