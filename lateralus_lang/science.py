@@ -368,6 +368,11 @@ def binomial_pmf(k: int, n: int, p: float) -> float:
 
 def chi_squared_pdf(x: float, k: int) -> float:
     """Chi-squared probability density function."""
+    if x == 0 and k > 0:
+        # Use the right-hand limit at the boundary of the support.
+        if k < 2:
+            return math.inf
+        return 0.5 if k == 2 else 0.0
     if x <= 0:
         return 0.0
     half_k = k / 2
