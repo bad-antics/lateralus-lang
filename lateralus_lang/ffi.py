@@ -153,8 +153,23 @@ _libm: Optional[ctypes.CDLL] = None
 def _get_libc() -> ctypes.CDLL:
     global _libc
     if _libc is None:
+        candidates = []
         found = ctypes.util.find_library("c")
-        _libc = ctypes.CDLL(found or "libc.so.6")
+        if found:
+            candidates.append(found)
+        if os.name == "nt":
+            candidates.extend(["ucrtbase.dll", "msvcrt.dll"])
+        else:
+            candidates.append("libc.so.6")
+        last_error = None
+        for candidate in candidates:
+            try:
+                _libc = ctypes.CDLL(candidate)
+                break
+            except OSError as error:
+                last_error = error
+        if _libc is None:
+            raise OSError(f"Could not load the C runtime (tried {candidates})") from last_error
     return _libc
 
 
@@ -378,10 +393,18 @@ def ffi_free(ptr: int) -> None:
 
 
 def ffi_read_string(ptr: int, max_len: int = 4096) -> str:
-    """Read a C string from a pointer."""
-    return ctypes.string_at(ptr, max_len).split(b'\0')[0].decode(
-        "utf-8", errors="replace"
-    )
+    """Read a NUL-terminated C string without reading past its terminator."""
+    if not ptr:
+        raise ValueError("cannot read a C string from a null pointer")
+    if max_len <= 0:
+        return ""
+    data = bytearray()
+    for offset in range(max_len):
+        byte = ctypes.c_ubyte.from_address(ptr + offset).value
+        if byte == 0:
+            break
+        data.append(byte)
+    return data.decode("utf-8", errors="replace")
 
 
 def ffi_write_string(s: str) -> int:
