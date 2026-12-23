@@ -42,7 +42,7 @@ def main() -> None:
     for idx, (x0, y0, x1, y1, px) in enumerate(vecs):
         n = len(px.split(";"))
         v = f"pts_{idx}"
-        asserts.append(f'    let {v} = bresenham_pairs({x0}, {y0}, {x1}, {y1})')
+        asserts.append(f'    let {v}: str = bresenham_pairs({x0}, {y0}, {x1}, {y1})')
         asserts.append(f'    assert_eq({v}, "{px}")')
         asserts.append(f'    assert_eq(bresenham_count({x0}, {y0}, {x1}, {y1}), {n})')
 
@@ -84,14 +84,14 @@ fn test_pinned_vectors() {{
 @test
 fn test_structural_properties() {{
 {params_block}
-    let mut i = 0
+    let mut i: int = 0
     while i < len(params) {{
-        let x0 = params[i][0]
-        let y0 = params[i][1]
-        let x1 = params[i][2]
-        let y1 = params[i][3]
+        let x0: int = params[i][0]
+        let y0: int = params[i][1]
+        let x1: int = params[i][2]
+        let y1: int = params[i][3]
         let pts = bresenham_pairs(x0, y0, x1, y1)
-        let n = bresenham_count(x0, y0, x1, y1)
+        let n: int = bresenham_count(x0, y0, x1, y1)
 
         // the string form must have exactly n ";"-separated pairs
         assert_eq(count_char(pts, ";"), n - 1)
@@ -101,23 +101,23 @@ fn test_structural_properties() {{
         assert_eq(pixel_at(pts, n - 1), str(x1) + "," + str(y1))
 
         // one pixel per step along the dominant axis
-        let dominant = x1 - x0
+        let dominant: int = x1 - x0
         if dominant < 0 {{ dominant = 0 - dominant }}
-        let vert = y1 - y0
+        let vert: int = y1 - y0
         if vert < 0 {{ vert = 0 - vert }}
         if vert > dominant {{ dominant = vert }}
         assert_eq(n, dominant + 1)
 
         // every step is 8-connected: at most one step in each axis
-        let mut k = 0
+        let mut k: int = 0
         while k < n - 1 {{
-            let ax = pixel_x(pts, k)
-            let ay = pixel_y(pts, k)
-            let bx = pixel_x(pts, k + 1)
-            let by = pixel_y(pts, k + 1)
-            let ddx = bx - ax
+            let ax: int = pixel_x(pts, k)
+            let ay: int = pixel_y(pts, k)
+            let bx: int = pixel_x(pts, k + 1)
+            let by: int = pixel_y(pts, k + 1)
+            let ddx: int = bx - ax
             if ddx < 0 {{ ddx = 0 - ddx }}
-            let ddy = by - ay
+            let ddy: int = by - ay
             if ddy < 0 {{ ddy = 0 - ddy }}
             assert_eq(ddx <= 1 && ddy <= 1, True)
             k = k + 1
@@ -127,7 +127,11 @@ fn test_structural_properties() {{
 }}
 '''
 
-    target = ROOT / "examples" / "bresenham.ltl"
+    # The layout follows the convention the other examples use: the .ltl
+    # sits in examples/, and the reference material in a directory of the
+    # same name next to it. ROOT is examples/bresenham/, so the example
+    # file is its sibling under examples/.
+    target = ROOT.parent / "bresenham.ltl"
     src = target.read_text(encoding="utf-8")
     head = src.split(MARKER)[0].rstrip() + "\n\n"
     tail_marker = "// -- Demo ---"
