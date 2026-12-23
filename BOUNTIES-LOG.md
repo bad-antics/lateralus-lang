@@ -1,0 +1,9 @@
+# Lateralus Bounties Log
+
+| Date | Contributor | Bounty | Issue / PR | Status |
+|------|-------------|--------|------------|--------|
+| 2026-11-15 | @dev-shiki | Recurring micro-bounty ($10 bug report + fix, $25 50-line C-compiled program port `examples/rosetta/miller_rabin.ltl`) | [#63](https://github.com/bad-antics/lateralus-lang/issues/63) | Submitted |
+| 2026-12-23 | @baizhu66018 | $25 — Bresenham's line algorithm (integer-only rasteriser) | [#2771](https://github.com/bad-antics/lateralus-lang/issues/2771) | Submitted (PR #2772, open) |
+| 2026-12-23 | @baizhu66018 | $25 — de Bruijn sequences (FKM construction) | [#2710](https://github.com/bad-antics/lateralus-lang/issues/2710) | Submitted (PR #2709, open) |
+| 2026-12-23 | @baizhu66018 | $25 — Booth's algorithm (least lexicographic rotation) | [#2702](https://github.com/bad-antics/lateralus-lang/issues/2702) | Submitted (PR #2703, open) |
+| 2026-12-23 | @baizhu66018 | $10 — the `lateralus test` command fails on a clean checkout | [#2696](https://github.com/bad-antics/lateralus-lang/issues/2696) | Reported |
