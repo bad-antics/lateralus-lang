@@ -458,6 +458,22 @@ static inline ltl_value_t ltl_box_str(ltl_string_t *v) {
 static inline ltl_value_t ltl_box_list(ltl_list_t *v) {
     ltl_value_t r; r.tag = LTL_LIST;   r.ptr = v; return r;
 }
+/* Compare two strings by content.
+   Pointer comparison would be wrong here: a character of a string is
+   a fresh one-character object every time it is read, so two equal
+   characters are two different pointers. */
+static int ltl_str_cmp(ltl_string_t *a, ltl_string_t *b) {
+    int64_t la = a ? a->len : 0;
+    int64_t lb = b ? b->len : 0;
+    int64_t n = la < lb ? la : lb;
+    if (n > 0) {
+        int c = memcmp(a->data, b->data, (size_t)n);
+        if (c != 0) return c < 0 ? -1 : 1;
+    }
+    if (la == lb) return 0;
+    return la < lb ? -1 : 1;
+}
+
 /* The list behind a boxed value. */
 static inline ltl_list_t* ltl_unbox_list(ltl_value_t v) {
     return (v.tag == LTL_LIST) ? (ltl_list_t*)v.ptr : NULL;
@@ -801,6 +817,15 @@ class CTranspiler(ASTVisitor):
                 if "ltl_string_t*" in (lt, rt): return "ltl_string_t*"
                 if "double" in (lt, rt):         return "double"
                 if lt == "int64_t" and rt == "int64_t": return "int64_t"
+                # A list element is an ltl_value_t; arithmetic between
+                # one and a concrete value has the concrete type, and
+                # the value is unwrapped at the point of use.
+                if lt == "ltl_value_t" and rt in ("int64_t", "double"):
+                    return rt
+                if rt == "ltl_value_t" and lt in ("int64_t", "double"):
+                    return lt
+                if lt == "ltl_value_t" and rt == "ltl_value_t":
+                    return "int64_t"
             if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "not"):
                 return "bool"
             # Short-circuit operators also produce a bool. Without this
@@ -839,6 +864,12 @@ class CTranspiler(ASTVisitor):
                 # Math builtins return double (sqrt, pow, sin, cos, log, etc.)
                 if node.callee.name in self._IO_MATH:
                     return "double"
+                # The builtin coercions and len have known result types.
+                if node.callee.name == "str":   return "ltl_string_t*"
+                if node.callee.name == "int":   return "int64_t"
+                if node.callee.name == "float": return "double"
+                if node.callee.name == "bool":  return "bool"
+                if node.callee.name == "len":   return "int64_t"
                 # Look up fn return type
                 if nm in self._fn_return_types:
                     return self._fn_return_types[nm]
@@ -1488,6 +1519,13 @@ class CTranspiler(ASTVisitor):
         if op == "+":
             lt = self._infer_ctype_from_expr(node.left)
             rt = self._infer_ctype_from_expr(node.right)
+            # A list element is an ltl_value_t. Arithmetic between one
+            # and a concrete value has to unwrap it first, otherwise the
+            # C compiler sees a struct where an integer is expected.
+            if lt == "ltl_value_t" and rt in ("int64_t", "double"):
+                lt = rt
+            elif rt == "ltl_value_t" and lt in ("int64_t", "double"):
+                rt = lt
             # A builtin call has a known result type the generic
             # inference cannot see through: str(x) is already a string,
             # so it must not be wrapped in ltl_value_to_str() again.
@@ -1519,12 +1557,45 @@ class CTranspiler(ASTVisitor):
         left  = self._visit_expr(node.left)
         right = self._visit_expr(node.right)
         # A value read out of a list is an ltl_value_t. Arithmetic on
-        # two of them has to unwrap them first.
-        if (self._infer_ctype_from_expr(node.left) == "ltl_value_t"
-                and self._infer_ctype_from_expr(node.right) == "ltl_value_t"):
-            if op in ("-", "*", "/", "%", "+"):
+        # one has to unwrap it first.
+        _lt = self._infer_ctype_from_expr(node.left)
+        _rt = self._infer_ctype_from_expr(node.right)
+        if op in ("-", "*", "/", "%", "+"):
+            if _lt == "ltl_value_t" and _rt == "ltl_value_t":
                 left  = f"ltl_value_int({left})"
                 right = f"ltl_value_int({right})"
+            elif _lt == "ltl_value_t" and _rt in ("int64_t", "double"):
+                left  = (f"ltl_value_double({left})" if _rt == "double"
+                         else f"ltl_value_int({left})")
+            elif _rt == "ltl_value_t" and _lt in ("int64_t", "double"):
+                right = (f"ltl_value_double({right})" if _lt == "double"
+                         else f"ltl_value_int({right})")
+        # Two strings are compared by content, not by pointer: a
+        # character of a string is a fresh object every time it is read,
+        # so `s[i] == s[j]` would be false even for equal characters.
+        if op in ("==", "!="):
+            _lt_v = self._infer_ctype_from_expr(node.left)
+            _rt_v = self._infer_ctype_from_expr(node.right)
+            if _lt_v == "ltl_value_t" and _rt_v == "ltl_value_t":
+                if op == "==":
+                    return f"ltl_value_eq({left}, {right})"
+                return f"(!ltl_value_eq({left}, {right}))"
+        if op in ("==", "!=", "<", ">", "<=", ">="):
+            _lt_s = self._infer_ctype_from_expr(node.left)
+            _rt_s = self._infer_ctype_from_expr(node.right)
+            if _lt_s == "ltl_string_t*" and _rt_s == "ltl_string_t*":
+                if op == "==":
+                    return f"(ltl_str_cmp({left}, {right}) == 0)"
+                if op == "!=":
+                    return f"(ltl_str_cmp({left}, {right}) != 0)"
+                if op == "<":
+                    return f"(ltl_str_cmp({left}, {right}) < 0)"
+                if op == ">":
+                    return f"(ltl_str_cmp({left}, {right}) > 0)"
+                if op == "<=":
+                    return f"(ltl_str_cmp({left}, {right}) <= 0)"
+                if op == ">=":
+                    return f"(ltl_str_cmp({left}, {right}) >= 0)"
         op_map = {
             "+": "+", "-": "-", "*": "*", "/": "/", "%": "%",
             "==": "==", "!=": "!=",
@@ -1561,6 +1632,12 @@ class CTranspiler(ASTVisitor):
                 return mapped
         # Intercept bare builtin calls: println(x) / print(x) — type-dispatch
         # so numeric and boolean arguments don't hit the string-only println.
+        if isinstance(node.callee, Ident):
+            name = node.callee.name
+            if name in ("println", "print") and not node.args:
+                # println() with no argument prints a newline.
+                nl = "\\n" if name == "println" else ""
+                return f'printf("{nl}")'
         if isinstance(node.callee, Ident) and node.args:
             name = node.callee.name
             if name in ("println", "print"):
