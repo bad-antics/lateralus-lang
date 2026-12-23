@@ -280,6 +280,19 @@ class TestNotebookExport:
 # ---------------------------------------------------------------------------
 
 class TestNotebookExecutor:
+    def test_lateralus_cells_share_state_and_capture_output(self):
+        nb = Notebook()
+        first = nb.add_code("let answer = 42")
+        second = nb.add_code("println(answer)")
+
+        NotebookExecutor().execute_notebook(nb)
+
+        assert all(output.output_type != "error" for output in first.outputs)
+        assert all(output.output_type != "error" for output in second.outputs)
+        streams = [output.data["text/plain"] for output in second.outputs
+                   if output.output_type == "stream"]
+        assert streams == ["42\n"]
+
     def test_executor_creates_outputs(self):
         nb = Notebook()
         nb.add_code("1 + 1")  # expression

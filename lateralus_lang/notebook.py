@@ -480,33 +480,20 @@ class NotebookExecutor:
         Compile and run LATERALUS source code.
         Returns the last expression value, if any.
         """
+        from lateralus_lang.compiler import Compiler, Target
+
+        result = Compiler().compile_source(source, "<notebook>", Target.PYTHON)
+        if not result.ok or result.python_src is None:
+            message = "\n".join(error.message for error in result.errors)
+            raise SyntaxError(message or "The compiler did not produce Python code.")
+
+        old_stdout = sys.stdout
+        sys.stdout = stdout_capture
         try:
-            from lateralus_lang.codegen.python import Target
-            from lateralus_lang.compiler import CompileOptions, Compiler
-
-            options = CompileOptions(target=Target.PYTHON, optimize=1)
-            compiler = Compiler(options)
-            py_code = compiler.compile_string(source)
-
-            # Redirect stdout
-            old_stdout = sys.stdout
-            sys.stdout = stdout_capture
-            try:
-                exec(py_code, self._globals)
-            finally:
-                sys.stdout = old_stdout
-
-            return self._globals.get("__last_value__")
-
-        except ImportError:
-            # Fallback: treat as Python for testing
-            old_stdout = sys.stdout
-            sys.stdout = stdout_capture
-            try:
-                exec(compile(source, "<notebook>", "exec"), self._globals)
-            finally:
-                sys.stdout = old_stdout
-            return None
+            exec(result.python_src, self._globals)
+        finally:
+            sys.stdout = old_stdout
+        return self._globals.get("__last_value__")
 
 
 # ---------------------------------------------------------------------------
