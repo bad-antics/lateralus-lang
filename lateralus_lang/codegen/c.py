@@ -1030,6 +1030,18 @@ class CTranspiler(ASTVisitor):
                 return
 
         val  = self._visit_expr(node.value) if node.value else "/* uninitialized */ {0}"
+        # An explicit annotation narrows the type: a list element is an
+        # ltl_value_t, and `let x: int = xs[i]` has to unwrap it.
+        if explicit is not None and node.value is not None:
+            if self._infer_ctype_from_expr(node.value) == "ltl_value_t":
+                if ctype == "int64_t":
+                    val = f"ltl_value_int({val})"
+                elif ctype == "double":
+                    val = f"ltl_value_double({val})"
+                elif ctype == "ltl_string_t*":
+                    val = f"ltl_value_str({val})"
+                elif ctype == "bool":
+                    val = f"((ltl_value_t){val}).b"
         self._w.line(f"{ctype} {name} = {val};")
         self._local_types[name] = ctype
         self._local_vars.add(name)
