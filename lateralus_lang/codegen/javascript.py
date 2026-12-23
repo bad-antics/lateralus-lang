@@ -227,6 +227,35 @@ const __ltl = {
   min:      (...a) => Math.min(...a.flat()),
   max:      (...a) => Math.max(...a.flat()),
 
+  // add — the `+` operator, with list semantics
+  //
+  // In JavaScript, `array + array` is string concatenation, so the
+  // JavaScript backend silently turned `xs + [y]` into a string. The
+  // Python backend has no such problem because Python's `+` already
+  // concatenates lists. This helper restores the intended behaviour:
+  // list + list concatenates, string + string concatenates, anything
+  // else is numeric addition.
+  add: (a, b) => {
+    if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b];
+    if (typeof a === 'string' || typeof b === 'string') return String(a) + String(b);
+    return a + b;
+  },
+
+  // list — turn an iterable into a list
+  list: (x) => Array.from(x ?? []),
+
+  // slice — Python-style slicing: slice(s, start) and slice(s, start, end)
+  slice: (x, start, end) => {
+    if (end === undefined) return Array.isArray(x) ? x.slice(start) : String(x).slice(start);
+    return Array.isArray(x) ? x.slice(start, end) : String(x).slice(start, end);
+  },
+
+  // slice_list — the name the Python backend uses for the same thing
+  slice_list: (x, start, end) => {
+    if (end === undefined) return Array.isArray(x) ? x.slice(start) : String(x).slice(start);
+    return Array.isArray(x) ? x.slice(start, end) : String(x).slice(start, end);
+  },
+
   // List builtins
   map:      (arr, fn) => arr.map(fn),
   filter:   (arr, fn) => arr.filter(fn),
@@ -283,7 +312,8 @@ const { pipe, pipeSafe, range, println, len, str, int, float, bool,
         any, all, none, distinct, flatten, first, last, zip, flat_map,
         upper, lower, trim, split, join, replace, contains,
         abs, sqrt, floor, ceil, round, pow, log, exp, sin, cos, tan,
-        min, max, PI, E, TAU, INF } = __ltl;
+        min, max, add, list, slice, slice_list,
+        PI, E, TAU, INF } = __ltl;
 
 // --------------------------------------------------------------------------
 """
@@ -412,6 +442,12 @@ class JavaScriptTranspiler:
             if op in ("..", "..="):
                 incl = "true" if op == "..=" else "false"
                 return f"__ltl.range({left}, {right})"
+            # `+` needs list semantics: in JavaScript `arr + arr` is
+            # string concatenation, so `xs + [y]` would silently produce
+            # a string instead of a longer list. __ltl.add dispatches on
+            # the runtime type, the same way Python's `+` already does.
+            if op == "+":
+                return f"__ltl.add({left}, {right})"
             # Map to JS ops
             js_op = BINARY_OPS.get(op, op)
             if op == "and":
