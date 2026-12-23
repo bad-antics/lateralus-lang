@@ -105,6 +105,21 @@ class TestBasicQuery:
         exists = Query().from_(USERS).where(lambda u: u["dept"] == "hr").exists()
         assert exists is False
 
+    def test_dotted_field_survives_projection(self):
+        rows = [{"line": {"qty": 2}}, {"line": {"qty": 3}}, {}]
+        projected = Query().from_(rows).select("line.qty").execute()
+        assert Query().from_(rows).pluck("line.qty") == [2, 3, None]
+        assert Query().from_(projected).pluck("line.qty") == [2, 3, None]
+        assert Query().from_(projected).select("line.qty").execute() == projected
+        assert Query().from_(projected).sum_as("line.qty", "total").execute() == [{"total": 5}]
+
+    def test_explicit_dotted_key_wins_even_when_null(self):
+        rows = [{"line.qty": None, "line": {"qty": 99}}, {"line.qty": 0}]
+        assert Query().from_(rows).pluck("line.qty") == [None, 0]
+        assert Query().from_(rows).select("line.qty").execute() == [
+            {"line.qty": None}, {"line.qty": 0}
+        ]
+
     def test_pluck(self):
         names = Query().from_(USERS).pluck("name")
         assert len(names) == 6
@@ -138,6 +153,22 @@ class TestOrdering:
 # ---------------------------------------------------------------------------
 
 class TestAggregation:
+    def test_dotted_field_aggregates(self):
+        rows = [{"line": {"qty": 2}}, {"line": {"qty": 3}}]
+        result = (Query().from_(rows)
+                  .aggregate("n", "count", "line.qty")
+                  .sum_as("line.qty", "total")
+                  .avg_as("line.qty", "mean").execute())
+        assert result == [{"n": 2, "total": 5, "mean": 2.5}]
+
+    def test_dotted_aggregate_preserves_flat_keys_zero_and_null_filter(self):
+        rows = [{"line.qty": 0, "line": {"qty": 99}}, {"line": {"qty": 4}},
+                {"line": {"qty": None}}, {"line": {}}, {}]
+        result = (Query().from_(rows)
+                  .aggregate("values", "collect", "line.qty")
+                  .count_as("rows").execute())
+        assert result == [{"values": [0, 4], "rows": 5}]
+
     def test_count_agg(self):
         result = (Query()
                   .from_(USERS)
