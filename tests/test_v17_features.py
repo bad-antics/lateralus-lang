@@ -98,6 +98,27 @@ class TestTOMLParser:
         data = parse_toml(toml_str)
         assert data["members"] == ["packages/core", "packages/cli"]
 
+    def test_inline_table_with_trailing_comment(self):
+        toml_str = (
+            '[dependencies]\n'
+            'math = { version = "^1.0", path = "../math" } # local checkout\n'
+        )
+        manifest = ProjectManifest._from_data(parse_toml(toml_str))
+        dep = manifest.dependencies["math"]
+        assert dep.version == "^1.0"
+        assert dep.path == "../math"
+
+    def test_arrays_with_trailing_comment(self):
+        assert parse_toml("nums = [1, 2] # trailing")["nums"] == [1, 2]
+        assert parse_toml('tags = ["a#b"] # trailing')["tags"] == ["a#b"]
+        toml_str = (
+            'values = [\n'
+            '  1, # first\n'
+            '  2,\n'
+            '] # trailing\n'
+        )
+        assert parse_toml(toml_str)["values"] == [1, 2]
+
     def test_full_manifest(self):
         toml_str = textwrap.dedent("""\
             [package]
