@@ -346,7 +346,7 @@ def main():
     files = []
     for f in args.files:
         p = Path(f)
-        if p.is_file() and p.suffix == ".ltl":
+        if p.is_file() and p.match("*.ltl"):
             files.append(p)
         elif p.is_dir():
             files.extend(sorted(p.rglob("*.ltl")))

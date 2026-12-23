@@ -641,7 +641,7 @@ print(f"\n  {_passed} passed  {_failed} failed")
         files = []
         for f in ns.files:
             p_path = pathlib.Path(f)
-            if p_path.is_file() and p_path.suffix == ".ltl":
+            if p_path.is_file() and p_path.match("*.ltl"):
                 files.append(p_path)
             elif p_path.is_dir():
                 files.extend(sorted(p_path.rglob("*.ltl")))
