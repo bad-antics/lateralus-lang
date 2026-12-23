@@ -412,6 +412,11 @@ class JavaScriptTranspiler:
             if op in ("..", "..="):
                 incl = "true" if op == "..=" else "false"
                 return f"__ltl.range({left}, {right})"
+            if op == "+" and not isinstance(node.left, Literal) and not isinstance(node.right, Literal):
+                return (
+                    "((a, b) => Array.isArray(a) && Array.isArray(b) ? a.concat(b) : a + b)"
+                    f"({left}, {right})"
+                )
             # Map to JS ops
             js_op = BINARY_OPS.get(op, op)
             if op == "and":
