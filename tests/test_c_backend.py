@@ -796,7 +796,9 @@ class TestCompilesAndRuns:
         from lateralus_lang.parser import Parser
 
         c_path = d / "prog.c"
-        exe = d / "prog.exe"
+        # No extension: gcc does not care, and the same name works on
+        # every platform.
+        exe = d / "prog"
         try:
             c_path.write_text(
                 transpile_to_c(Parser(Lexer(source).tokenize()).parse()),
