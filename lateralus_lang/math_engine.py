@@ -689,10 +689,28 @@ def covariance(x: List[float], y: List[float]) -> float:
 
 
 def correlation(x: List[float], y: List[float]) -> float:
-    sx, sy = std_dev(x), std_dev(y)
-    if sx == 0 or sy == 0:
+    if len(x) != len(y):
+        raise ValueError("covariance: x and y must have same length")
+    if len(x) < 2:
+        raise ValueError("variance requires at least 2 data points")
+    mx, my = mean(x), mean(y)
+    dx = [xi - mx for xi in x]
+    dy = [yi - my for yi in y]
+    # Rescale each series by its largest deviation before forming
+    # moments. Correlation is scale-invariant, and unscaled squared
+    # deviations of tiny series round into the subnormal range while
+    # cross-products stay normal, which pushed the coefficient
+    # outside [-1, 1] (see #2443).
+    ax = max(abs(v) for v in dx)
+    ay = max(abs(v) for v in dy)
+    if ax == 0 or ay == 0:
         raise ValueError("correlation: zero standard deviation")
-    return covariance(x, y) / (sx * sy)
+    sxy = sum((a / ax) * (b / ay) for a, b in zip(dx, dy))
+    sxx = sum((a / ax) ** 2 for a in dx)
+    syy = sum((b / ay) ** 2 for b in dy)
+    r = sxy / math.sqrt(sxx * syy)
+    # The exact coefficient lies in [-1, 1]; clamp rounding overshoot.
+    return max(-1.0, min(1.0, r))
 
 
 def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
@@ -700,6 +718,14 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     n = len(x)
     if n != len(y):
         raise ValueError("x and y must have same length")
+    # Exact-equality check on the original values: with a repeated
+    # point such as [0.1, 0.1, 0.1] the rounded mean (0.1000...02)
+    # leaves identical nonzero residuals, so ss_xx comes out positive
+    # and the zero check below misses the degenerate input (#2436).
+    # Comparing originals avoids rejecting distinct, closely spaced
+    # observations the way a tolerance would.
+    if n and all(xi == x[0] for xi in x):
+        raise ValueError("all x values are identical — infinite slope")
     mx, my = mean(x), mean(y)
     ss_xx = sum((xi - mx) ** 2 for xi in x)
     ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
