@@ -800,6 +800,9 @@ class CTranspiler(ASTVisitor):
                 return "ltl_string_t*"
             return "ltl_value_t"
         if isinstance(node, Ident):
+            # True / False are booleans.
+            if node.name in ("True", "False"):
+                return "bool"
             # Look up known local variable types
             nm = self._mangle(node.name)
             if nm in self._local_types:
@@ -1702,6 +1705,11 @@ class CTranspiler(ASTVisitor):
         # backend; the C backend needs them too, and they take values
         # in the uniform ltl_value_t form.
         if isinstance(node.callee, Ident) and node.callee.name in ("assert_eq", "assert_true"):
+            if node.callee.name == "assert_true" and len(node.args) == 1:
+                a = node.args[0]
+                at = self._infer_ctype_from_expr(a)
+                if self._bool_literal_ctype(a): at = "bool"
+                return f"ltl_assert_true({self._as_value_expr(a, at)}, NULL)"
             if len(node.args) == 2:
                 at = self._infer_ctype_from_expr(node.args[0])
                 bt = self._infer_ctype_from_expr(node.args[1])
