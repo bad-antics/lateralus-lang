@@ -238,3 +238,15 @@ class TestAsyncPipelineExecutor:
         pipe.add_stage(lambda s: s + "!")
         result = pipe.execute_sync(42)
         assert result == "42!"
+
+
+def test_parallel_reduce_applies_initial_once():
+    """#2237: initial must not be added once per chunk."""
+    from operator import add
+    from functools import reduce
+    from lateralus_lang.async_runtime import parallel_reduce
+
+    xs = [1, 2, 3, 4]
+    expected = reduce(add, xs, 10)
+    for workers in (1, 2, 4):
+        assert parallel_reduce(add, xs, initial=10, workers=workers) == expected

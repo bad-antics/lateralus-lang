@@ -650,14 +650,15 @@ def parallel_reduce(fn: Callable, items: List[Any],
 
     def reduce_chunk(chunk):
         from functools import reduce as _reduce
-        if initial is not None:
-            return _reduce(fn, chunk, initial)
+        # Do not seed every chunk — that multiplies `initial` by chunk count.
         return _reduce(fn, chunk)
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         partials = list(executor.map(reduce_chunk, chunks))
 
     from functools import reduce as _reduce
+    if initial is not None:
+        return _reduce(fn, partials, initial)
     return _reduce(fn, partials)
 
 
