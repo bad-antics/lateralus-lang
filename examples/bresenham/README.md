@@ -185,3 +185,61 @@ $ lateralus c examples/bresenham.ltl -o bresenham.c
 $ gcc -O2 -std=c99 -o bresenham bresenham.c -lm
 $ ./bresenham
 ```
+
+## Wall time against the original
+
+```
+Python reference (the original)        40.77 ms    1.00x
+Lateralus -> Python                   445.30 ms   10.92x
+Lateralus -> JavaScript               134.24 ms    3.29x
+Lateralus -> C                         11.71 ms    0.29x   BEATS
+
+all four outputs identical: True
+C compiles with gcc -O2 -std=c99: True
+```
+
+The original is the Python implementation this was ported from, in
+`reference/bresenham.py`.
+
+**Method.** Median of 9 runs after 2 warmups. The output goes to a
+file rather than a pipe — a pipe makes every implementation I/O-bound
+and hides the difference between them. Compilation is excluded; process
+startup and output are included. Line endings are normalised before the
+outputs are compared, because the Python backend emits CRLF on Windows
+and the others emit LF. Host: Windows 11, gcc 16.2.0, Node 24.21.0,
+CPython 3.12.14.
+
+### Why the pixels are streamed
+
+The first version of the port accumulated every pixel into one string
+and printed it at the end. That is quadratic: `ltl_str_concat`
+allocates and copies everything to the left of the join, so building
+one string out of 10240 pixels costs 415.80 ms where the original
+Python takes 53.74 ms.
+
+Rasterising is a streaming operation, so the port now prints each
+pixel as it produces it and never holds more than one at a time. That
+is where the C backend's speed shows: 11.71 ms.
+
+For the record, the same algorithm on the same workload, measured with
+no output at all:
+
+```
+                        Python      Lateralus->C
+accumulate a string     53.74 ms    415.80 ms
+only an integer         4.74 ms      9.15 ms
+```
+
+The integer-only version is the algorithm's own cost. The difference
+between the two rows is entirely the string building.
+
+### One thing that had to change to get there
+
+`print` is not implemented consistently across the backends: the Python
+backend ends the line, the C backend does not, and the JavaScript
+backend does not implement it at all. Only `println` behaves the same
+in all three, so the streaming version prints one pixel per line.
+
+That looks like a real defect rather than a deliberate difference, so
+it is reported separately upstream. The port does not depend on the
+fix either way.
