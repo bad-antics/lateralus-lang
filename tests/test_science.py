@@ -203,6 +203,16 @@ class TestFFT:
         assert abs(time_energy - freq_energy) < 1e-8
 
 
+
+    def test_ifft_large_amplitude_no_overflow(self):
+        # Regression test for #2760: finite inputs/outputs must not overflow
+        x = [complex(2.0 ** 1023), 0j]
+        bins = fft(x)
+        assert ifft(bins) == x
+        x8 = [complex(2.0 ** 1023)] + [0j] * 7
+        assert ifft(fft(x8)) == x8
+
+
 class TestSignalProcessing:
     def test_moving_average(self):
         data = [1, 2, 3, 4, 5]
