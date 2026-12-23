@@ -22,6 +22,10 @@ lateralus c kaprekar.ltl
 diff output.txt expected_output.txt
 ```
 
+## Disclosure
+
+Prepared with AI assistance (Muse). All code and output verified locally before submission.
+
 ## Algorithm
 
 1. For each number 0–9999:
