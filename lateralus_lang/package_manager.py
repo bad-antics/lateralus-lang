@@ -103,32 +103,101 @@ def parse_toml(text: str) -> dict:
     return result
 
 
+def _strip_toml_comment(raw: str) -> str:
+    """Remove a trailing ``#`` comment that sits outside any string.
+
+    Applies to every value shape (bare scalars, strings, arrays and
+    inline tables): a ``#`` outside a quoted string starts a comment
+    that runs to the end of the line. Multi-line strings keep their
+    content intact; only text after the closing delimiter is scanned.
+    """
+    for delim in ('"""', "'''"):
+        if raw.startswith(delim):
+            end = raw.find(delim, 3)
+            if end == -1:
+                return raw
+            rest = raw[end + 3:]
+            hash_idx = rest.find("#")
+            if hash_idx >= 0:
+                rest = rest[:hash_idx]
+            return raw[:end + 3] + rest
+
+    in_str = False
+    quote = ""
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if in_str:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                in_str = False
+        elif ch in ('"', "'"):
+            in_str = True
+            quote = ch
+        elif ch == "#":
+            return raw[:i].rstrip()
+        i += 1
+    return raw
+
+
+def _toml_bracket_depth(s: str) -> int:
+    """Net ``[``/``{`` depth of *s*, ignoring brackets inside strings."""
+    depth = 0
+    in_str = False
+    quote = ""
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if in_str:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                in_str = False
+        elif ch in ('"', "'"):
+            in_str = True
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        i += 1
+    return depth
+
+
+def _toml_matching_bracket(s: str) -> int:
+    """Index of the bracket matching the opener at ``s[0]``, or -1."""
+    depth = 0
+    in_str = False
+    quote = ""
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if in_str:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                in_str = False
+        elif ch in ('"', "'"):
+            in_str = True
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
 def _parse_toml_value(raw: str, lines: list[str] = None,
                       line_idx: int = 0) -> Any:
     """Parse a single TOML value."""
-    raw = raw.strip()
-
-    # Strip trailing comments (not inside strings)
-    if raw and raw[0] not in ('"', "'", "[", "{"):
-        comment_idx = raw.find("#")
-        if comment_idx > 0:
-            raw = raw[:comment_idx].strip()
-    elif raw and raw[0] in ('"', "'"):
-        # String with possible inline comment: "value" # comment
-        quote = raw[0]
-        # Find the closing quote (skip escaped quotes)
-        end_q = 1
-        while end_q < len(raw):
-            if raw[end_q] == '\\':
-                end_q += 2
-                continue
-            if raw[end_q] == quote:
-                # Check for triple-quote (handled below)
-                if raw[1:3] == quote * 2:
-                    break
-                raw = raw[:end_q + 1]
-                break
-            end_q += 1
+    raw = _strip_toml_comment(raw.strip())
 
     # Multi-line basic string
     if raw.startswith('"""'):
@@ -179,20 +248,25 @@ def _parse_toml_value(raw: str, lines: list[str] = None,
 def _parse_toml_array(raw: str, lines: list[str] = None,
                       line_idx: int = 0) -> Any:
     """Parse a TOML array, possibly multi-line."""
-    # Accumulate until matching ]
-    content = raw
+    # Accumulate until the brackets balance. Comments are stripped per
+    # line (outside strings) so a `]` or `#` inside a comment or string
+    # cannot corrupt the depth count or the final slice.
+    content = _strip_toml_comment(raw.strip())
     extra = 0
-    bracket_depth = content.count("[") - content.count("]")
+    bracket_depth = _toml_bracket_depth(content)
     while bracket_depth > 0 and lines and line_idx + extra + 1 < len(lines):
         extra += 1
-        next_line = lines[line_idx + extra].strip()
-        if next_line.startswith("#"):
+        next_line = _strip_toml_comment(lines[line_idx + extra].strip())
+        if not next_line:
             continue
         content += " " + next_line
-        bracket_depth = content.count("[") - content.count("]")
+        bracket_depth = _toml_bracket_depth(content)
 
-    # Strip outer brackets
-    inner = content.strip()[1:-1].strip()
+    # Strip outer brackets: slice up to the matching closing bracket
+    # rather than assuming the final character is `]`.
+    content = content.strip()
+    end = _toml_matching_bracket(content)
+    inner = content[1:end].strip() if end > 0 else content[1:-1].strip()
     if not inner:
         return ([], extra) if extra else []
 
