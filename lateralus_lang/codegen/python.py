@@ -23,6 +23,7 @@ standalone (add __main__ guard and import shims for the ltl stdlib).
 """
 from __future__ import annotations
 
+import json
 from typing import List, Optional
 
 from ..ast_nodes import (
@@ -1565,7 +1566,9 @@ class PythonTranspiler(ASTVisitor):
             parts = []
             for kind, val in node.parts:
                 if kind == "str":
-                    parts.append(val.replace("{", "{{").replace("}", "}}"))
+                    # The lexer has already decoded escapes in the literal text.
+                    escaped = json.dumps(val, ensure_ascii=False)[1:-1]
+                    parts.append(escaped.replace("{", "{{").replace("}", "}}"))
                 else:
                     # Swap " → ' inside expression slots to avoid f-string conflicts
                     safe_val = val.replace('"', "'")
