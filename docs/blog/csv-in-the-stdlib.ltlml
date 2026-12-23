@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSV in the Standard Library</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "CSV in the Standard Library"
+author: bad-antics
+date: 2026-12-13
+abstract: Parse and generate CSV with stdlib.csv — parse, parse_dict, generate, and generate_dict — with a runnable example that pins quoted fields, a custom delimiter, and round-trip behavior.
+---
+
+# CSV in the Standard Library
+
+CSV is still how a lot of the world moves tabular data around. `stdlib/csv.ltl` (v2.2.0) is a small, dependency-free module with four public functions: `parse`, `parse_dict`, `generate`, and `generate_dict`. This post walks through each one with concrete inputs and pinned outputs, then shows how to run the companion example.
+
+> **A note on running the examples.** The `ltlc` CLI in this tree does not link `stdlib/` modules into programs at runtime yet. The companion example therefore embeds the module source from [`stdlib/csv.ltl`](../../stdlib/csv.ltl) verbatim, plus four one-line runtime shims, so it runs standalone. The function names, signatures, and behavior described below match the module exactly.
+
+## The API at a glance
+
+| Function | Signature | Returns |
+|----------|-----------|---------|
+| `parse` | `parse(text: str, delimiter: str) -> list` | `list[list[str]]`, one inner list per non-empty input line |
+| `parse_dict` | `parse_dict(text: str, delimiter: str) -> list` | `list[map]`, one map per data row, keyed by the header row |
+| `generate` | `generate(rows: list, delimiter: str) -> str` | CSV text, one line per row, always ending in a newline |
+| `generate_dict` | `generate_dict(records: list, headers: list, delimiter: str) -> str` | CSV text with a header row built from `headers` |
+
+Every function takes an explicit `delimiter: str`. Pass `""` to fall back to the default comma.
+
+## Parsing rows with `parse`
+
+`parse` turns CSV text into a list of rows, where every field is a string:
+
+```lateralus
+let quoted = parse("name,quote\nAlice,\"Hello, world\"\nBob,\"He said \"\"hi\"\"\"\n", ",")
+```
+
+The example renders this vector through `show_rows()` (fields joined with ` | `, rows with ` / `) and pins the exact result:
+
+```text
+name | quote / Alice | Hello, world / Bob | He said "hi"
+```
+
+Three rows come back: the header row, `["Alice", "Hello, world"]`, and `["Bob", "He said \"hi\""]`. A field wrapped in double quotes keeps the delimiter it contains, and a doubled quote inside a quoted field decodes to one literal quote.
+
+Behavior worth knowing:
+
+- Input is split on `\n` only. Each line is trimmed first, and lines that are empty after trimming are skipped.
+- CRLF input works because the trailing `\r` is removed by that trim.
+- There are no multi-line quoted fields, since lines are split before quoting is handled.
+- All values are strings; numeric conversion is up to you.
+
+Custom delimiters work the same way:
+
+```lateralus
+let semicolons = parse("sku;description;price\nA-1;\"Bolt; 12mm\";0.50\nB-2;\"Nut, hex\";0.25\n", ";")
+```
+
+```text
+sku | description | price / A-1 | Bolt; 12mm | 0.50 / B-2 | Nut, hex | 0.25
+```
+
+## Parsing records with `parse_dict`
+
+`parse_dict` uses the first row as header names and returns one map per data row:
+
+```lateralus
+let people = parse_dict("name,role,team\nAlice,Engineer,Core\nBob,Designer\n", ",")
+```
+
+```text
+Alice | Engineer | Core
+Bob | Designer | []
+```
+
+The `[]` marks `people[1]["team"]`, which is the empty string: Bob's row is shorter than the header row, so missing columns are padded with `""`. Extra columns beyond the header are ignored. If the input has fewer than two rows (header only, or nothing), `parse_dict` returns `[]`. With duplicate header names, the later column wins.
+
+## Generating with `generate`
+
+`generate` takes a list of rows and returns CSV text with a trailing newline. Fields are stringified with `str()` and quoted only when needed: when they contain the delimiter, a double quote, or a newline. Embedded quotes are doubled.
+
+```lateralus
+let g1 = generate([["name", "quote"], ["Alice", "Hello, world"], ["Bob", "He said \"hi\""]], ",")
+```
+
+The example prints the result through `show_text()`, which renders newlines as `\n` so the whole string fits on one line:
+
+```text
+name,quote\nAlice,"Hello, world"\nBob,"He said ""hi"""\n
+```
+
+The final `\n` is always there. With a custom delimiter, quoting follows the delimiter you pass:
+
+```lateralus
+let g2 = generate([["sku", "description"], ["A-1", "Bolt; 12mm"]], ";")
+```
+
+```text
+sku;description\nA-1;"Bolt; 12mm"\n
+```
+
+## Generating records with `generate_dict`
+
+`generate_dict` turns a list of maps into CSV. Column order comes from the `headers` argument, not from the maps:
+
+```lateralus
+let alice = map_new()
+alice["name"] = "Alice"
+alice["age"] = 30
+let bob = map_new()
+bob["name"] = "Bob"
+
+let g3 = generate_dict([alice, bob], ["name", "age", "city"], ",")
+```
+
+```text
+name,age,city\nAlice,30,\nBob,,\n
+```
+
+Headers keep the order given. Missing keys become empty fields (`city` for both records, and `age` for Bob), and non-string values such as `30` are converted with `str()` before generation.
+
+## Round-trips
+
+`generate` and `parse` compose cleanly for data whose fields have no leading or trailing whitespace and no embedded newlines:
+
+```lateralus
+let rows = [["id", "note"], ["1", "a,b"], ["2", "say \"hi\""], ["3", "plain"]]
+let back = parse(generate(rows, ","), ",")
+```
+
+```text
+id | note / 1 | a,b / 2 | say "hi" / 3 | plain
+```
+
+The same chain also works when you start from CSV text — parse, regenerate, and parse again:
+
+```lateralus
+let original = "name,note\nAlice,\"a,b\"\nBob,\"say \"\"hi\"\"\"\n"
+let cycled = parse(generate(parse(original, ","), ","), ",")
+```
+
+```text
+name | note / Alice | a,b / Bob | say "hi"
+```
+
+Fields containing `\n` are quoted by `generate`, but `parse` splits lines before it handles quoting, so generated multi-line fields cannot be read back.
+
+`parse_dict` and `generate_dict` round-trip the same way, and you can reorder columns on the way out:
+
+```lateralus
+let records = parse_dict("name,age\nAlice,30\n", ",")
+let reordered = generate_dict(records, ["age", "name"], ",")
+```
+
+```text
+age,name\n30,Alice\n
+```
+
+Values come back as strings: the `30` that went in as text is still `"30"` after the round-trip.
+
+## Run the example
+
+The companion example is [`examples/csv_tutorial.ltl`](../../examples/csv_tutorial.ltl). From the repository root:
+
+```bash
+./bin/ltlc run examples/csv_tutorial.ltl
+```
+
+Every vector above is checked with `assert_eq`; the program exits non-zero if an expected value ever drifts. The full expected output is:
+
+```text
+== stdlib.csv tutorial ==
+name | quote / Alice | Hello, world / Bob | He said "hi"
+PASS  parse: quoted fields
+sku | description | price / A-1 | Bolt; 12mm | 0.50 / B-2 | Nut, hex | 0.25
+PASS  parse: custom delimiter
+Alice | Engineer | Core
+Bob | Designer | []
+PASS  parse_dict: header mapping
+PASS  parse_dict: short row padded with empty string
+PASS  parse_dict: header-only input yields no records
+name,quote\nAlice,"Hello, world"\nBob,"He said ""hi"""\n
+PASS  generate: quotes fields containing the delimiter or quotes
+sku;description\nA-1;"Bolt; 12mm"\n
+PASS  generate: custom delimiter
+name,age,city\nAlice,30,\nBob,,\n
+PASS  generate_dict: header order, missing keys, int coercion
+id | note / 1 | a,b / 2 | say "hi" / 3 | plain
+PASS  round-trip: generate -> parse
+name | note / Alice | a,b / Bob | say "hi"
+PASS  round-trip: parse -> generate -> parse
+age,name\n30,Alice\n
+PASS  round-trip: parse_dict -> generate_dict with reordered headers
+ALL CHECKS PASSED
+```
+
+You can type-check the example without running it:
+
+```bash
+./bin/ltlc check examples/csv_tutorial.ltl
+```
+
+## Run the tests
+
+The focused tests cover both the stdlib modules and this tutorial's example:
+
+```bash
+pytest tests/test_v22_features.py tests/test_csv_tutorial.py -q
+```
+
+`tests/test_v22_features.py` compiles every v2.2 stdlib module (including `stdlib/csv.ltl`); `tests/test_csv_tutorial.py` checks that the functions vendored in the example still match `stdlib/csv.ltl` verbatim and that the example runs end to end. All tests should pass.
+
+The full suite is also available. Install the package first so subprocess-based tests can import `lateralus_lang`:
+
+```bash
+pip install -e .
+make test
+```
+
+## Behavior notes and limitations
+
+- **Strings all the way down.** `parse` performs no type inference; convert fields with `int()`, `float()`, or your own parser.
+- **Line trimming.** Each line is trimmed before parsing, so leading/trailing whitespace on a line is dropped. A plain value like `  x  ` comes back as `x` after a `generate` → `parse` round-trip.
+- **Single-character delimiters.** `parse` compares one character at a time, so pass a single-character delimiter (the default is `,` via `""`). `generate` joins with the full delimiter string.
+- **Quoting.** `generate` quotes a field when it contains the delimiter, a double quote, or a newline, and escapes `"` as `""`.
+- **Empty input.** `generate([])` returns `"\n"` — one newline, not an empty string.
+- **Header edge cases.** `parse_dict` returns `[]` when there are fewer than two rows, pads short rows with `""`, ignores extra cells, and lets later duplicate headers win.
+- **Key order.** `generate_dict` always follows the `headers` argument; map iteration order never matters.
+
+## Source
+
+- Module: [`stdlib/csv.ltl`](../../stdlib/csv.ltl)
+- Runnable example: [`examples/csv_tutorial.ltl`](../../examples/csv_tutorial.ltl)
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
