@@ -6,7 +6,7 @@
 // -- Construction ----------------------------------------------------
 
 /// Create a new event emitter.
-/// Returns a map of event_name -> [handler, handler, …].
+/// Returns an emitter map keyed by event name.
 pub fn new() -> map {
     return {}
 }
@@ -19,15 +19,16 @@ pub fn on(emitter: map, event: str, handler: fn) -> map {
     if contains(keys(emitter), event) {
         handlers = emitter[event]
     }
-    handlers = handlers + [handler]
+    // Store every handler in the same tagged shape.  This avoids relying on
+    // typeof() to distinguish callables from one-shot marker lists at runtime.
+    handlers = handlers + [["on", handler]]
     emitter[event] = handlers
     return emitter
 }
 
 /// Register a one-shot handler (fires once then removes itself).
-/// Wraps the handler in a list marker so emit() can detect it.
+/// Stores the handler with a one-shot marker so fire() can discard it.
 pub fn once(emitter: map, event: str, handler: fn) -> map {
-    // Store as ["once", handler] to mark as one-shot
     let handlers = []
     if contains(keys(emitter), event) {
         handlers = emitter[event]
@@ -43,7 +44,7 @@ pub fn off(emitter: map, event: str, handler: fn) -> map {
         return emitter
     }
     let handlers = emitter[event]
-    let new_handlers = handlers |> filter(fn(h) { h != handler })
+    let new_handlers = handlers |> filter(fn(h) { h[1] != handler })
     emitter[event] = new_handlers
     return emitter
 }
@@ -66,12 +67,12 @@ pub fn fire(emitter: map, event: str, data) -> map {
     let handlers = emitter[event]
     let keep = []
     for h in handlers {
-        if typeof(h) == "list" && len(h) == 2 && h[0] == "once" {
+        if h[0] == "once" {
             // One-shot handler: fire and discard
             h[1](data)
         } else {
             // Normal handler: fire and keep
-            h(data)
+            h[1](data)
             keep = keep + [h]
         }
     }

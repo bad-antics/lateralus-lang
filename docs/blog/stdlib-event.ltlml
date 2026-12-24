@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Persistent and One-Shot Events</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "stdlib.event: Persistent and One-Shot Events"
+author: Lateralus contributors
+date: 2026-11-29
+abstract: Decouple producers and consumers with persistent listeners, one-shot listeners, and explicit listener inspection.
+---
+
+# A tiny event bus
+
+stdlib.event stores named listener lists in a plain map. Producers only need an event name and payload; consumers decide whether to listen repeatedly with on or exactly once with once.
+
+```lateralus
+import stdlib.event
+
+let bus = event.new()
+bus = event.on(bus, "job_done", fn(job_id) {
+    println("audit:" + job_id)
+})
+bus = event.once(bus, "job_done", fn(job_id) {
+    println("first completion:" + job_id)
+})
+```
+
+Both registration functions return the updated emitter. Keep assigning that return value so the data flow stays explicit.
+
+## Fire twice, handle once
+
+The first dispatch calls both listeners. The once listener is removed after that call, while the persistent listener remains:
+
+```lateralus
+println(event.handler_count(bus, "job_done")) // 2
+bus = event.fire(bus, "job_done", "A")
+println(event.handler_count(bus, "job_done")) // 1
+bus = event.fire(bus, "job_done", "B")
+println(event.handler_count(bus, "job_done")) // 1
+```
+
+The pinned vector in tests/test_stdlib_event.py checks the exact callback order as well as the 2 -> 1 -> 1 handler counts.
+
+## Inspect before wiring more work
+
+has_listeners and handler_count make subscriptions observable without exposing callback details:
+
+```lateralus
+if event.has_listeners(bus, "job_done") {
+    println("job_done is wired")
+}
+
+println(event.handler_count(bus, "missing")) // 0
+bus = event.fire(bus, "missing", "ignored") // no-op
+```
+
+Use off(bus, name, handler) when you have the original handler and want to remove just that subscription. off_all clears one event, while reset returns a fresh empty emitter.
+
+## When this pattern helps
+
+An event emitter is useful when a producer should not know every consumer: a worker can publish job_done, while audit logging, UI updates, and one-time initialization subscribe independently. The emitter stays synchronous and deliberately small; if a callback needs queueing, retries, or back-pressure, keep that policy outside the event module.
+
+The runnable examples/stdlib_event.ltl mirrors the tutorial scenario. The regression tests execute the real stdlib/event.ltl source and pin persistent-listener, one-shot-listener, removal, and missing-event behavior.
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
