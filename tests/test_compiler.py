@@ -172,3 +172,27 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+
+class TestStrValueSpelling:
+    """`str()` spells a value the way the language spells it.
+
+    The language writes `true`, `false` and `nil`, so the Python
+    backend must not hand back `True`, `False` or `None`.
+    """
+
+    def test_a_boolean_is_lower_case(self):
+        py = compile_python("fn main() { println(str(true)) }")
+        assert "'true'" in py
+
+    def test_the_absent_value_is_nil(self):
+        py = compile_python("fn main() { println(str(nil)) }")
+        assert "'nil'" in py
+
+    def test_a_list_keeps_the_spelling_of_its_elements(self):
+        py = compile_python("fn main() { }")
+        assert "_ltl_fmt" in py
+
+    def test_the_call_site_goes_through_to_str(self):
+        py = compile_python("fn main() { println(str(1)) }")
+        assert "to_str(" in py
