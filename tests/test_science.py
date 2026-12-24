@@ -234,6 +234,12 @@ class TestDistributions:
     def test_normal_pdf_symmetric(self):
         assert abs(normal_pdf(1) - normal_pdf(-1)) < 1e-15
 
+    def test_normal_pdf_narrow_tail(self):
+        # exp(-800) / (1e-100 * sqrt(2*pi)), evaluated at 28-digit precision.
+        expected = 1.463270250838303e-248
+        for x in (-4e-99, 4e-99):
+            assert math.isclose(normal_pdf(x, 0, 1e-100), expected, rel_tol=1e-12)
+
     def test_normal_cdf_half(self):
         assert abs(normal_cdf(0) - 0.5) < 1e-10
 

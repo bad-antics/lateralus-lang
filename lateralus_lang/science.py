@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import cmath
 import math
+import sys
 from dataclasses import dataclass
 from typing import Callable
 
@@ -341,7 +342,12 @@ def upsample(data: list[float], factor: int) -> list[float]:
 def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
     """Normal (Gaussian) probability density function."""
     z = (x - mu) / sigma
-    return math.exp(-0.5 * z * z) / (sigma * math.sqrt(2 * math.pi))
+    exponent = -0.5 * z * z
+    numerator = math.exp(exponent)
+    # A narrow scale can bring a subnormal or underflowed numerator back into range.
+    if numerator < sys.float_info.min and 0 < sigma < 1:
+        return math.exp(exponent - math.log(sigma) - 0.5 * math.log(2 * math.pi))
+    return numerator / (sigma * math.sqrt(2 * math.pi))
 
 
 def normal_cdf(x: float, mu: float = 0, sigma: float = 1) -> float:
