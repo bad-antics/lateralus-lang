@@ -1,0 +1,148 @@
+// ===================================================================
+// benchmarks/src/stdlib.ltl — combined stdlib micro-benchmark
+// -------------------------------------------------------------------
+// Imports the codec/crypto modules and runs one workload per process.
+// The benchmark name comes from the LTL_BENCH environment variable so
+// run_benchmarks.py can drive all five through the same file.
+//
+// Workloads (identical inputs on every backend):
+//   xxhash64        - XXH64 over 2 MiB
+//   lz4             - LZ4 block compress + decompress round-trip, 4 MiB
+//   chacha20        - ChaCha20 encrypt 1 MiB (key/nonce from seed block)
+//   aho_corasick    - 1000 patterns, 1 MiB text
+//   radix_sort_u32  - 100,000 u32 keys
+// ===================================================================
+
+import os
+import xxhash
+import lz4
+import chacha20
+import aho_corasick
+import radix_sort
+
+// Deterministic 256-byte seed block (same formula in every backend).
+fn make_block() -> list {
+    let block = []
+    let i = 0
+    while i < 256 {
+        block = push(block, (i * 31) % 256)
+        i = i + 1
+    }
+    return block
+}
+
+// Grow a byte list to exactly n bytes by repeated doubling.
+fn grow(base: list, n: int) -> list {
+    let out = base
+    while len(out) < n {
+        out = out + out
+    }
+    return slice(out, 0, n)
+}
+
+// n patterns "pa1000".."pa1999" (deterministic across backends).
+fn make_patterns(n: int) -> list {
+    let pats = []
+    let i = 0
+    while i < n {
+        let s = "pa" + str(1000 + i)
+        pats = push(pats, s)
+        i = i + 1
+    }
+    return pats
+}
+
+// 256-byte text block: the first 30 patterns + 76 filler bytes.
+fn make_text_block(pats: list) -> list {
+    let t = []
+    let i = 0
+    while i < 30 {
+        let p = pats[i]
+        let j = 0
+        while j < len(p) {
+            t = push(t, ord(slice(p, j, j + 1)))
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let f = 0
+    while f < 76 {
+        t = push(t, 120 + (f % 7))
+        f = f + 1
+    }
+    return t
+}
+
+// Hex encode the first len(b) bytes (list of ints) — lowercase, same as python bytes.hex().
+fn to_hex(b: list) -> str {
+    let hx = "0123456789abcdef"
+    let s = ""
+    let i = 0
+    while i < len(b) {
+        let v = b[i]
+        s = s + slice(hx, v >> 4, (v >> 4) + 1) + slice(hx, v & 15, (v & 15) + 1)
+        i = i + 1
+    }
+    return s
+}
+
+fn bstr(b: bool) -> str {
+    if b {
+        return "true"
+    }
+    return "false"
+}
+
+fn main() {
+    let bench = os.environ.get("LTL_BENCH", "xxhash64")
+    let block = make_block()
+
+    if bench == "xxhash64" {
+        let data = grow(block, 2097152)
+        println("xxhash64 " + str(xxhash.xxh64(data, 0)))
+    }
+
+    if bench == "lz4" {
+        let data = grow(block, 4194304)
+        let c = lz4.compress(data)
+        let d = lz4.decompress(c)
+        println("lz4 ok=" + bstr(d == data) + " clen=" + str(len(c)) + " digest=" + str(xxhash.xxh64(d, 0)))
+    }
+
+    if bench == "chacha20" {
+        let data = grow(block, 1048576)
+        let key = slice(block, 0, 32)
+        let nonce = slice(block, 0, 12)
+        let ct = chacha20.encrypt(key, nonce, 0, data)
+        let head = slice(ct, 0, 16)
+        println("chacha20 len=" + str(len(ct)) + " head=" + to_hex(head) + " digest=" + str(xxhash.xxh64(ct, 0)))
+    }
+
+    if bench == "aho_corasick" {
+        let pats = make_patterns(1000)
+        let tblock = make_text_block(pats)
+        let text = grow(tblock, 1048576)
+        println("aho_corasick hits=" + str(aho_corasick.count_matches(pats, text)))
+    }
+
+    if bench == "radix_sort_u32" {
+        let keys = []
+        let i = 0
+        while i < 100000 {
+            keys = push(keys, (i * 2654435761 + 12345) % 4294967296)
+            i = i + 1
+        }
+        let sorted = radix_sort.radix_sort_u32(keys)
+        let ok = true
+        let k = 1
+        while k < len(sorted) {
+            if sorted[k] < sorted[k - 1] {
+                ok = false
+            }
+            k = k + 1
+        }
+        println("radix_sort_u32 ok=" + bstr(ok) + " head=" + str(sorted[0]) + "," + str(sorted[1]) + "," + str(sorted[2]) + "," + str(sorted[3]) + " tail=" + str(sorted[99996]) + "," + str(sorted[99997]) + "," + str(sorted[99998]) + "," + str(sorted[99999]))
+    }
+}
+
+main()
