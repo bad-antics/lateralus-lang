@@ -7,3 +7,4 @@
 | 2026-12-23 | @baizhu66018 | $25 — de Bruijn sequences (FKM construction) | [#2710](https://github.com/bad-antics/lateralus-lang/issues/2710) | Submitted (PR #2709, open) |
 | 2026-12-23 | @baizhu66018 | $25 — Booth's algorithm (least lexicographic rotation) | [#2702](https://github.com/bad-antics/lateralus-lang/issues/2702) | Submitted (PR #2703, open) |
 | 2026-12-23 | @baizhu66018 | $10 — the `lateralus test` command fails on a clean checkout | [#2696](https://github.com/bad-antics/lateralus-lang/issues/2696) | Reported |
+| 2026-12-24 | @baizhu66018 | $10 - the JavaScript backend cannot emit a user function whose name is one of its builtins | [#2811](https://github.com/bad-antics/lateralus-lang/issues/2811) | Reported (PR #2812, open) |
