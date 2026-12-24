@@ -12,3 +12,6 @@
 | 2026-12-24 | @baizhu66018 | $10 - the C backend casts instead of converting, so `int("42")` returns a pointer | [#2815](https://github.com/bad-antics/lateralus-lang/issues/2815) | Reported (PR #2816, open) |
 | 2026-12-24 | @baizhu66018 | $10 - the C backend emits the integer `abs` for a bare call, so `abs(-5.5)` truncates | [#2820](https://github.com/bad-antics/lateralus-lang/issues/2820) | Reported (PR #2821, open) |
 | 2026-12-24 | @baizhu66018 | $10 - the Python backend's math module is missing `abs`, `round`, `min` and `max` | [#2822](https://github.com/bad-antics/lateralus-lang/issues/2822) | Reported (PR #2823, open) |
+| 2026-12-24 | @baizhu66018 | $10 - the wasm backend returns an empty module for every program and reports success | [#2827](https://github.com/bad-antics/lateralus-lang/issues/2827) | Reported |
+| 2026-12-24 | @baizhu66018 | $10 - the Python backend prints `nil` as `None` | [#2828](https://github.com/bad-antics/lateralus-lang/issues/2828) | Reported (PR #2830, open) |
+| 2026-12-24 | @baizhu66018 | $10 - `throw "boom"` raises a TypeError in the Python backend | [#2829](https://github.com/bad-antics/lateralus-lang/issues/2829) | Reported |
