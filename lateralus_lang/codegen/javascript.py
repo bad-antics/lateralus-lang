@@ -204,6 +204,13 @@ const __ltl = {
 
   // println
   println: (...args) => console.log(...args),
+  print: (...args) => {
+    if (typeof process !== 'undefined' && process.stdout?.write) {
+      process.stdout.write(args.map(String).join(' '));
+    } else {
+      console.log(...args);
+    }
+  },
 
   // Built-in functions
   len:      (x) => x == null ? 0 : (x.length ?? Object.keys(x).length),
@@ -278,12 +285,13 @@ const __ltl = {
 };
 
 // Bring into scope
-const { pipe, pipeSafe, range, println, len, str, int, float, bool,
+const { pipe, pipeSafe, range, print, println, len, str, int, float, bool,
         map, filter, reduce, sort, sort_by, take, drop, sum, product,
         any, all, none, distinct, flatten, first, last, zip, flat_map,
         upper, lower, trim, split, join, replace, contains,
         abs, sqrt, floor, ceil, round, pow, log, exp, sin, cos, tan,
         min, max, PI, E, TAU, INF } = __ltl;
+const io = { print, println };
 
 // --------------------------------------------------------------------------
 """
@@ -323,9 +331,11 @@ class JavaScriptTranspiler:
         js_code = transpiler.transpile_string(lateralus_source)
     """
 
-    def __init__(self, module_format: str = "esm", include_runtime: bool = True) -> None:
+    def __init__(self, module_format: str = "esm", include_runtime: bool = True,
+                 *, run_main: bool = False) -> None:
         self.module_format = module_format  # 'esm' | 'cjs' | 'iife'
         self.include_runtime = include_runtime
+        self.run_main = run_main
         self._buf = JSBuffer()
         self._struct_names: set[str] = set()
         self._enum_names: set[str] = set()
@@ -742,6 +752,17 @@ class JavaScriptTranspiler:
         # Body
         for stmt in node.body:
             self._emit_node(stmt)
+        if self.run_main and any(
+            isinstance(stmt, FnDecl) and stmt.name == "main" and not stmt.params
+            for stmt in node.body
+        ) and not any(
+            isinstance(stmt, ExprStmt)
+            and isinstance(stmt.expr, CallExpr)
+            and isinstance(stmt.expr.callee, Ident)
+            and stmt.expr.callee.name == "main"
+            for stmt in node.body
+        ):
+            self._buf.write("main();")
 
     # -- Visitor: ImportStmt ---------------------------------------------
 
@@ -1274,10 +1295,10 @@ class JavaScriptTranspiler:
 # ---------------------------------------------------------------------------
 
 def transpile_to_js(source: str, module_format: str = "esm",
-                    include_runtime: bool = True) -> str:
+                    include_runtime: bool = True, *, run_main: bool = False) -> str:
     """Transpile LATERALUS source to JavaScript."""
     t = JavaScriptTranspiler(module_format=module_format,
-                             include_runtime=include_runtime)
+                             include_runtime=include_runtime, run_main=run_main)
     return t.transpile_string(source)
 
 
