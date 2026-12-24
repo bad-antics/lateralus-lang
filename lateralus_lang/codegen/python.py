@@ -276,7 +276,19 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def pad_center(s, n, c=' '):return str(s).center(n, c)"
         self._w += "def format_int(n, width=0):return str(n).rjust(width) if width else str(n)"
         self._w += "def format_float(n, prec=2):return f'{n:.{prec}f}'"
-        self._w += "def to_str(v):            return _builtins.str(v)"
+        # Lateralus spells its booleans in lower case, so `str()` must
+        # not hand back Python's `True` / `False`.
+        self._w += "def _ltl_fmt(v):"
+        self._w += "    if v is True:  return 'true'"
+        self._w += "    if v is False: return 'false'"
+        self._w += "    if type(v) is list:"
+        self._w += "        return '[' + ', '.join(_ltl_fmt(x) for x in v) + ']'"
+        self._w += "    return _builtins.repr(v)"
+        self._w += "def to_str(v):"
+        self._w += "    if v is True:  return 'true'"
+        self._w += "    if v is False: return 'false'"
+        self._w += "    if type(v) is list: return _ltl_fmt(v)"
+        self._w += "    return _builtins.str(v)"
         self._w += "def to_int(v):            return _builtins.int(v)"
         self._w += "def to_float(v):          return _builtins.float(v)"
         self._w += "def to_bool(v):           return _builtins.bool(v)"
@@ -1513,7 +1525,12 @@ class PythonTranspiler(ASTVisitor):
             args = ", ".join(self._expr(a) for a in node.args)
             kwargs = ", ".join(f"{k}={self._expr(v)}" for k, v in node.kwargs)
             all_args = ", ".join(filter(None, [args, kwargs]))
-            return f"{self._expr(node.callee)}({all_args})"
+            # `str()` has to go through the runtime helper, or a boolean
+            # comes back as Python's `True` / `False`.
+            callee = node.callee
+            if isinstance(callee, Ident) and callee.name == "str":
+                return f"to_str({all_args})"
+            return f"{self._expr(callee)}({all_args})"
         if isinstance(node, IndexExpr):
             return f"{self._expr(node.obj)}[{self._expr(node.index)}]"
         if isinstance(node, FieldExpr):
