@@ -303,7 +303,11 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
                 check: bool = False, diff: bool = False) -> bool:
     """Format a single file. Returns True if file was already formatted."""
     formatter = LateralusFormatter(config)
-    original = path.read_text()
+    with path.open("r", newline=None) as stream:
+        original = stream.read()
+        # Preserve the file's existing line ending (LF or CRLF) on write;
+        # mixed or missing endings fall back to the platform default.
+        eol = stream.newlines if isinstance(stream.newlines, str) else None
     formatted = formatter.format(original)
 
     if original == formatted:
@@ -324,7 +328,7 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
         sys.stdout.writelines(d)
         return False
 
-    path.write_text(formatted)
+    path.write_text(formatted, newline=eol)
     print(f"  Formatted: {path}")
     return False
 
