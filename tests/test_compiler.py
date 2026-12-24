@@ -2,6 +2,7 @@
 tests/test_compiler.py  -  End-to-end compiler pipeline tests
 """
 import pathlib
+import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
@@ -172,3 +173,54 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+
+class TestBooleanStringification:
+    """`str()` on a boolean has to use the language's own spelling.
+
+    The specification writes the boolean literals in lower case, so a
+    boolean that goes through Python's `str()` would come back as
+    `True` instead of `true`, and the same program would print
+    something different on another backend.
+    """
+
+    def _run(self, src: str) -> str:
+        r = check(src)
+        assert r.ok
+        assert r.python_src is not None
+        proc = subprocess.run(
+            [sys.executable, "-c", r.python_src],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout.strip()
+
+    def test_bool_literal_is_lowercase(self):
+        assert self._run('fn main() { println(str(true)) }') == "true"
+
+    def test_false_is_lowercase(self):
+        assert self._run('fn main() { println(str(false)) }') == "false"
+
+    def test_comparison_result_is_lowercase(self):
+        out = self._run(
+            "fn main() { let a = 1\nprintln(str(a == 1))\nprintln(str(a == 2)) }"
+        )
+        assert out == "true\nfalse"
+
+    def test_bool_inside_a_list(self):
+        out = self._run(
+            "fn main() { let xs = [true, false]\nprintln(str(xs)) }"
+        )
+        assert out == "[true, false]"
+
+    def test_other_values_are_unchanged(self):
+        out = self._run(
+            "fn main() { println(str(42))\nprintln(str(3.5))\n"
+            "println(str(\"hi\")) }"
+        )
+        assert out == "42\n3.5\nhi"
+
+    def test_str_call_goes_through_the_helper(self):
+        r = check("fn main() { println(str(true)) }")
+        assert r.ok
+        assert "to_str(" in r.python_src
