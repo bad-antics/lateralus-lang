@@ -133,3 +133,30 @@ class TestErrors:
         # @ and ? are now valid tokens in v1.1; use backtick which is never valid
         with pytest.raises(LexError):
             lex("`")
+
+
+class TestLineCommentEOFPosition:
+    """Regression tests for issue #2786: _skip_line_comment advanced _pos
+    without updating _col, so a trailing line comment left the EOF token at
+    the comment marker instead of the end of the input."""
+
+    def test_eof_after_trailing_line_comment(self):
+        eof = lex("let x = // TODO")[-1]
+        assert (eof.line, eof.col) == (1, 16)
+
+    def test_eof_after_hash_line_comment(self):
+        eof = lex("let x = # TODO")[-1]
+        assert (eof.line, eof.col) == (1, 15)
+
+    def test_block_comment_eof_unchanged(self):
+        eof = lex("let x = /* TODO */")[-1]
+        assert (eof.line, eof.col) == (1, 19)
+
+    def test_eof_after_trailing_comment_with_newline(self):
+        eof = lex("let x = // TODO\n")[-1]
+        assert (eof.line, eof.col) == (2, 1)
+
+    def test_valid_trailing_comment_token_offset(self):
+        ts = [t for t in lex("let x = 1; // ok") if t.kind != TK.EOF]
+        semi = [t for t in ts if t.kind == TK.SEMICOLON]
+        assert semi and (semi[0].line, semi[0].col) == (1, 10)

@@ -455,7 +455,7 @@ class Lexer:
 
     def _skip_line_comment(self) -> None:
         while self._pos < len(self._src) and self._src[self._pos] != "\n":
-            self._pos += 1
+            self._advance()
 
     def _skip_block_comment(self, line: int, col: int) -> None:
         self._advance(); self._advance()   # consume /*
