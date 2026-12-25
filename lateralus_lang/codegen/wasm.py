@@ -455,17 +455,8 @@ def _find_binary_op(expr: str, op: str) -> int:
 # ---------------------------------------------------------------------------
 
 def compile_to_wasm(source: str) -> WasmModule:
-    """Compile a LATERALUS program to a WASM module."""
-    compiler = WasmCompiler()
-    # In full implementation, this would use the LATERALUS parser + IR
-    # For now, return a module with a hello-world stub
-    mod = compiler._module
-
-    # Example: compile a simple main function
-    fn = mod.add_function("main", [], "i64", exported=True)
-    fn.emit(i64_const(0), "return")
-
-    return mod
+    """Report that compiling LATERALUS source to WASM is unavailable."""
+    raise NotImplementedError("Compiling Lateralus source to WebAssembly is not implemented")
 
 
 def expression_to_wat(expr: str) -> str:
