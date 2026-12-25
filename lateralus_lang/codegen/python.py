@@ -385,6 +385,14 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    if v is None: raise _PropagateSignal(LtlError('null value propagated with ?'))"
         self._w += "    if isinstance(v, Ok): return v.value"
         self._w += "    return v"
+        self._w += "class _LtlThrownValue(Exception):"
+        self._w += "    def __init__(self, value):"
+        self._w += "        super().__init__(value)"
+        self._w += "        self.value = value"
+        self._w += "def _ltl_throw(value):"
+        self._w += "    if isinstance(value, BaseException): raise value"
+        self._w += "    if isinstance(value, type) and issubclass(value, BaseException): raise value"
+        self._w += "    raise _LtlThrownValue(value)"
         self._w += "class LtlError(Exception):"
         self._w += "    def __init__(self, msg, code=0, ctx=None, cause=None):"
         self._w += "        super().__init__(msg); self.message=msg; self.code=code"
@@ -1175,6 +1183,9 @@ class PythonTranspiler(ASTVisitor):
             exc_decl = f"{py_exc} as {clause.binding}" if clause.binding else py_exc
             self._w += f"except {exc_decl}:"
             with self._w.indent():
+                if clause.binding:
+                    binding = clause.binding
+                    self._w += f"if isinstance({binding}, _LtlThrownValue): {binding} = {binding}.value"
                 clause.body.accept(self)
         if node.ensure:
             self._w += "finally:"
@@ -1184,10 +1195,8 @@ class PythonTranspiler(ASTVisitor):
     # ── v1.3 statement visitors ────────────────────────────────────────────────
 
     def visit_ThrowStmt(self, node: ThrowStmt):
-        """throw expr  →  raise <expr>"""
-        val = self._expr(node.value)
-        # If the thrown value looks like a call to an Error constructor, map it
-        self._w += f"raise {val}"
+        """Raise a native exception or wrap a Lateralus value."""
+        self._w += f"_ltl_throw({self._expr(node.value)})"
 
     def visit_EmitStmt(self, node: EmitStmt):
         """emit event(args)  →  _bus.emit('event', args...)"""
