@@ -43,6 +43,7 @@ Supports:
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from dataclasses import dataclass, field
@@ -219,7 +220,7 @@ class ConfigSchema:
                 result[section_name] = {}
             for field_name, field_schema in section_schema.fields.items():
                 if field_name not in result[section_name] and field_schema.default is not None:
-                    result[section_name][field_name] = field_schema.default
+                    result[section_name][field_name] = copy.deepcopy(field_schema.default)
 
         return result
 
