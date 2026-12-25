@@ -185,12 +185,20 @@ class LateralusProfiler:
             "  " + "=" * 50,
         ]
 
+        now = time.perf_counter()
+        active = {id(block) for block in self.timing_stack}
+
+        def elapsed(block: TimingBlock) -> float:
+            return now - block.start_time if id(block) in active else block.elapsed
+
         def format_block(block: TimingBlock, depth: int = 0):
             indent = "    " * depth
+            total = elapsed(block)
+            own = max(0.0, total - sum(elapsed(child) for child in block.children))
             lines.append(
                 f"  {indent}{block.name}: "
-                f"{block.elapsed*1000:.2f}ms "
-                f"(self: {block.self_time*1000:.2f}ms)"
+                f"{total*1000:.2f}ms "
+                f"(self: {own*1000:.2f}ms)"
             )
             for child in block.children:
                 format_block(child, depth + 1)
