@@ -359,6 +359,7 @@ def main(argv=None) -> int:
         return 0 if result.ok else 1
 
     elif ns.cmd == "js":
+        c.js_entry_point = True
         result = c.compile_file(ns.file, target=Target.JAVASCRIPT)
         if result.ok:
             import pathlib

@@ -122,6 +122,7 @@ class Compiler:
     def __init__(self, verbose: bool = False, freestanding: bool = False):
         self.verbose = verbose
         self.freestanding = freestanding
+        self.js_entry_point = False
 
     # -- public API ------------------------------------------------------------
 
@@ -246,7 +247,7 @@ class Compiler:
         if target == Target.JAVASCRIPT:
             try:
                 from .codegen.javascript import transpile_to_js
-                js_src = transpile_to_js(source)
+                js_src = transpile_to_js(source, run_main=self.js_entry_point)
             except Exception as exc:
                 reporter.add_exception(exc, Severity.FATAL)
                 return self._failed(reporter, filename, target, t0, ir_module=ir_module)
