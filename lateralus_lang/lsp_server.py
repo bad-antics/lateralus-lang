@@ -642,26 +642,42 @@ def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional
     before = line_text[:character]
 
     # Find the function name before the opening paren
-    # Walk backwards to find the matching '('
-    paren_depth = 0
-    comma_count = 0
-    fn_end = -1
+    # Parse left-to-right to correctly handle strings and nested parens
+    call_stack = []
+    in_string = False
+    string_char = None
+    escape = False
 
-    for idx in range(len(before) - 1, -1, -1):
-        ch = before[idx]
-        if ch == ')':
-            paren_depth += 1
-        elif ch == '(':
-            if paren_depth > 0:
-                paren_depth -= 1
-            else:
-                fn_end = idx
-                break
-        elif ch == ',' and paren_depth == 0:
-            comma_count += 1
+    for idx, ch in enumerate(before):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == string_char:
+                in_string = False
+                string_char = None
+            continue
 
-    if fn_end < 0:
+        if ch in ('"', "'"):
+            in_string = True
+            string_char = ch
+            escape = False
+            continue
+
+        if ch == '(':
+            call_stack.append([idx, 0])
+        elif ch == ')':
+            if call_stack:
+                call_stack.pop()
+        elif ch == ',':
+            if call_stack:
+                call_stack[-1][1] += 1
+
+    if not call_stack:
         return None
+
+    fn_end, comma_count = call_stack[-1]
 
     # Extract function name
     fn_name_end = fn_end
