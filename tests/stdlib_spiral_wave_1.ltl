@@ -187,6 +187,34 @@ pub fn test_metrics_histogram() -> bool {
     return index_of(text, "lat_bucket") >= 0 && index_of(text, "lat_count") >= 0
 }
 
+pub fn test_metrics_label_collision() -> bool {
+    let reg = metrics_new_registry()
+    metrics_register_counter(reg, "plays_total", "track plays")
+    let first = {}
+    first["a"] = "x,b=y"
+    first["b"] = "z"
+    let second = {}
+    second["a"] = "x"
+    second["b"] = "y,b=z"
+    metrics_inc(reg, "plays_total", first, 1.0)
+    metrics_inc(reg, "plays_total", second, 2.0)
+    if metrics_fingerprint(first) == metrics_fingerprint(second) {
+        return false
+    }
+    let text = metrics_render_prometheus(reg)
+    let lbrace = chr(123)
+    let rbrace = chr(125)
+    let line1 = "plays_total" + lbrace + "a=\"x,b=y\",b=\"z\"" + rbrace + " 1.0"
+    let line2 = "plays_total" + lbrace + "a=\"x\",b=\"y,b=z\"" + rbrace + " 2.0"
+    if index_of(text, line1) < 0 {
+        return false
+    }
+    if index_of(text, line2) < 0 {
+        return false
+    }
+    return true
+}
+
 // -- tracing --------------------------------------------------------
 
 pub fn test_tracing_span_lifecycle() -> bool {
@@ -235,6 +263,7 @@ pub fn run_all() -> map {
     results["tar_roundtrip"]              = test_tar_roundtrip()
     results["metrics_counter"]            = test_metrics_counter()
     results["metrics_histogram"]          = test_metrics_histogram()
+    results["metrics_label_collision"]    = test_metrics_label_collision()
     results["tracing_span_lifecycle"]     = test_tracing_span_lifecycle()
     results["tracing_traceparent_roundtrip"] = test_tracing_traceparent_roundtrip()
     return results
