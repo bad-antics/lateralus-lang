@@ -644,7 +644,7 @@ print(f"\n  {_passed} passed  {_failed} failed")
             if p_path.is_file() and p_path.suffix == ".ltl":
                 files.append(p_path)
             elif p_path.is_dir():
-                files.extend(sorted(p_path.rglob("*.ltl")))
+                files.extend(sorted(path for path in p_path.rglob("*.ltl") if path.is_file()))
         if not files:
             print("No .ltl files found.")
             return 0
