@@ -133,3 +133,31 @@ class TestErrors:
         # @ and ? are now valid tokens in v1.1; use backtick which is never valid
         with pytest.raises(LexError):
             lex("`")
+
+
+class TestCharLiteralEOF:
+    """Regression tests for issue #2817: _read_char raised IndexError at EOF."""
+
+    def test_lone_apostrophe_at_eof(self):
+        with pytest.raises(LexError):
+            lex("\n  '")
+
+    def test_escape_prefix_at_eof(self):
+        with pytest.raises(LexError):
+            lex("\n  '\\")
+
+    def test_char_with_char_before_eof(self):
+        with pytest.raises(LexError):
+            lex("\n  'a")
+
+    def test_valid_char_still_works(self):
+        ts = [t for t in lex("'a'") if t.kind != TK.EOF]
+        assert len(ts) == 1
+        assert ts[0].kind == TK.CHAR
+        assert ts[0].value == "a"
+
+    def test_valid_escaped_char_still_works(self):
+        ts = [t for t in lex("'\\n'") if t.kind != TK.EOF]
+        assert len(ts) == 1
+        assert ts[0].kind == TK.CHAR
+        assert ts[0].value == "\n"
