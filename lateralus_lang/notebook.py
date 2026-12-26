@@ -579,6 +579,11 @@ def _output_to_html(output: NotebookOutput) -> str:
     elif output.output_type == OutputType.TIMING:
         ms = output.data.get("elapsed_ms", 0)
         return f'<div class="output output-timing">⏱ {ms:.2f}ms</div>'
+    elif output.output_type == OutputType.DISPLAY_DATA:
+        text = output.data.get("text/plain")
+        if text:
+            return f'<div class="output">{_escape_html(str(text))}</div>'
+        return ""
     elif output.output_type in (OutputType.STREAM, OutputType.EXECUTE_RESULT):
         text = output.data.get("text/plain", "")
         if output.data.get("text/html"):
@@ -617,7 +622,7 @@ def _render_markdown(notebook: Notebook) -> str:
             lines.append(cell.source)
             lines.append("```")
             for out in cell.outputs:
-                if out.output_type in (OutputType.STREAM, OutputType.EXECUTE_RESULT):
+                if out.output_type in (OutputType.STREAM, OutputType.EXECUTE_RESULT, OutputType.DISPLAY_DATA):
                     text = out.data.get("text/plain", "")
                     if text:
                         lines.append("```")
