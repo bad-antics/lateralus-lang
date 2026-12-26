@@ -125,19 +125,24 @@ class LTLNumber:
     # -- comparison ------------------------------------------------------------
 
     def __eq__(self, other):
-        return self._val == _unwrap(other)
+        a, b = _compare_pair(self._val, other)
+        return a == b
 
     def __lt__(self, other):
-        return self._val < _unwrap(other)
+        a, b = _compare_pair(self._val, other)
+        return a < b
 
     def __le__(self, other):
-        return self._val <= _unwrap(other)
+        a, b = _compare_pair(self._val, other)
+        return a <= b
 
     def __gt__(self, other):
-        return self._val > _unwrap(other)
+        a, b = _compare_pair(self._val, other)
+        return a > b
 
     def __ge__(self, other):
-        return self._val >= _unwrap(other)
+        a, b = _compare_pair(self._val, other)
+        return a >= b
 
     # -- display ---------------------------------------------------------------
 
@@ -160,6 +165,21 @@ class LTLNumber:
 def _unwrap(v):
     """Extract raw value from LTLNumber or pass through."""
     return v._val if isinstance(v, LTLNumber) else v
+
+
+def _compare_pair(a, b):
+    """Unwrap and coerce both operands consistently with Decimal arithmetic.
+
+    When either side is a Decimal, binary floats are converted through their
+    shortest decimal string (as _coerce_op does) so comparisons agree with
+    subtraction.
+    """
+    a = _unwrap(a)
+    b = _unwrap(b)
+    if isinstance(a, Decimal) or isinstance(b, Decimal):
+        a = a if isinstance(a, Decimal) else Decimal(str(a))
+        b = b if isinstance(b, Decimal) else Decimal(str(b))
+    return a, b
 
 
 def _coerce_op(a, b, op):
