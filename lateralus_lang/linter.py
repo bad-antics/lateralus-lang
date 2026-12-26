@@ -409,6 +409,7 @@ class LateralusLinter:
         if self.in_function:
             opens = line.count("{")
             closes = line.count("}")
+            depth_before = self.fn_brace_depth
             self.fn_brace_depth += opens - closes
 
             # If we previously saw a return at this depth, this line is unreachable
@@ -430,7 +431,7 @@ class LateralusLinter:
                 self.fn_return_depth = self.fn_brace_depth
             elif closes > 0:
                 # Closing a brace resets unreachable tracking for the outer scope
-                if self.fn_brace_depth < self.fn_return_depth:
+                if depth_before >= self.fn_return_depth:
                     self.after_return = False
 
             if self.fn_brace_depth <= 0:
