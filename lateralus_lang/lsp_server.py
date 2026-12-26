@@ -626,8 +626,8 @@ def get_references(doc: TextDocument, line: int, character: int,
             refs.append({
                 "uri": doc.uri,
                 "range": {
-                    "start": {"line": i, "character": m.start()},
-                    "end": {"line": i, "character": m.end()},
+                    "start": {"line": i, "character": start},
+                    "end": {"line": i, "character": end},
                 },
             })
 
@@ -712,6 +712,18 @@ def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional
 
 
 # --- LSP Server --------------------------------------------------------
+
+def _rename_spans(pattern: str, line: str):
+    """Yield matched names and their half-open LSP ranges in UTF-16 code units."""
+    cursor = units = 0
+    for match in re.finditer(pattern, line):
+        units += len(line[cursor:match.start()].encode("utf-16-le")) // 2
+        start = units
+        name = match.group()
+        units += len(name.encode("utf-16-le")) // 2
+        cursor = match.end()
+        yield name, start, units
+
 
 class LateralusLSP:
     """The LATERALUS Language Server."""
@@ -972,8 +984,7 @@ class LateralusLSP:
 
             # Quick fix: prefix unused variable with underscore
             elif "is defined but never used" in msg:
-                import re as _re
-                m = _re.search(r"Variable '(\w+)'", msg)
+                        m = _re.search(r"Variable '(\w+)'", msg)
                 if m:
                     var_name = m.group(1)
                     new_text = line_text.replace(var_name, f"_{var_name}", 1)
@@ -1033,13 +1044,13 @@ class LateralusLSP:
             return {"jsonrpc": "2.0", "id": msg_id, "result": None}
 
         line_text = doc.lines[line_num]
-        import re as _re
+        
 
         # Find word boundaries around cursor
         old_name = None
-        for m in _re.finditer(r"\b([a-zA-Z_]\w*)\b", line_text):
-            if m.start() <= col <= m.end():
-                old_name = m.group(1)
+        for name, start, end in _rename_spans(r"\b([a-zA-Z_]\w*)\b", line_text):
+            if start <= col <= end:
+                old_name = name
                 break
 
         if not old_name:
@@ -1048,11 +1059,11 @@ class LateralusLSP:
         # Find all occurrences in the document
         edits = []
         for i, ln in enumerate(doc.lines):
-            for m in _re.finditer(r"\b" + _re.escape(old_name) + r"\b", ln):
+            for _, start, end in _rename_spans(r"\b" + re.escape(old_name) + r"\b", ln):
                 edits.append({
                     "range": {
-                        "start": {"line": i, "character": m.start()},
-                        "end": {"line": i, "character": m.end()},
+                        "start": {"line": i, "character": start},
+                        "end": {"line": i, "character": end},
                     },
                     "newText": new_name,
                 })
@@ -1080,19 +1091,19 @@ class LateralusLSP:
             return {"jsonrpc": "2.0", "id": msg_id, "result": None}
 
         line_text = doc.lines[line_num]
-        import re as _re
+        
 
-        for m in _re.finditer(r"\b([a-zA-Z_]\w*)\b", line_text):
-            if m.start() <= col <= m.end():
+        for name, start, end in _rename_spans(r"\b([a-zA-Z_]\w*)\b", line_text):
+            if start <= col <= end:
                 return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
                         "range": {
-                            "start": {"line": line_num, "character": m.start()},
-                            "end": {"line": line_num, "character": m.end()},
+                            "start": {"line": line_num, "character": start},
+                            "end": {"line": line_num, "character": end},
                         },
-                        "placeholder": m.group(1),
+                        "placeholder": name,
                     },
                 }
 
