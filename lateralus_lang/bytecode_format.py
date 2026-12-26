@@ -379,12 +379,19 @@ class LTLCDecompiler:
 
             self._process_section(ltlc, section_type, section_data)
 
-        # Verify signature if we have a key
-        if self.signing_key and ltlc.metadata.is_signed:
+        # Verify whenever a SIGNATURE section is present, and cross-check the
+        # metadata flag. Both live inside the file and are attacker-controlled,
+        # so gating verification on metadata.is_signed alone let an attacker
+        # clear the flag (and tamper the body) to skip verification entirely.
+        if self.signing_key and (ltlc.signature or ltlc.metadata.is_signed):
             if not ltlc.signature:
                 raise ValueError("File claims to be signed but no signature found")
+            if not ltlc.metadata.is_signed:
+                raise ValueError("Signature present but signed flag not set — "
+                                 "possible flag tampering")
             # Re-serialize body without signature for verification
-            body_without_sig = body[:pos - 5 - len(ltlc.signature.encode("ascii"))]
+            sig_len = len(ltlc.signature.encode("ascii"))
+            body_without_sig = body[:pos - 5 - sig_len]
             if not hmac_verify(self.signing_key, body_without_sig,
                                ltlc.signature):
                 raise ValueError("Signature verification FAILED — "
