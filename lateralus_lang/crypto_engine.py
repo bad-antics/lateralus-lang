@@ -275,6 +275,7 @@ _TAG_LIST    = 0x06
 _TAG_MAP     = 0x07
 _TAG_BIGINT  = 0x08
 _TAG_TIMESTAMP = 0x09
+_TAG_TUPLE    = 0x0A
 
 
 class LBEEncoder:
@@ -322,7 +323,8 @@ class LBEEncoder:
 
         if isinstance(v, (list, tuple)):
             parts = [self._encode_value(item) for item in v]
-            return (bytes([_TAG_LIST]) +
+            tag = _TAG_TUPLE if isinstance(v, tuple) else _TAG_LIST
+            return (bytes([tag]) +
                     struct.pack(">I", len(v)) +
                     b"".join(parts))
 
@@ -391,6 +393,15 @@ class LBEDecoder:
                 val, pos = self._decode_value(data, pos)
                 items.append(val)
             return items, pos
+
+        if tag == _TAG_TUPLE:
+            count = struct.unpack(">I", data[pos:pos+4])[0]
+            pos += 4
+            items = []
+            for _ in range(count):
+                val, pos = self._decode_value(data, pos)
+                items.append(val)
+            return tuple(items), pos
 
         if tag == _TAG_MAP:
             count = struct.unpack(">I", data[pos:pos+4])[0]
