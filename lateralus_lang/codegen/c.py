@@ -301,7 +301,7 @@ static ltl_string_t* ltl_str_concat(ltl_string_t *a, ltl_string_t *b) {
 
 static void println(const char *s)         { puts(s ? s : ""); }
 static void print_int(int64_t v)           { printf("%lld", (long long)v); }
-static void print_float(double v)          { printf("%.17g", v); }
+static void print_float(double v)          { char b[64]; ltl_float_repr(v, b, sizeof(b)); fputs(b, stdout); }
 
 /* io module */
 static void ltl_io_println(ltl_string_t *s)  { puts(s && s->len ? s->data : ""); }
@@ -318,8 +318,15 @@ static ltl_string_t* ltl_int_to_str(int64_t v) {
     char buf[32]; snprintf(buf, sizeof(buf), "%lld", (long long)v);
     return ltl_str_new(buf);
 }
+/* The shortest decimal form that reads back to the same double, in the
+   shape Python's repr() gives: fixed point unless the exponent is below
+   -4 or at least 16, and a whole number keeps its ".0". */
 static ltl_string_t* ltl_float_to_str(double v) {
-    char buf[64]; snprintf(buf, sizeof(buf), "%.17g", v);
+    char buf[64]; ltl_float_repr(v, buf, sizeof(buf));
+    return ltl_str_new(buf);
+}
+static ltl_string_t* ltl_float_to_str(double v) {
+    char buf[64]; ltl_float_repr(v, buf, sizeof(buf));
     return ltl_str_new(buf);
 }
 static ltl_string_t* ltl_bool_to_str(bool v) { return ltl_str_new(v ? "true" : "false"); }
@@ -337,7 +344,8 @@ static void ltl_println_any(ltl_value_t v) {
     switch (v.tag) {
         case LTL_STRING: puts(v.s ? v.s->data : ""); break;
         case LTL_INT:    printf("%lld\\n", (long long)v.i); break;
-        case LTL_FLOAT:  printf("%.17g\\n", v.f); break;
+        case LTL_FLOAT: { char fb[64]; ltl_float_repr((double)v.f, fb, sizeof(fb));
+                          printf("%s\\n", fb); break; }
         case LTL_BOOL:   puts(v.b ? "true" : "false"); break;
         default:         puts("nil"); break;
     }
@@ -1277,7 +1285,7 @@ class CTranspiler(ASTVisitor):
                 if ctype == "int64_t":
                     return f'printf("%lld{nl}", (long long)({arg}))'
                 if ctype == "double":
-                    return f'printf("%.17g{nl}", (double)({arg}))'
+                    return f'{{ char _fb[64]; ltl_float_repr((double)({arg}), _fb, sizeof(_fb)); printf("%s{nl}", _fb); }}'
                 if ctype == "bool":
                     return f'printf("%s{nl}", ({arg}) ? "true" : "false")'
                 if ctype == "ltl_string_t*":
