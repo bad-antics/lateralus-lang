@@ -805,6 +805,21 @@ def simpson_integrate(
     return s * h / 3
 
 
+
+# Dual-aware wrappers: dispatch to dual_* for Dual inputs, math.* otherwise
+def _make_unary_dual_wrapper(dual_fn, scalar_fn):
+    def wrapper(x, *args, **kwargs):
+        if isinstance(x, Dual):
+            return dual_fn(x)
+        return scalar_fn(x, *args, **kwargs)
+    return wrapper
+
+_sin_wrapper = _make_unary_dual_wrapper(dual_sin, math.sin)
+_cos_wrapper = _make_unary_dual_wrapper(dual_cos, math.cos)
+_exp_wrapper = _make_unary_dual_wrapper(dual_exp, math.exp)
+_log_wrapper = _make_unary_dual_wrapper(dual_log, math.log)
+_sqrt_wrapper = _make_unary_dual_wrapper(dual_sqrt, math.sqrt)
+
 # -----------------------------------------------------------------------------
 # Convenience registry — maps names to functions for the transpiler preamble
 # -----------------------------------------------------------------------------
@@ -825,21 +840,21 @@ MATH_BUILTINS: Dict[str, Any] = {
     "INF": float("inf"),
     "NAN": float("nan"),
     # Functions
-    "sqrt": math.sqrt,
+    "sqrt": _sqrt_wrapper,
     "cbrt": lambda x: x ** (1/3),
     "abs": abs,
     "floor": math.floor,
     "ceil": math.ceil,
     "round": round,
-    "sin": math.sin,
-    "cos": math.cos,
+    "sin": _sin_wrapper,
+    "cos": _cos_wrapper,
     "tan": math.tan,
     "asin": math.asin,
     "acos": math.acos,
     "atan": math.atan,
     "atan2": math.atan2,
-    "exp": math.exp,
-    "log": math.log,
+    "exp": _exp_wrapper,
+    "log": _log_wrapper,
     "log2": math.log2,
     "log10": math.log10,
     "pow": pow,
