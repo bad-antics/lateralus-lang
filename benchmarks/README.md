@@ -1,7 +1,7 @@
 # Lateralus Benchmarks
 
 Cross-language micro-benchmarks comparing Lateralus against CPython and
-Node.js on five canonical workloads.
+Node.js on six canonical workloads.
 
 ## Structure
 
@@ -24,6 +24,7 @@ three backends produce byte-identical output before recording timings.
 | mandelbrot   | 150×100 grid, 255 max iterations           | 719122  |
 | binary_trees | Allocate & traverse a depth-12 binary tree | 8191    |
 | nbody        | 5-body gravitational sim, 5000 steps       | ≈ −14073.19 |
+| cold_chain   | Temperature excursion analysis (5 test cases) | 5 lines |
 
 ## Running
 
@@ -41,18 +42,30 @@ Output is written to `benchmarks/results/results.json` and
   1. `lateralus run file.ltl` — tree-walking interpreter (correctness-first,
      pays ~200 ms compile-every-run startup cost).
   2. `lateralus c file.ltl && gcc -O2` — **native C99 binary**. Today this
-     covers 4 of 5 benchmarks (`fib`, `sieve`, `mandelbrot`, `nbody`)
-     end-to-end with byte-identical output to the interpreter and Node.js.
-     The last one (`binary_trees`) uses `fn make(d) -> any` returning either
-     an `int` sentinel or a `Tree` struct — `any`-typed returns with mixed
-     primitive/struct variants aren't supported by the typed C codegen yet.
-     It's skipped rather than faked.
+     covers 5 of 6 benchmarks (`fib`, `sieve`, `mandelbrot`, `nbody`,
+     `cold_chain`) end-to-end with byte-identical output to the interpreter
+     and Node.js. The last one (`binary_trees`) uses `fn make(d) -> any`
+     returning either an `int` sentinel or a `Tree` struct — `any`-typed
+     returns with mixed primitive/struct variants aren't supported by the
+     typed C codegen yet. It's skipped rather than faked.
 - On the workloads the C99 backend covers today, Lateralus is currently
   **~60× faster than CPython** (fib), **~30× faster than CPython** (sieve
   and mandelbrot), **~40× faster than CPython** (nbody). Those numbers are
   with `gcc -O2` and no further tuning — LLVM IR + typed-IR specialisation
   are on the v4.0 roadmap.
 - All results are reproducible; contributions welcome.
+
+## Cold-Chain Temperature Excursion Analysis
+
+The `cold_chain` benchmark demonstrates a real-world data analysis task:
+detecting temperature excursions in cold-chain logistics. Given a time-series
+of temperature readings (in tenths of a degree), it identifies:
+- Number of excursion runs (consecutive readings above threshold)
+- Longest excursion run duration
+- Total excess temperature-time (cumulative exposure)
+
+This showcases integer arithmetic, list processing, and state tracking in a
+single pass — typical of monitoring and analytics workloads.
 
 ## Honest Results (current)
 
@@ -63,7 +76,7 @@ implementation written in Python for clarity, not speed. The roadmap for
 closing the remaining gap is:
 
 1. **C backend parity** — close the three gaps above (list-rep, enums,
-   list-literal typing) so all five benchmarks run through C99
+   list-literal typing) so all six benchmarks run through C99
 2. **Compile-and-cache** for the interpreter path
    (`~/.lateralus/cache/*.pyc`) — kills startup overhead
 3. **IR-level const-folding & dead-code elim** — already partial in `lateralus_lang.ir`
