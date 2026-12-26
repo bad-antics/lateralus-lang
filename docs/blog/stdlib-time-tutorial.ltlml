@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Record Unix timestamps, format local dates, and measure durations with stdlib.time in Lateralus.">
+  <title>Wall Clocks and Timers with stdlib.time — Lateralus</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Wall Clocks and Timers with stdlib.time"
+date: 2026-12-08
+abstract: A practical guide to Unix timestamps, local-time formatting, monotonic duration measurements, and blocking sleep using Lateralus's Python backend.
+---
+
+## Choose a clock for the job
+
+An event log needs to record when something happened. A duration measurement
+needs a clock that keeps moving forward even if the system's calendar clock
+is corrected. The six functions in [stdlib/time.ltl](../../stdlib/time.ltl)
+cover both tasks:
+
+| Function | Result or effect | Typical use |
+|----------|------------------|-------------|
+| `now()` | Current Unix seconds as a float | Record an event's timestamp |
+| `format_iso(ts)` | Local `YYYY-MM-DDTHH:MM:SS` string | Display a timestamp |
+| `format_date(ts)` | Local `YYYY-MM-DD` string | Display a calendar date |
+| `perf_counter()` | Monotonic counter in seconds | Start a duration measurement |
+| `elapsed_ms(start)` | Elapsed milliseconds since a counter reading | Report how long work took |
+| `sleep(seconds)` | Blocks the current thread | Pause synchronous work |
+
+Use `import stdlib.time as clock` to access this API. This tutorial targets
+the Python backend used by `lateralus run` and `lateralus test`.
+
+## Record an event and measure a bounded operation
+
+Save the following as `examples/time_tutorial.ltl`, or use the
+[included example](../../examples/time_tutorial.ltl). It sums exactly 1,000
+integers and verifies the result before printing the measured duration.
+
+```lateralus
+import stdlib.time as clock
+import stdlib.io as io
+
+fn main() {
+    let timestamp = clock.now()
+    io.println("Unix seconds: " + to_str(timestamp))
+    io.println("Local timestamp: " + clock.format_iso(timestamp))
+    io.println("Local date: " + clock.format_date(timestamp))
+
+    let start = clock.perf_counter()
+    let checksum = 0
+    for value in 0..999 {
+        checksum = checksum + value
+    }
+    let milliseconds = clock.elapsed_ms(start)
+    assert_eq(checksum, 499500)
+    io.println("Checksum: " + to_str(checksum))
+    io.println("Loop elapsed milliseconds: " + to_str(milliseconds))
+
+    let pause_start = clock.perf_counter()
+    clock.sleep(0.01)
+    io.println("Sleep elapsed milliseconds: " + to_str(clock.elapsed_ms(pause_start)))
+}
+```
+
+Run from the repository root with the local Lateralus toolchain:
+
+```bash
+lateralus run examples/time_tutorial.ltl
+```
+
+If the console command is unavailable, `python3 -m lateralus_lang` accepts
+the same arguments. No external service or extra dependency is needed.
+
+Illustrative output, shown with a UTC host timezone:
+
+```text
+Unix seconds: 1700000000.0
+Local timestamp: 2023-11-14T22:13:20
+Local date: 2023-11-14
+Checksum: 499500
+Loop elapsed milliseconds: 0.08
+Sleep elapsed milliseconds: 10.2
+```
+
+Your timestamp and timings will vary. Only the checksum is fixed.
+
+## Wall-clock seconds and local-time formatting
+
+`now()` returns seconds since the Unix epoch, 1970-01-01T00:00:00 UTC.
+Keep this numeric value when you need an instant that can be stored or
+compared across machines. System clock corrections can change wall time,
+so subtracting two calls to `now()` is unsuitable for measuring durations.
+
+Both formatting helpers pass the timestamp through the host's `localtime`
+conversion and then `strftime`. They use the host process's local timezone.
+Despite its name, `format_iso()` does **not** guarantee UTC: its ISO-shaped
+output has no `Z` or numeric timezone offset. It also omits fractional
+seconds. `format_date()` uses the same local conversion and keeps only the
+calendar date. Around midnight, the date can differ between timezones.
+Do not append `Z` to a local timestamp and treat it as UTC.
+
+For the fixed instant `1700000000.0`, UTC gives
+`2023-11-14T22:13:20` and `2023-11-14`. A host using the POSIX timezone
+`EST5` formats the same instant as `2023-11-14T17:13:20`.
+The timezone changes the displayed calendar fields, not the Unix timestamp.
+
+## Monotonic timing and milliseconds
+
+`perf_counter()` is a high-resolution monotonic source in seconds with an
+unspecified reference point. Its readings do not decrease when the wall
+clock is corrected. Use differences between readings within the same run;
+do not format them as dates or store them as event timestamps.
+
+Pass a reading from `perf_counter()` to `elapsed_ms(start)`. The calculation
+is `(perf_counter() - start) * 1000.0`: a counter difference of `0.125`
+seconds produces `125.0` milliseconds. Passing `now()` as the start mixes
+unrelated clocks and produces a meaningless duration. Since `elapsed_ms`
+already converts to milliseconds, no further multiplication is needed.
+
+The example stops the loop measurement before checking or printing the
+checksum, so that measurement covers the loop. Machine load and scheduling
+still affect the result; this small demonstration is not a performance benchmark.
+
+## Sleep blocks the current thread
+
+`sleep(0.01)` takes seconds as input and requests a 10 millisecond pause.
+It blocks the calling thread; it is not an asynchronous suspension.
+In an async program, calling it on an event-loop thread also prevents that
+thread from running other tasks during the pause.
+
+Wake-up timing depends on the host scheduler, so the observed duration can
+be longer than requested. `sleep(0.0)` is valid but is not a promise of a
+measurable delay or of another task running. Negative sleep values are
+invalid host input. The example uses one short, finite pause, and the
+tests avoid exact real-time values and deadlines.
+
+## Pin the timezone for reproducible tests
+
+On the Linux test runner, set `TZ=UTC` **before** starting the test process:
+
+```bash
+TZ=UTC lateralus test tests/stdlib_time_tutorial.ltl
+```
+
+The [companion suite](../../tests/stdlib_time_tutorial.ltl) registers five
+`@test` functions and should report `5 passed  0 failed`. They check the
+fixed UTC vector, epoch zero, fractional-second omission, nondecreasing
+counter readings, and nonnegative elapsed time around a zero-second sleep.
+Its primary vector is this executable test:
+
+```lateralus
+import stdlib.time as clock
+
+@test
+fn fixed_utc_timestamp() {
+    assert_eq(clock.format_iso(1700000000.0), "2023-11-14T22:13:20")
+    assert_eq(clock.format_date(1700000000.0), "2023-11-14")
+}
+```
+
+Without the timezone pin, a correctly implemented local formatter can fail
+these UTC expectations. Setting an environment variable inside an already
+running process is not enough by itself to refresh the host timezone state;
+starting the process with `TZ=UTC` avoids that ambiguity on Linux.
+
+The live counter assertions are smoke checks. They allow equal consecutive
+readings and impose no speed threshold. The Python compiler regressions in
+[tests/test_compiler.py](../../tests/test_compiler.py) use a controlled clock
+to verify exactly `125.0` milliseconds and zero elapsed time, distinguish
+the wall clock from the monotonic counter, and record sleep arguments
+without waiting. They also test local formatting under UTC and `EST5`.
+Run them with:
+
+```bash
+python3 -m pytest -q tests/test_compiler.py -k stdlib_time
+```
+
+Pytest does not directly discover `.ltl` files; the Python regression also
+invokes the example and the five-test suite through the CLI and checks the
+reported pass count.
+
+## Source and disclosure
+
+This tutorial, its example, and its tests were created with AI assistance
+and are provided under the repository's MIT license.
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
