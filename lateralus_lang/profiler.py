@@ -233,11 +233,12 @@ class CompilationProfiler:
         @contextlib.contextmanager
         def _timer():
             start = time.perf_counter()
-            yield
-            elapsed = time.perf_counter() - start
-            if name not in self.phases:
-                self.phases[name] = []
-            self.phases[name].append(elapsed)
+                yield
+            finally:
+                elapsed = time.perf_counter() - start
+                if name not in self.phases:
+                    self.phases[name] = []
+                self.phases[name].append(elapsed)
 
         return _timer()
 
