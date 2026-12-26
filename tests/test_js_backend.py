@@ -614,3 +614,56 @@ main()"""
         assert "function greet" in result
         assert "function main" in result
         assert "for (const" in result
+
+
+class TestRuntimeScopeShadowing:
+    """A user definition must not collide with the runtime scope.
+
+    The runtime destructures its own names into the module scope. A user
+    function with one of those names would collide with the binding, and
+    JavaScript cannot put a `const` and a `function` declaration of the
+    same name in one scope.
+    """
+
+    def _scope_names(self, result):
+        """The names the runtime destructured into scope."""
+        for line in result.splitlines():
+            if "= __ltl;" in line and "const {" in line:
+                body = line.split("{", 1)[1].split("}", 1)[0]
+                return [n.strip() for n in body.replace("\n", " ").split(",")
+                        if n.strip()]
+        return []
+
+    def test_user_function_is_not_shadowed(self):
+        src = "fn min(a: int, b: int) -> int {\n    return a\n}"
+        result = transpile_to_js(src)
+        assert "min" not in self._scope_names(result)
+
+    def test_user_function_is_not_shadowed_for_several_names(self):
+        for name in ("sum", "filter", "len", "str", "map", "sort", "first"):
+            src = f"fn {name}(a: int) -> int {{\n    return a\n}}"
+            result = transpile_to_js(src)
+            scope = self._scope_names(result)
+            assert name not in scope, name
+
+    def test_runtime_names_still_in_scope(self):
+        src = "fn main() {\n    println(\"x\")\n}"
+        result = transpile_to_js(src)
+        scope = self._scope_names(result)
+        assert "println" in scope
+        assert "len" in scope
+        assert "str" in scope
+
+    def test_unrelated_name_keeps_the_whole_scope(self):
+        src = "fn helper(a: int) -> int {\n    return a\n}"
+        result = transpile_to_js(src)
+        scope = self._scope_names(result)
+        assert "min" in scope
+        assert "sum" in scope
+
+    def test_no_duplicate_declaration(self):
+        src = "fn min(a: int) -> int {\n    return a\n}"
+        result = transpile_to_js(src)
+        # A `const min` and a `function min` in one scope is a SyntaxError.
+        assert "const { min" not in result
+        assert "function min" in result

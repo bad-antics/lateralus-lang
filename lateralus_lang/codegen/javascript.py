@@ -161,6 +161,44 @@ class JSBuffer:
 # JS Runtime (injected header)
 # ---------------------------------------------------------------------------
 
+# The names the runtime destructures into the module scope. A user
+# definition with one of these names would collide with the destructuring
+# -- a `const` and a `function` declaration of the same name cannot share
+# a scope in JavaScript -- so the transpiler drops the colliding ones.
+JS_SCOPE_NAMES = (
+    "pipe", "pipeSafe", "range", "println", "len", "str",
+    "int", "float", "bool", "map", "filter", "reduce",
+    "sort", "sort_by", "take", "drop", "sum", "product",
+    "any", "all", "none", "distinct", "flatten", "first",
+    "last", "zip", "flat_map", "upper", "lower", "trim",
+    "split", "join", "replace", "contains", "abs", "sqrt",
+    "floor", "ceil", "round", "pow", "log", "exp",
+    "sin", "cos", "tan", "min", "max", "PI",
+    "E", "TAU", "INF",
+)
+
+# AST node types that introduce a name at module scope.
+_TOPLEVEL_NAME_NODES = (
+    "FnDecl", "ConstFnDecl", "StructDecl", "EnumDecl", "InterfaceDecl",
+    "TypeAlias", "StaticDecl", "LetDecl", "MacroDecl",
+)
+
+
+def _module_level_names(program: Any) -> set[str]:
+    """The names the program defines at module scope.
+
+    A name defined here shadows the runtime's own binding of the same
+    name, so the runtime must not put that name into scope.
+    """
+    names: set[str] = set()
+    for node in getattr(program, "body", []) or []:
+        if type(node).__name__ in _TOPLEVEL_NAME_NODES:
+            name = getattr(node, "name", None)
+            if isinstance(name, str):
+                names.add(name)
+    return names
+
+
 JS_RUNTIME = """\
 // -- LATERALUS JavaScript Runtime ------------------------------------------
 // Auto-generated. Do not edit.
@@ -278,12 +316,7 @@ const __ltl = {
 };
 
 // Bring into scope
-const { pipe, pipeSafe, range, println, len, str, int, float, bool,
-        map, filter, reduce, sort, sort_by, take, drop, sum, product,
-        any, all, none, distinct, flatten, first, last, zip, flat_map,
-        upper, lower, trim, split, join, replace, contains,
-        abs, sqrt, floor, ceil, round, pow, log, exp, sin, cos, tan,
-        min, max, PI, E, TAU, INF } = __ltl;
+const { __LTL_SCOPE__ } = __ltl;
 
 // --------------------------------------------------------------------------
 """
@@ -352,7 +385,13 @@ class JavaScriptTranspiler:
 
         self._buf = JSBuffer()
         if self.include_runtime:
-            for line in JS_RUNTIME.splitlines():
+            # A name the program defines at module scope shadows the
+            # runtime's binding of the same name, so it must not be
+            # destructured into scope here.
+            taken = _module_level_names(program)
+            scope = ", ".join(n for n in JS_SCOPE_NAMES if n not in taken)
+            runtime = JS_RUNTIME.replace("__LTL_SCOPE__", scope)
+            for line in runtime.splitlines():
                 self._buf.write(line)
             self._buf.blank()
         self._emit_Program(program)
