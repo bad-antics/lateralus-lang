@@ -309,7 +309,7 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
     if original == formatted:
         return True
 
-    if check:
+    if check and not diff:
         print(f"  Would reformat: {path}")
         return False
 
