@@ -746,3 +746,76 @@ class TestTypeAlias:
         c_src = check_c("type Score = int")
         assert "typedef" in c_src
         assert "Score" in c_src
+
+class TestBuiltinConversions:
+    """`int()`, `float()` and `bool()` convert; they are not casts.
+
+    A cast is the right thing for a number, but for a string it reads
+    the pointer instead of the digits.
+    """
+
+    def _body(self, src: str) -> str:
+        """The generated code, without the runtime preamble."""
+        c_src = check_c(src)
+        i = c_src.find("ltl_main(void)")
+        assert i >= 0, "no main function in the generated C"
+        return c_src[i:]
+
+    def test_int_of_a_string_parses_the_digits(self):
+        body = self._body('fn main() { println(str(int("42"))) }')
+        assert "ltl_str_to_int" in body
+        assert "(int64_t)(ltl_str_new" not in body
+
+    def test_float_of_a_string_parses_the_digits(self):
+        body = self._body('fn main() { println(str(float("3.5"))) }')
+        assert "ltl_str_to_float" in body
+        assert "(double)(ltl_str_new" not in body
+
+    def test_bool_of_a_string_is_not_a_pointer_cast(self):
+        body = self._body('fn main() { println(str(bool("true"))) }')
+        assert "ltl_str_to_bool" in body
+        assert "(bool)(ltl_str_new" not in body
+
+    def test_int_of_an_int_is_left_alone(self):
+        body = self._body("fn main() { println(str(int(3))) }")
+        assert "ltl_str_to_int" not in body
+        assert "ltl_value_to_int" not in body
+
+    def test_a_list_element_keeps_its_own_type(self):
+        """A list of integers converts without going through the runtime."""
+        body = self._body("fn main() { let xs = [1]\nprintln(str(int(xs[0]))) }")
+        assert "ltl_value_to_int" not in body
+        assert "ltl_str_to_int" not in body
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs a C compiler")
+    def test_int_of_a_string_runs_and_gives_the_number(self, tmp_path):
+        """The point of the fix: the value is the number, not an address."""
+        c_src = check_c('fn main() { println(str(int("42"))) }')
+        work = tmp_path
+        work.mkdir(parents=True, exist_ok=True)
+        src_file = work / "conv.c"
+        exe = work / "conv.bin"
+        src_file.write_text(c_src)
+        cc = subprocess.run(
+            [shutil.which("gcc"), "-O1", "-std=c99", "-o", str(exe), str(src_file)],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert cc.returncode == 0, cc.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.stdout.strip() == "42"
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs a C compiler")
+    def test_float_of_a_string_compiles_and_runs(self, tmp_path):
+        c_src = check_c('fn main() { println(str(float("3.5"))) }')
+        work = tmp_path
+        work.mkdir(parents=True, exist_ok=True)
+        src_file = work / "convf.c"
+        exe = work / "convf.bin"
+        src_file.write_text(c_src)
+        cc = subprocess.run(
+            [shutil.which("gcc"), "-O1", "-std=c99", "-o", str(exe), str(src_file)],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert cc.returncode == 0, cc.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.stdout.strip() == "3.5"

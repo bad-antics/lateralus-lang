@@ -322,6 +322,49 @@ static ltl_string_t* ltl_float_to_str(double v) {
     char buf[64]; snprintf(buf, sizeof(buf), "%.17g", v);
     return ltl_str_new(buf);
 }
+/* Conversions from a string. A cast would read the pointer, not the
+   digits, so the text has to be parsed. */
+static int64_t ltl_str_to_int(ltl_string_t *s) {
+    if (!s || !s->data) return 0;
+    return (int64_t)strtoll(s->data, NULL, 10);
+}
+static double ltl_str_to_float(ltl_string_t *s) {
+    if (!s || !s->data) return 0.0;
+    return strtod(s->data, NULL);
+}
+static bool ltl_str_to_bool(ltl_string_t *s) {
+    if (!s || !s->data) return false;
+    if (strcmp(s->data, "false") == 0 || strcmp(s->data, "False") == 0) return false;
+    return s->len > 0;
+}
+/* Conversions from a value whose type is only known at run time. */
+static int64_t ltl_value_to_int(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_INT:   return v.i;
+        case LTL_FLOAT: return (int64_t)v.f;
+        case LTL_BOOL:  return v.b ? 1 : 0;
+        case LTL_STRING: return ltl_str_to_int(v.s);
+        default:        return 0;
+    }
+}
+static double ltl_value_to_float(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_INT:   return (double)v.i;
+        case LTL_FLOAT: return v.f;
+        case LTL_BOOL:  return v.b ? 1.0 : 0.0;
+        case LTL_STRING: return ltl_str_to_float(v.s);
+        default:        return 0.0;
+    }
+}
+static bool ltl_value_to_bool(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_BOOL:  return v.b;
+        case LTL_INT:   return v.i != 0;
+        case LTL_FLOAT: return v.f != 0.0;
+        case LTL_STRING: return ltl_str_to_bool(v.s);
+        default:        return false;
+    }
+}
 static ltl_string_t* ltl_bool_to_str(bool v) { return ltl_str_new(v ? "true" : "false"); }
 static ltl_string_t* ltl_value_to_str(ltl_value_t v) {
     switch (v.tag) {
@@ -1288,9 +1331,27 @@ class CTranspiler(ASTVisitor):
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
                 src = self._infer_ctype_from_expr(arg_node)
-                if name == "int":   return f"((int64_t)({arg}))"
-                if name == "float": return f"((double)({arg}))"
-                if name == "bool":  return f"((bool)({arg}))"
+                # A cast is only right for a number. A string has to be
+                # parsed, and a value whose type is only known at run time
+                # has to be dispatched on its tag.
+                if name == "int":
+                    if src == "ltl_string_t*": return f"ltl_str_to_int({arg})"
+                    if src == "double":        return f"((int64_t)({arg}))"
+                    if src == "bool":          return f"((int64_t)({arg}))"
+                    if src == "int64_t":       return f"({arg})"
+                    return f"ltl_value_to_int({arg})"
+                if name == "float":
+                    if src == "ltl_string_t*": return f"ltl_str_to_float({arg})"
+                    if src == "double":        return f"({arg})"
+                    if src == "int64_t":       return f"((double)({arg}))"
+                    if src == "bool":          return f"((double)({arg}))"
+                    return f"ltl_value_to_float({arg})"
+                if name == "bool":
+                    if src == "ltl_string_t*": return f"ltl_str_to_bool({arg})"
+                    if src == "bool":          return f"({arg})"
+                    if src == "int64_t":       return f"(({arg}) != 0)"
+                    if src == "double":        return f"(({arg}) != 0.0)"
+                    return f"ltl_value_to_bool({arg})"
                 # str(x): dispatch on source type
                 if src == "int64_t":    return f"ltl_int_to_str({arg})"
                 if src == "double":     return f"ltl_float_to_str({arg})"
