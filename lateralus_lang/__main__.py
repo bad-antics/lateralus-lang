@@ -480,9 +480,12 @@ for _fn in _LATERALUS_TESTS:
         _ms = (_test_time.perf_counter() - _t0) * 1000
         print(f"  \033[91m✗\033[0m  {_fn.__name__}  ({_ms:.2f}ms)  →  {_e}")
         _failed += 1
-print(f"\n  {_passed} passed  {_failed} failed")
+print()
+print(f"  {_passed} passed  {_failed} failed")
+import sys as _test_sys
+_test_sys.exit(1 if _failed else 0)
 """
-        py_src = result.code + "\n" + runner
+        py_src = (result.python_src or "") + "\n" + runner
         import pathlib
         import subprocess
         import tempfile
