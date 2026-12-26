@@ -136,13 +136,22 @@ class Channel:
 
     def try_recv(self) -> Optional[Any]:
         """Non-blocking receive. Returns None if empty."""
+        ok, value = self.try_recv_result()
+        return value if ok else None
+
+    def try_recv_result(self) -> tuple[bool, Any]:
+        """Non-blocking receive with an explicit empty flag.
+
+        Unlike try_recv(), this can distinguish an empty channel from a
+        channel carrying a None value.
+        """
         with self._lock:
             if len(self._buffer) == 0:
-                return None
+                return False, None
             value = self._buffer.popleft()
             self._recv_count += 1
             self._not_full.notify()
-            return value
+            return True, value
 
     def close(self):
         """Close the channel. No more sends allowed."""
@@ -235,6 +244,10 @@ class TaskGroup:
         future = done.pop()
         idx = self._futures.index(future)
         tid = self._task_ids[idx]
+        # Remove the completed task so a subsequent wait_first() waits for
+        # the next one instead of immediately returning this same result.
+        self._futures.pop(idx)
+        self._task_ids.pop(idx)
 
         try:
             value = future.result()
@@ -348,7 +361,7 @@ class RateLimiter:
         Acquire a token. Blocks until available or timeout.
         Returns True if token acquired, False on timeout.
         """
-        deadline = time.monotonic() + timeout if timeout else float("inf")
+        deadline = time.monotonic() + timeout if timeout is not None else float("inf")
 
         while True:
             with self._lock:
@@ -447,9 +460,15 @@ def run_with_timeout(fn: Callable, timeout: float, *args, **kwargs) -> TaskResul
                 value=value,
                 elapsed_ms=elapsed,
             )
-        except TimeoutError:
-            future.cancel()
+        except TimeoutError as exc:
             elapsed = (time.perf_counter() - start) * 1000
+            if future.done():
+                # The function itself raised TimeoutError — it's a normal
+                # failure, not a timeout of our future. Preserve the original
+                # exception rather than fabricating an "exceeded" error.
+                return TaskResult(status=TaskStatus.FAILED, error=exc,
+                                  elapsed_ms=elapsed)
+            future.cancel()
             return TaskResult(
                 status=TaskStatus.CANCELLED,
                 elapsed_ms=elapsed,
@@ -623,11 +642,11 @@ def select(*channels: Channel, timeout: Optional[float] = None) -> Optional[dict
         if result:
             print(result["value"])
     """
-    deadline = time.monotonic() + timeout if timeout else None
+    deadline = time.monotonic() + timeout if timeout is not None else None
     while True:
         for i, ch in enumerate(channels):
-            val = ch.try_recv()
-            if val is not None:
+            ok, val = ch.try_recv_result()
+            if ok:
                 return {"channel": ch, "index": i, "value": val}
         if deadline and time.monotonic() >= deadline:
             return None
