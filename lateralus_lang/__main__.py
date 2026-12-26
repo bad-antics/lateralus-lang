@@ -59,7 +59,7 @@ def main(argv=None) -> int:
                       help="Module format (default: esm)")
 
     # wasm  (compile to WebAssembly)
-    wasm_p = sub.add_parser("wasm", help="Compile .ltl → WebAssembly (.wat)")
+    wasm_p = sub.add_parser("wasm", help="WebAssembly target (source compilation unavailable)")
     wasm_p.add_argument("file")
     wasm_p.add_argument("-o", "--output")
 

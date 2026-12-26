@@ -10,6 +10,8 @@ v1.5.1
 import pathlib
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 from lateralus_lang.codegen.wasm import (
@@ -200,20 +202,9 @@ class TestWasmCompiler:
 class TestCompileToWasm:
     """Test the top-level compile_to_wasm API."""
 
-    def test_returns_wasm_module(self):
-        mod = compile_to_wasm("fn main() { return 0 }")
-        assert isinstance(mod, WasmModule)
-
-    def test_module_generates_wat(self):
-        mod = compile_to_wasm("fn main() { return 0 }")
-        wat = mod.to_wat()
-        assert isinstance(wat, str)
-        assert "(module" in wat
-
-    def test_module_has_main(self):
-        mod = compile_to_wasm("fn main() { return 0 }")
-        wat = mod.to_wat()
-        assert "main" in wat
+    def test_source_compilation_is_unavailable(self):
+        with pytest.raises(NotImplementedError, match="WebAssembly is not implemented"):
+            compile_to_wasm("fn main() { return 42 }")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
