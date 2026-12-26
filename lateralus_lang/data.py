@@ -74,7 +74,7 @@ def set_new() -> dict:
 
 
 def set_add(s: dict, value) -> dict:
-    s[str(value)] = value
+    s[str(value)] = True
     return s
 
 
@@ -88,7 +88,7 @@ def set_remove(s: dict, value) -> dict:
 
 
 def set_to_list(s: dict) -> list:
-    return list(s.values())
+    return list(s.keys())
 
 
 def set_union(a: dict, b: dict) -> dict:
@@ -98,7 +98,7 @@ def set_union(a: dict, b: dict) -> dict:
 
 
 def set_intersection(a: dict, b: dict) -> dict:
-    return {k: v for k, v in a.items() if k in b}
+    return {k: True for k in a if k in b}
 
 
 # --- Priority Queue (min-heap) ---------------------------------------
