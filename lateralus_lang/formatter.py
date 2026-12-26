@@ -64,6 +64,9 @@ class LateralusFormatter:
         if self.config.sort_imports:
             lines = self._sort_imports(lines)
 
+        # Phase 6b: Wrap overlong breakable lines (reads max_line_length)
+        lines = self._wrap_long_lines(lines)
+
         # Phase 7: Trailing comma normalization
         lines = self._normalize_trailing_commas(lines)
 
@@ -98,6 +101,7 @@ class LateralusFormatter:
         """Fix indentation to be consistent."""
         result = []
         indent_level = 0
+        bracket_level = 0  # unclosed [ ( groups (multiline list/args wrapping)
         indent = " " * self.config.indent_size
 
         for line in lines:
@@ -110,7 +114,7 @@ class LateralusFormatter:
 
             # Skip comments — preserve their indentation relative to context
             if stripped.startswith("//"):
-                result.append(indent * indent_level + stripped)
+                result.append(indent * indent_level + indent * bracket_level + stripped)
                 continue
 
             # Decrease indent for closing braces
@@ -121,16 +125,30 @@ class LateralusFormatter:
             if stripped.startswith("} else"):
                 indent_level = max(0, indent_level)  # Keep at current level after decrement
 
+            # A line starting with a closing bracket sits at the OUTER level
+            pre_close = 1 if stripped[:1] in "])" else 0
+            if pre_close:
+                bracket_level = max(0, bracket_level - 1)
+
             # Handle match arms: decrease for next arm at same block level
             # (pattern => value  or  pattern { block })
 
             # Apply indentation
-            formatted = indent * indent_level + stripped
+            formatted = indent * indent_level + indent * bracket_level + stripped
             result.append(formatted)
 
             # Increase indent for opening braces
             open_braces = stripped.count("{") - stripped.count("}")
             indent_level = max(0, indent_level + open_braces)
+
+            # Track unclosed [ ( so wrapped continuations keep their depth
+            bracket_level = max(
+                0,
+                bracket_level
+                + stripped.count("[") + stripped.count("(")
+                - stripped.count("]") - stripped.count(")")
+                + pre_close,  # compensate the pre-decrement above
+            )
 
         return result
 
@@ -260,6 +278,126 @@ class LateralusFormatter:
         if import_lines:
             return import_lines + [""] + other_lines
         return other_lines
+
+    def _wrap_long_lines(self, lines: list[str]) -> list[str]:
+        """Break single-line bracketed groups that exceed max_line_length.
+
+        Only fully self-contained groups are wrapped: the group's closing
+        bracket must be the last non-space character on the line (no inline
+        comments), and the group must hold at least two top-level items.
+        Lines without such a group pass through unchanged.
+        """
+        max_len = self.config.max_line_length
+        result: list[str] = []
+        for line in lines:
+            if (len(line) <= max_len or not line.strip()
+                    or line.lstrip().startswith("//")):
+                result.append(line)
+                continue
+            wrapped = self._wrap_line(line)
+            result.extend(wrapped if wrapped else [line])
+        return result
+
+    @staticmethod
+    def _bracket_span(line: str):
+        """Return (open_index, close_index) for the first unquoted bracket
+        pair whose close is the last non-space char, else (None, None)."""
+        stack = []
+        pairs = {")": "(", "]": "[", "}": "{"}
+        quote = None
+        escape = False
+        for i, ch in enumerate(line):
+            if quote:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == quote:
+                    quote = None
+                continue
+            if ch in "\"'":
+                quote = ch
+                continue
+            if ch == "/" and line[i:i + 2] == "//":
+                return None, None  # inline comment — not self-contained
+            if ch == "(":
+                # Parenthesised groups are out of scope: a trailing comma
+                # before their closing ")" would corrupt statements like
+                # `return f(...)`. Only [ and { groups are wrapped.
+                return None, None
+            if ch in "[{":
+                stack.append((ch, i))
+            elif ch in ")]}":
+                if not stack or stack[-1][0] != pairs[ch]:
+                    return None, None
+                _, open_i = stack.pop()
+                if not stack:
+                    tail = line[i + 1:].rstrip()
+                    if tail == "":
+                        return open_i, i
+                    return None, None
+        return None, None
+
+    @staticmethod
+    def _split_top_level(inner: str) -> list[str]:
+        """Split on commas that sit outside quotes and nested brackets."""
+        items, depth, quote, escape, cur = [], 0, None, False, ""
+        for ch in inner:
+            if quote:
+                cur += ch
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == quote:
+                    quote = None
+                continue
+            if ch in "\"'":
+                quote = ch
+                cur += ch
+            elif ch in "([{":
+                depth += 1
+                cur += ch
+            elif ch in ")]}":
+                depth -= 1
+                cur += ch
+            elif ch == "," and depth == 0:
+                items.append(cur)
+                cur = ""
+            else:
+                cur += ch
+        if cur.strip():
+            items.append(cur)
+        return items
+
+    def _wrap_line(self, line: str) -> list[str] | None:
+        open_i, close_i = self._bracket_span(line)
+        if open_i is None:
+            return None
+        indent = len(line) - len(line.lstrip(" "))
+        base = line[:indent]
+        inner = line[open_i + 1:close_i]
+        items = [it.strip() for it in self._split_top_level(inner)]
+        if len(items) < 2:
+            return None
+        max_len = self.config.max_line_length
+        pad = " " * (indent + self.config.indent_size)
+        prefix = base + line[indent:open_i + 1]  # e.g. "let xs = ["
+        rows: list[str] = []
+        cur = prefix
+        for item in items:
+            if cur == prefix:
+                cur = prefix + item
+            elif len(cur) + 2 + len(item) <= max_len:
+                cur = cur + ", " + item
+            else:
+                rows.append(cur + ",")  # keep the separator at the break
+                cur = pad + item
+        rows.append(cur)
+        # closing bracket on its own line at the base indent so the
+        # trailing-comma pass can normalize the last item
+        rows.append(base + line[close_i:])
+        return rows
 
     def _normalize_trailing_commas(self, lines: list[str]) -> list[str]:
         """Ensure trailing commas on multi-line struct/enum/list definitions."""

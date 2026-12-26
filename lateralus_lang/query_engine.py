@@ -671,8 +671,14 @@ def lql(query_string: str, context: Optional[dict[str, Collection]] = None) -> C
     q = Query().from_(source)
 
     if stmt.where_clause:
-        # Normalize SQL-style single = to == for equality comparisons
-        normalized = re.sub(r'(?<![!<>=])=(?!=)', '==', stmt.where_clause)
+        # Normalize SQL-style single = to == for equality comparisons,
+        # but never touch equals signs inside quoted spans (issue #2310:
+        # `tag == 'a=b'` must keep the value `a=b`, not become `a==b`).
+        normalized = re.sub(
+            r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![!<>=])=(?!=)""",
+            lambda match: "==" if match[0] == "=" else match[0],
+            stmt.where_clause,
+        )
         q = q.where(normalized)
 
     if stmt.group_by:

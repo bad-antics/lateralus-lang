@@ -119,6 +119,20 @@ class TestMatrix:
         assert product[1][0] == pytest.approx(0.0, abs=1e-10)
         assert product[1][1] == pytest.approx(1.0, abs=1e-10)
 
+    def test_inverse_rejects_identical_rows_after_roundoff(self):
+        m = Matrix([[11, 15], [11, 15]])
+        assert m.det() == 0
+        with pytest.raises(ValueError, match="singular"):
+            m.inverse()
+
+    @pytest.mark.parametrize("last", [14, 16])
+    def test_inverse_accepts_distinct_neighboring_rows(self, last):
+        m = Matrix([[11, 15], [11, last]])
+        inv = m.inverse()
+        for product in (m @ inv, inv @ m):
+            assert product[0] == pytest.approx([1.0, 0.0], abs=1e-12)
+            assert product[1] == pytest.approx([0.0, 1.0], abs=1e-12)
+
     def test_singular_inverse(self):
         m = Matrix([[1, 2], [2, 4]])
         with pytest.raises(ValueError, match="singular"):
