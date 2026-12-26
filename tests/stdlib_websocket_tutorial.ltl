@@ -1,0 +1,128 @@
+// ===================================================================
+// tests/stdlib_websocket_tutorial.ltl
+// Pinned RFC 6455 vectors and boundary checks for stdlib/websocket.ltl.
+// Run with: python scripts/run_stdlib_tutorial.py websocket <this file>
+// ===================================================================
+
+from stdlib.websocket import compute_accept, decode_frame, encode_frame, encode_masked, op_continuation, op_ping, op_text
+
+fn same_bytes(a: list, b: list) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn text_of(buf: list) -> str {
+    let out = ""
+    let i = 0
+    while i < len(buf) {
+        out = out + chr(buf[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn test_accept_matches_rfc6455_example() {
+    // RFC 6455 section 1.3.
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    assert_eq(compute_accept(key), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+}
+
+fn test_decode_rfc6455_unmasked_hello() {
+    // RFC 6455 section 5.7: a single-frame unmasked text message.
+    let raw = [0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+    let frame = decode_frame(raw)
+    assert_eq(frame["fin"], 1)
+    assert_eq(frame["opcode"], op_text())
+    assert_eq(len(frame["mask"]), 0)
+    assert_eq(text_of(frame["payload"]), "Hello")
+    assert_eq(frame["consumed"], 7)
+}
+
+fn test_encode_unmasked_hello_matches_rfc6455() {
+    let expected = [0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+    let actual = encode_frame(
+        1, op_text(), bytes_of("Hello")
+    )
+    assert_eq(same_bytes(actual, expected), true)
+}
+
+fn test_decode_rfc6455_masked_hello() {
+    // RFC 6455 section 5.7: the same text with a client mask.
+    let raw = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d,
+               0x7f, 0x9f, 0x4d, 0x51, 0x58]
+    let frame = decode_frame(raw)
+    assert_eq(frame["fin"], 1)
+    assert_eq(frame["opcode"], op_text())
+    assert_eq(same_bytes(frame["mask"], [0x37, 0xfa, 0x21, 0x3d]), true)
+    assert_eq(text_of(frame["payload"]), "Hello")
+    assert_eq(frame["consumed"], 11)
+}
+
+fn test_encode_masked_hello_matches_rfc6455() {
+    let expected = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d,
+                    0x7f, 0x9f, 0x4d, 0x51, 0x58]
+    let actual = encode_masked(
+        1, op_text(), bytes_of("Hello"), [0x37, 0xfa, 0x21, 0x3d]
+    )
+    assert_eq(same_bytes(actual, expected), true)
+}
+
+fn test_decode_rfc6455_ping() {
+    // RFC 6455 section 5.7: an unmasked ping carrying "Hello".
+    let raw = [0x89, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+    let frame = decode_frame(raw)
+    assert_eq(frame["fin"], 1)
+    assert_eq(frame["opcode"], op_ping())
+    assert_eq(text_of(frame["payload"]), "Hello")
+    assert_eq(frame["consumed"], 7)
+}
+
+fn test_decode_rfc6455_fragments() {
+    // RFC 6455 section 5.7: "Hel" in a text frame, "lo" in a continuation.
+    let first = decode_frame([0x01, 0x03, 0x48, 0x65, 0x6c])
+    let second = decode_frame([0x80, 0x02, 0x6c, 0x6f])
+    assert_eq(first["fin"], 0)
+    assert_eq(first["opcode"], op_text())
+    assert_eq(second["fin"], 1)
+    assert_eq(second["opcode"], op_continuation())
+    assert_eq(text_of(first["payload"]) + text_of(second["payload"]), "Hello")
+}
+
+fn test_incomplete_frames_return_nil() {
+    assert_eq(decode_frame([]) == nil, true)
+    assert_eq(decode_frame([0x81]) == nil, true)
+    assert_eq(decode_frame([0x81, 0x7e, 0x00]) == nil, true)
+    assert_eq(decode_frame([0x81, 0x85, 0x00, 0x00]) == nil, true)
+    assert_eq(decode_frame([0x81, 0x05, 0x48, 0x65]) == nil, true)
+}
+
+fn main() {
+    test_accept_matches_rfc6455_example()
+    print("PASS accept_matches_rfc6455_example")
+    test_decode_rfc6455_unmasked_hello()
+    print("PASS decode_rfc6455_unmasked_hello")
+    test_encode_unmasked_hello_matches_rfc6455()
+    print("PASS encode_unmasked_hello_matches_rfc6455")
+    test_decode_rfc6455_masked_hello()
+    print("PASS decode_rfc6455_masked_hello")
+    test_encode_masked_hello_matches_rfc6455()
+    print("PASS encode_masked_hello_matches_rfc6455")
+    test_decode_rfc6455_ping()
+    print("PASS decode_rfc6455_ping")
+    test_decode_rfc6455_fragments()
+    print("PASS decode_rfc6455_fragments")
+    test_incomplete_frames_return_nil()
+    print("PASS incomplete_frames_return_nil")
+    print("8 pinned checks passed")
+}
+
+main()
