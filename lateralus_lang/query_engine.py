@@ -634,9 +634,10 @@ def parse_lql(lql_string: str) -> LQLStatement:
     m = re.match(r'\s*SELECT\s+', s, re.IGNORECASE)
     if m:
         s = s[m.end():]
-    if s.upper().startswith("DISTINCT "):
+    m_distinct = re.match(r'DISTINCT\s+' , s, re.IGNORECASE)
+    if m_distinct:
         distinct = True
-        s = s[9:]
+        s = s[m_distinct.end():]
     columns_str = s.strip()
     if columns_str == "*":
         columns: list[str] = []
