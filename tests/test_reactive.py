@@ -347,6 +347,28 @@ class TestReplaySubject:
         subj.emit(5)
         assert 5 in result
 
+    def test_subscribe_reentrant_emit_does_not_raise(self):
+        # A subscriber that re-entrantly emits while the buffer is replayed
+        # must not raise RuntimeError (deque mutated during iteration), and the
+        # subscription handle must remain usable for unsubscribing.
+        subj = ReplaySubject(buffer_size=2)
+        subj.emit(1)
+        subj.emit(2)
+        seen = []
+
+        def receive(value):
+            seen.append(value)
+            if value == 1:
+                subj.emit(3)
+
+        sub = subj.subscribe(receive)
+        assert seen == [1, 3, 2], seen
+        subj.emit(4)
+        assert seen == [1, 3, 2, 4], seen
+        sub.unsubscribe()
+        subj.emit(5)
+        assert 5 not in seen
+
 
 # ---------------------------------------------------------------------------
 # Store
