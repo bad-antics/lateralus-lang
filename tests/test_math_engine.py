@@ -229,6 +229,46 @@ class TestDual:
             return x * x * x
         assert derivative(f, 2.0) == pytest.approx(12.0)
 
+    def test_division_derivative(self):
+        # d/dx((2x)/(3x+1)) = 2/(3x+1)^2 at x=2
+        result = derivative(lambda x: (2 * x) / (3 * x + 1), 2.0)
+        assert result == pytest.approx(2.0 / 49.0)
+        # d/dx(x²/x) = 1 at x=2
+        assert derivative(lambda x: (x * x) / x, 2.0) == pytest.approx(1.0)
+
+    def test_division_derivative_constant_denominator(self):
+        result = Dual(4.0, 2.0) / 2.0
+        assert result.val == pytest.approx(2.0)
+        assert result.dot == pytest.approx(1.0)
+
+    def test_division_overflow_cancellation(self):
+        for a in (1.0, 1e308):
+            for b in (2.0, 3.0, 4.0):
+                d = derivative(lambda x, a=a, b=b: (a * x) / (b * x), 1.0)
+                assert not math.isnan(d)
+                assert d == 0.0
+
+    def test_division_overflow_cancellation_nonconstant_denominator(self):
+        denominator = Dual(4.0, 4.0)
+        assert denominator.dot != 0.0
+        result = Dual(1e308, 1e308) / denominator
+        assert result.val == pytest.approx(2.5e307)
+        assert result.dot == 0.0
+
+    def test_division_extreme_finite_denominator(self):
+        nonconstant = Dual(2.0, 1.0) / Dual(1e200, 1.0)
+        assert nonconstant.dot == pytest.approx(1e-200, rel=1e-9, abs=0.0)
+        constant = Dual(2.0, 1.0) / Dual(1e200, 0.0)
+        assert constant.dot == pytest.approx(1e-200, rel=1e-9, abs=0.0)
+
+    def test_division_numerator_difference_overflow(self):
+        result = Dual(1.5e154, 1.5e154) / Dual(1e154, -1e154)
+        assert result.dot == pytest.approx(3.0)
+
+    def test_division_underflowing_product(self):
+        result = Dual(0.0, 1e-170) / Dual(1e-160, 0.0)
+        assert result.dot == pytest.approx(1e-10, rel=1e-9, abs=0.0)
+
     def test_dual_sin(self):
         # d/dx(sin(x)) = cos(x)
         x = Dual(0.0, 1.0)

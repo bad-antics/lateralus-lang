@@ -559,8 +559,29 @@ class Dual:
         o = _as_dual(other)
         if o.val == 0:
             raise ZeroDivisionError("Dual division by zero")
-        return Dual(self.val / o.val,
-                    (self.dot * o.val - self.val * o.dot) / (o.val * o.val))
+        quotient = self.val / o.val
+        left = self.dot * o.val
+        right = self.val * o.dot
+        denom = o.val * o.val
+        numerator = left - right
+        left_underflowed = left == 0.0 and self.dot != 0.0 and o.val != 0.0
+        right_underflowed = right == 0.0 and self.val != 0.0 and o.dot != 0.0
+        if (math.isfinite(left) and math.isfinite(right)
+                and math.isfinite(numerator) and math.isfinite(denom)
+                and denom != 0.0
+                and not left_underflowed and not right_underflowed):
+            return Dual(quotient, numerator / denom)
+        if all(map(math.isfinite, (self.val, self.dot, o.val, o.dot))):
+            # Exact fallback keeps finite cancellations when float intermediates overflow.
+            exact = (Fraction(self.dot) * Fraction(o.val)
+                     - Fraction(self.val) * Fraction(o.dot))
+            exact /= Fraction(o.val) * Fraction(o.val)
+            try:
+                dot = float(exact)
+            except OverflowError:
+                dot = math.inf if exact > 0 else -math.inf
+            return Dual(quotient, dot)
+        return Dual(quotient, numerator / denom)
 
     def __pow__(self, other):
         o = _as_dual(other)
