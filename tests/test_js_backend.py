@@ -211,7 +211,27 @@ class TestJavaScriptTranspiler:
     def test_transpile_preserves_arithmetic(self):
         result = transpile_to_js("let x = 1 + 2 * 3", include_runtime=False)
         assert "1" in result and "2" in result and "3" in result
-        assert "+" in result and "*" in result
+        assert "*" in result
+        # `+` is emitted as __ltl.add so that list concatenation keeps
+        # its Python semantics on the JavaScript backend; see
+        # test_add_operator_uses_runtime_dispatch below.
+        assert "__ltl.add" in result
+
+    def test_add_operator_uses_runtime_dispatch(self):
+        """`+` must go through __ltl.add so lists concatenate."""
+        result = transpile_to_js("let x = a + b", include_runtime=False)
+        assert "__ltl.add" in result
+        assert "(a + b)" not in result
+
+    def test_runtime_defines_add(self):
+        assert "add:" in JS_RUNTIME
+        assert "Array.isArray" in JS_RUNTIME
+
+    def test_runtime_defines_list_and_slice_helpers(self):
+        """The Python backend has list() and slice_list(); the JS one must too."""
+        assert "list:" in JS_RUNTIME
+        assert "slice_list:" in JS_RUNTIME
+        assert "slice:" in JS_RUNTIME
 
     def test_transpile_println(self):
         result = transpile_to_js('println("hello")', include_runtime=False)
@@ -614,3 +634,112 @@ main()"""
         assert "function greet" in result
         assert "function main" in result
         assert "for (const" in result
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# List semantics for `+` (behavioural, needs Node)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _node_exe():
+    for p in (
+        r"C:\Users\QQ\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe",
+        "node",
+    ):
+        try:
+            import shutil
+            found = shutil.which(p) if not p.startswith("C:") else (p if pathlib.Path(p).exists() else None)
+            if found:
+                return found
+        except Exception:
+            continue
+    return None
+
+
+class TestListConcatenation:
+    """`xs + [y]` must produce a longer list, not a string.
+
+    On the JavaScript backend `arr + arr` is string concatenation, so
+    before the __ltl.add dispatch this silently produced a string and
+    every later `len()` / index access returned the wrong thing.
+    """
+
+    @staticmethod
+    def _run(src: str):
+        """Transpile a Lateralus snippet to JS and run it under Node.
+
+        The snippet is real Lateralus source, so the `+` in it goes
+        through the JavaScript transpiler — that is the whole point of
+        the test. Hand-written JavaScript would not exercise the path
+        that was broken.
+        """
+        import subprocess
+        node = _node_exe()
+        if not node:
+            return None
+        from lateralus_lang.codegen.javascript import transpile_to_js
+        js_code = transpile_to_js(src)
+        # Write into the current directory rather than a tempfile: a
+        # TemporaryDirectory is created with mode 0700, which some
+        # sandboxes refuse to write into afterwards.
+        out_dir = pathlib.Path.cwd()
+        js = out_dir / "_ltl_test_list_concat.js"
+        js.write_text(js_code, encoding="utf-8")
+        try:
+            p = subprocess.run([node, str(js)], capture_output=True, text=True, timeout=60)
+        finally:
+            try:
+                js.unlink()
+            except OSError:
+                pass
+        if p.returncode != 0:
+            raise AssertionError(f"node failed: {p.stderr[:400]}")
+        return p.stdout.strip()
+
+    def test_list_plus_list_is_a_list(self):
+        out = self._run(
+            "fn main() {\n"
+            "  let mut a = []\n"
+            "  a = a + [1]\n"
+            "  a = a + [2, 3]\n"
+            "  println(str(len(a)))\n"
+            "  println(str(a[0]))\n"
+            "  println(str(a[2]))\n"
+            "}\nmain()")
+        if out is None:
+            return
+        assert out.splitlines() == ["3", "1", "3"], out
+
+    def test_nested_lists_concatenate(self):
+        out = self._run(
+            "fn main() {\n"
+            "  let mut a = []\n"
+            "  a = a + [[1, 2]]\n"
+            "  a = a + [[3, 4]]\n"
+            "  println(str(len(a)))\n"
+            "  println(str(a[0][1]))\n"
+            "  println(str(a[1][0]))\n"
+            "}\nmain()")
+        if out is None:
+            return
+        assert out.splitlines() == ["2", "2", "3"], out
+
+    def test_string_plus_string_still_concatenates(self):
+        out = self._run(
+            'fn main() {\n'
+            '  let mut s = "ab"\n'
+            '  s = s + "cd"\n'
+            '  println(s)\n'
+            '  println(str(len(s)))\n'
+            '}\nmain()')
+        if out is None:
+            return
+        assert out.splitlines() == ["abcd", "4"], out
+
+    def test_number_plus_number_still_adds(self):
+        out = self._run(
+            "fn main() {\n"
+            "  println(str(1 + 2))\n"
+            "}\nmain()")
+        if out is None:
+            return
+        assert out.strip() == "3", out
