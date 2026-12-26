@@ -746,3 +746,31 @@ class TestTypeAlias:
         c_src = check_c("type Score = int")
         assert "typedef" in c_src
         assert "Score" in c_src
+
+
+# Regression for #1748: the C backend must not claim success and emit
+# malformed C for an expression-containing interpolated string.
+@pytest.mark.parametrize(
+    "source",
+    [
+        'fn main() {\n let x = 42\n println("value: {x}")\n}',
+        'fn main() {\n let x = 10\n let y = 3\n println("sum: {x} diff: {y}")\n}',
+    ],
+)
+@pytest.mark.parametrize("freestanding", [False, True])
+def test_c_backend_rejects_unsupported_string_interpolation(source, freestanding):
+    result = compile_c(source, freestanding=freestanding)
+    assert not result.ok
+    assert result.c_src is None
+    assert any(
+        "String interpolation is not supported by the C backend" in error.message
+        for error in result.errors
+    )
+
+
+def test_c_backend_plain_string_remains_supported():
+    result = compile_c('fn main() {\n println("plain text")\n}')
+    assert result.ok
+    assert result.c_src is not None
+    if HAS_GCC:
+        assert gcc_syntax_check(result.c_src).returncode == 0
