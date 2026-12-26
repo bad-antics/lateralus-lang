@@ -48,9 +48,18 @@ Full TextMate grammars for **7 file types** in the Lateralus ecosystem:
 | **Lateralus Bytecode** | `.ltbc` | Binary file icon support |
 | **Lateralus Compiled** | `.ltlc` | Binary file icon support |
 
+### Run Current File
+
+A **▶ Run** button in the status bar (shown while a `.ltl` file is active,
+or `Ctrl+Shift+R`) runs the current file through `lateralus run` and streams
+stdout/stderr plus the exit code into the **Lateralus Run** OUTPUT pane. Set
+`lateralus.executablePath` to point at a specific toolchain binary; otherwise
+the extension uses `lateralus` from PATH, or `python -m lateralus_lang` when
+the package is in the workspace.
+
 ### Code Snippets
 
-**50+ snippets** across all file types for rapid development:
+**70+ snippets** (including one typical-call snippet for each of the top 20 stdlib modules: `ltl-math`, `ltl-strings`, `ltl-io`, `ltl-crypto`, `ltl-collections`, `ltl-json`, `ltl-http`, `ltl-csv`, `ltl-env`, `ltl-fmt`, `ltl-hash`, `ltl-random`, `ltl-regex`, `ltl-datetime`, `ltl-encoding`, `ltl-channel`, `ltl-event`, `ltl-functional`, `ltl-testing`, `ltl-filepath`) across all file types for rapid development:
 
 <details>
 <summary><strong>.ltl snippets</strong> (click to expand)</summary>
