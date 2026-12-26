@@ -71,3 +71,31 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Photo print sizing (C backend and Python)
+
+    python3 benchmarks/bench_print_size.py ./print-size-run
+    python3 -m pytest tests/test_print_size_benchmark.py
+
+Run from the repository root with Python 3.10+ and a C compiler named
+`cc` on Linux. The first command creates a new directory. It uses the
+checkout's `python3 -m lateralus_lang c` entry point, compiles the generated
+C with `cc -O2`, and checks both programs on the same 100,000 seeded rows.
+After one warm-up per program it alternates the order for seven runs.
+Times include process startup, reading stdin and capturing CSV stdout.
+Compilation and input generation are excluded.
+
+Each nonblank line contains width and height in pixels, separated by ASCII
+whitespace. Use positive decimal integers up to 2147483647, at most ten
+digits each, with an optional leading plus. Reports assume a 6 by 4 inch
+print at 300 PPI, rotated to match the photo. Squares use landscape.
+The last two columns count the total discarded pixels on each axis for
+the largest whole-pixel crop with an exact 3:2 or 2:3 ratio.
+
+    printf '1799 1200\n2400 1800\n' | ./print-size-run/print_size
+    width,height,meets_ppi,crop_x,crop_y
+    1799,1200,0,2,2
+    2400,1800,1,0,200
+
+A malformed row or a photo too small for a single ratio unit stops the
+report with exit status 2 and the input line number on stderr.
