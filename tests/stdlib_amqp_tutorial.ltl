@@ -1,0 +1,141 @@
+// ===================================================================
+// tests/stdlib_amqp_tutorial.ltl
+// -------------------------------------------------------------------
+// Pinned test vectors for stdlib/amqp.ltl, companion to
+// docs/blog/stdlib-amqp-tutorial.md (bounty claim #1433).
+// Runnable by any harness that honours `pub fn test_*() -> bool`
+// (see tests/stdlib_spiral_wave_*.ltl for the bar). Every expected
+// byte list below was produced by running examples/amqp_tutorial.ltl
+// and cross-checked against an independent Python reference
+// implementation of the AMQP 0-9-1 framing rules.
+//
+// NOTE: `lateralus test` is currently broken on main for every file
+// (it reads `result.code`, but CompileResult carries `python_src`,
+// so even tests/stdlib_spiral_wave_1.ltl crashes the same way).
+// tests/test_amqp_tutorial.py drives these vectors through pytest
+// instead, until that CLI path is fixed.
+// ===================================================================
+
+import amqp
+
+// -- Protocol header --------------------------------------------------
+
+pub fn test_amqp_protocol_header() -> bool {
+    return amqp.protocol_header() == [65, 77, 81, 80, 0, 0, 9, 1]
+}
+
+// -- Primitive codecs -------------------------------------------------
+
+pub fn test_amqp_enc_u8_u16_u32_u64() -> bool {
+    if amqp.enc_u8(1) != [1] { return false }
+    if amqp.enc_u16(10) != [0, 10] { return false }
+    if amqp.enc_u32(16909060) != [1, 2, 3, 4] { return false }
+    if amqp.enc_u64(1) != [0, 0, 0, 0, 0, 0, 0, 1] { return false }
+    return true
+}
+
+pub fn test_amqp_dec_u8_u16_u32() -> bool {
+    if amqp.dec_u8([1, 2], 0) != [1, 1] { return false }
+    if amqp.dec_u16([0, 10, 99], 0) != [10, 2] { return false }
+    if amqp.dec_u32([1, 2, 3, 4, 99], 0) != [16909060, 4] { return false }
+    return true
+}
+
+pub fn test_amqp_short_str_roundtrip() -> bool {
+    if amqp.enc_short_str("PLAIN") != [5, 80, 76, 65, 73, 78] { return false }
+    return amqp.dec_short_str([5, 80, 76, 65, 73, 78], 0) == ["PLAIN", 6]
+}
+
+pub fn test_amqp_long_str_roundtrip() -> bool {
+    if amqp.enc_long_str("hello") != [0, 0, 0, 5, 104, 101, 108, 108, 111] { return false }
+    return amqp.dec_long_str([0, 0, 0, 5, 104, 101, 108, 108, 111], 0) == ["hello", 9]
+}
+
+// -- Frame envelope ---------------------------------------------------
+
+pub fn test_amqp_frame_envelope() -> bool {
+    // type 1, channel 0, empty payload, FRAME_END 0xCE.
+    return amqp.frame(1, 0, []) == [1, 0, 0, 0, 0, 0, 0, 206]
+}
+
+pub fn test_amqp_heartbeat_frame() -> bool {
+    return amqp.frame(8, 0, []) == [8, 0, 0, 0, 0, 0, 0, 206]
+}
+
+// -- Handshake ----------------------------------------------------------
+
+pub fn test_amqp_plain_auth() -> bool {
+    return amqp.plain_auth("guest", "guest") == [0, 103, 117, 101, 115, 116, 0, 103, 117, 101, 115, 116]
+}
+
+pub fn test_amqp_empty_table() -> bool {
+    return amqp.empty_table() == [0, 0, 0, 0]
+}
+
+pub fn test_amqp_connection_start_ok_frame() -> bool {
+    let auth = amqp.plain_auth("guest", "guest")
+    let args = amqp.connection_start_ok("PLAIN", auth, "en_US")
+    let f = amqp.method_frame(0, amqp.class_connection(), amqp.method_connection_start_ok(), args)
+    return f == [1, 0, 0, 0, 0, 0, 36, 0, 10, 0, 11, 0, 0, 0, 0, 5, 80, 76, 65, 73, 78, 0, 0, 0, 12, 0, 103, 117, 101, 115, 116, 0, 103, 117, 101, 115, 116, 5, 101, 110, 95, 85, 83, 206]
+}
+
+pub fn test_amqp_connection_open_frame() -> bool {
+    let f = amqp.method_frame(0, amqp.class_connection(), amqp.method_connection_open(), amqp.connection_open("/"))
+    return f == [1, 0, 0, 0, 0, 0, 8, 0, 10, 0, 40, 1, 47, 0, 0, 206]
+}
+
+pub fn test_amqp_channel_open_frame() -> bool {
+    let f = amqp.method_frame(1, amqp.class_channel(), amqp.method_channel_open(), amqp.channel_open())
+    return f == [1, 0, 1, 0, 0, 0, 5, 0, 20, 0, 10, 0, 206]
+}
+
+pub fn test_amqp_connection_tune_ok() -> bool {
+    return amqp.connection_tune_ok(0, 131072, 60) == [0, 0, 0, 2, 0, 0, 0, 60]
+}
+
+// -- Basic.Publish ------------------------------------------------------
+
+pub fn test_amqp_basic_publish_args() -> bool {
+    return amqp.basic_publish_args("logs", "app.error", true, false) == [0, 0, 4, 108, 111, 103, 115, 9, 97, 112, 112, 46, 101, 114, 114, 111, 114, 1]
+}
+
+pub fn test_amqp_content_header() -> bool {
+    return amqp.content_header(10) == [0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0]
+}
+
+pub fn test_amqp_publish_frames() -> bool {
+    let body = bytes_of("db timeout")
+    let frames = amqp.publish_frames(1, "logs", "app.error", true, false, body)
+    return frames == [1, 0, 1, 0, 0, 0, 22, 0, 60, 0, 40, 0, 0, 4, 108, 111, 103, 115, 9, 97, 112, 112, 46, 101, 114, 114, 111, 114, 1, 206, 2, 0, 1, 0, 0, 0, 14, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 206, 3, 0, 1, 0, 0, 0, 10, 100, 98, 32, 116, 105, 109, 101, 111, 117, 116, 206]
+}
+
+// -- parse_frame --------------------------------------------------------
+
+pub fn test_amqp_parse_frame_walk() -> bool {
+    let body = bytes_of("db timeout")
+    let frames = amqp.publish_frames(1, "logs", "app.error", true, false, body)
+    let f1 = amqp.parse_frame(frames, 0)
+    if f1 == nil { return false }
+    if f1["type"] != 1 { return false }
+    if f1["channel"] != 1 { return false }
+    if f1["consumed"] != 30 { return false }
+    let f2 = amqp.parse_frame(frames, 30)
+    if f2 == nil { return false }
+    if f2["type"] != 2 { return false }
+    if f2["consumed"] != 22 { return false }
+    let f3 = amqp.parse_frame(frames, 52)
+    if f3 == nil { return false }
+    if f3["type"] != 3 { return false }
+    if f3["consumed"] != 18 { return false }
+    if f3["payload"] != body { return false }
+    return true
+}
+
+pub fn test_amqp_parse_frame_rejects_short() -> bool {
+    return amqp.parse_frame([1, 0], 0) == nil
+}
+
+pub fn test_amqp_parse_frame_rejects_bad_end() -> bool {
+    // A valid heartbeat frame with the 0xCE end byte corrupted.
+    return amqp.parse_frame([8, 0, 0, 0, 0, 0, 0, 0], 0) == nil
+}
