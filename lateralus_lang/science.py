@@ -453,3 +453,67 @@ SCIENCE_BUILTINS = {
     "watts": watts,
     "kelvin_unit": kelvin,
 }
+
+
+# --- Change Point Detection -------------------------------------------
+
+def buishand_range_test(x: list[float]) -> dict:
+    """
+    Buishand range test for detecting a shift in the mean of a time series.
+    
+    Computes cumulative deviations from the mean and returns the normalized
+    range statistic Q = (max(S) - min(S)) / (n * std), where S is the
+    cumulative sum of deviations.
+    
+    Args:
+        x: Time series data
+        
+    Returns:
+        Dictionary with:
+        - 'statistic': Normalized range statistic Q
+        - 'cumulative_deviations': List of cumulative deviations S_k
+        - 'mean': Mean of the series
+        - 'std': Standard deviation of the series
+        - 'n': Length of series
+    """
+    n = len(x)
+    if n < 2:
+        raise ValueError("Series must have at least 2 observations")
+    
+    # Compute mean and standard deviation
+    mean = sum(x) / n
+    variance = sum((xi - mean) ** 2 for xi in x) / n
+    std = math.sqrt(variance)
+    
+    if std == 0:
+        # Constant series - no shift possible
+        return {
+            'statistic': 0.0,
+            'cumulative_deviations': [0.0] * n,
+            'mean': mean,
+            'std': 0.0,
+            'n': n
+        }
+    
+    # Compute cumulative deviations from mean
+    cumulative = []
+    cumsum = 0.0
+    for xi in x:
+        cumsum += (xi - mean)
+        cumulative.append(cumsum)
+    
+    # Compute range of cumulative deviations
+    s_max = max(cumulative)
+    s_min = min(cumulative)
+    range_val = s_max - s_min
+    
+    # Normalized statistic
+    q = range_val / (n * std)
+    
+    return {
+        'statistic': q,
+        'cumulative_deviations': cumulative,
+        'mean': mean,
+        'std': std,
+        'n': n
+    }
