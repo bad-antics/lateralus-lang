@@ -51,6 +51,12 @@ class TestLTLNumber:
         assert LTLNumber(3) < LTLNumber(5)
         assert LTLNumber(4) == LTLNumber(4)
 
+    def test_decimal_comparison_matches_arithmetic_coercion(self):
+        x = LTLNumber("0.100000000000000001")
+        assert (x < 0.1) is False
+        assert (x > 0.1) is True
+        assert str((x - 0.1).value) == "1E-18"
+
     def test_negative(self):
         assert int(-LTLNumber(5)) == -5
 
