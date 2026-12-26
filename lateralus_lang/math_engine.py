@@ -781,10 +781,21 @@ def trapezoidal_integrate(
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
     h = (b - a) / n
-    s = 0.5 * (f(a) + f(b))
+    total = 0.5 * (f(a) + f(b))
+    correction = 0.0
     for i in range(1, n):
-        s += f(a + i * h)
-    return s * h
+        sample = f(a + i * h)
+        updated = total + sample
+        # Neumaier summation recovers the low bits lost to the larger addend.
+        if abs(total) >= abs(sample):
+            correction += (total - updated) + sample
+        else:
+            correction += (sample - updated) + total
+        total = updated
+    # Subtracting infinities can make the correction NaN even for a single infinity.
+    if math.isfinite(total):
+        total += correction
+    return total * h
 
 
 def simpson_integrate(
