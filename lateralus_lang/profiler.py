@@ -41,7 +41,7 @@ class ProfileResult:
             f"  {'-'*40} {'-'*8} {'-'*10} {'-'*10}",
         ]
 
-        for stat in self.function_stats[:20]:
+        for stat in self.function_stats:
             name = stat['name'][:40]
             lines.append(
                 f"  {name:<40} {stat['calls']:>8} "
