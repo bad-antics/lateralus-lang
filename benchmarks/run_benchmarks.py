@@ -96,7 +96,12 @@ def main() -> int:
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     selected = args.filter.split(",") if args.filter else BENCHMARKS
-    backends = args.backends.split(",")
+    backends = [name.strip() for name in args.backends.split(",")]
+    valid_backends = {"lateralus", "lateralus-c99", "python", "node"}
+    for name in backends:
+        if name not in valid_backends:
+            ap.error(f"invalid backend: {name!r} (choose from {', '.join(sorted(valid_backends))})")
+    backends = list(dict.fromkeys(backends))
 
     # Sanity
     if "node" in backends and not have("node"):
@@ -105,6 +110,8 @@ def main() -> int:
     if "lateralus-c99" in backends and not have("gcc"):
         print("skipping lateralus-c99 (gcc not installed)")
         backends.remove("lateralus-c99")
+    if not backends:
+        ap.error("no requested backends are available")
 
     # Pre-build C99 binaries so compile time doesn't pollute runtime samples.
     c99_bins: dict[str, Path] = {}
