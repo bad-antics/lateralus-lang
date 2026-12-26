@@ -186,6 +186,11 @@ _TYPE_MAP: Dict[str, str] = {
     "nil":    "void",
     "any":    "ltl_value_t",
     "void":   "void",
+    # list / array — the dynamic list is a growable array of values
+    "list":   "ltl_list_t*",
+    "array":  "ltl_list_t*",
+    # Lateralus spells the unit type `None` in some sources
+    "None":   "void",
     # v1.6 fixed-width integer types
     "u8":     "uint8_t",
     "u16":    "uint16_t",
@@ -213,7 +218,10 @@ def _c_type(type_ref: Optional[TypeRef], default: str = "ltl_value_t") -> str:
         if name == "Ptr" and hasattr(type_ref, "params") and type_ref.params:
             inner = _c_type(type_ref.params[0], "void")
             return f"{inner}*"
-        return _TYPE_MAP.get(name, name)
+        # A parameterised type such as list[int] arrives as the base
+        # name; the element type does not change the C representation.
+        base = name.split("[", 1)[0].strip()
+        return _TYPE_MAP.get(base, name)
     return default
 
 
@@ -351,6 +359,22 @@ typedef struct {
     int64_t      cap;
 } ltl_list_t;
 
+/* The length of a value: a string or a list. */
+static int64_t ltl_value_len(ltl_value_t v) {
+    switch (v.tag) {
+        case LTL_STRING: return v.s ? v.s->len : 0;
+        case LTL_LIST:   return ((ltl_list_t*)v.ptr) ? ((ltl_list_t*)v.ptr)->len : 0;
+        default:         return 0;
+    }
+}
+
+/* A single character of a string, as Lateralus sees it: s[i] is a
+   one-character string, not a byte. */
+static ltl_string_t* ltl_char_to_str(char c) {
+    char buf[2]; buf[0] = c; buf[1] = 0;
+    return ltl_str_new(buf);
+}
+
 static ltl_list_t* ltl_list_new(int64_t cap) {
     ltl_list_t *l = (ltl_list_t*)malloc(sizeof(ltl_list_t));
     l->cap = cap > 4 ? cap : 4;
@@ -367,6 +391,57 @@ static void ltl_list_push(ltl_list_t *l, ltl_value_t v) {
     l->items[l->len++] = v;
 }
 
+/* Test assertions. The Python backend emits assert_eq / assert_true as
+   helpers in the preamble; the C backend needs the same. */
+
+/* Bring any value into the uniform ltl_value_t form so that two values
+   can be compared without knowing their static types. */
+static ltl_value_t ltl_to_value_int(int64_t v)   { ltl_value_t r; r.tag = LTL_INT;   r.i = v; return r; }
+static ltl_value_t ltl_to_value_str(ltl_string_t *v) { ltl_value_t r; r.tag = LTL_STRING; r.s = v; return r; }
+static ltl_value_t ltl_to_value_bool(bool v)    { ltl_value_t r; r.tag = LTL_BOOL;  r.b = v; return r; }
+static ltl_value_t ltl_to_value_double(double v){ ltl_value_t r; r.tag = LTL_FLOAT; r.f = v; return r; }
+static ltl_value_t ltl_to_value_list(ltl_list_t *v) { ltl_value_t r; r.tag = LTL_LIST; r.ptr = v; return r; }
+
+static bool ltl_value_eq(ltl_value_t a, ltl_value_t b) {
+    if (a.tag != b.tag) {
+        /* An int and a bool with the same value are still different. */
+        return false;
+    }
+    switch (a.tag) {
+        case LTL_INT:    return a.i == b.i;
+        case LTL_FLOAT:  return a.f == b.f;
+        case LTL_BOOL:   return a.b == b.b;
+        case LTL_STRING: {
+            if (a.s == b.s) return true;
+            if (!a.s || !b.s) return false;
+            return a.s->len == b.s->len && memcmp(a.s->data, b.s->data, (size_t)a.s->len) == 0;
+        }
+        case LTL_LIST:   return a.ptr == b.ptr;
+        default:         return a.ptr == b.ptr;
+    }
+}
+
+static void ltl_assert_eq(ltl_value_t a, ltl_value_t b, const char *msg) {
+    if (!ltl_value_eq(a, b)) {
+        if (msg) fprintf(stderr, "assert_eq failed: %s\\n", msg);
+        else      fprintf(stderr, "assert_eq failed\\n");
+        abort();
+    }
+}
+
+static void ltl_assert_true(ltl_value_t v, const char *msg) {
+    bool ok = (v.tag == LTL_BOOL) ? v.b
+            : (v.tag == LTL_INT)  ? (v.i != 0)
+            : (v.tag == LTL_STRING) ? (v.s && v.s->len > 0)
+            : true;
+    if (!ok) {
+        if (msg) fprintf(stderr, "assert_true failed: %s\\n", msg);
+        else      fprintf(stderr, "assert_true failed\\n");
+        abort();
+    }
+}
+
+
 /* Boxing helpers for typed → ltl_value_t */
 static inline ltl_value_t ltl_box_int(int64_t v) {
     ltl_value_t r; r.tag = LTL_INT;    r.i = v; return r;
@@ -379,6 +454,44 @@ static inline ltl_value_t ltl_box_bool(bool v) {
 }
 static inline ltl_value_t ltl_box_str(ltl_string_t *v) {
     ltl_value_t r; r.tag = LTL_STRING; r.s = v; return r;
+}
+static inline ltl_value_t ltl_box_list(ltl_list_t *v) {
+    ltl_value_t r; r.tag = LTL_LIST;   r.ptr = v; return r;
+}
+/* Compare two strings by content.
+   Pointer comparison would be wrong here: a character of a string is
+   a fresh one-character object every time it is read, so two equal
+   characters are two different pointers. */
+static int ltl_str_cmp(ltl_string_t *a, ltl_string_t *b) {
+    int64_t la = a ? a->len : 0;
+    int64_t lb = b ? b->len : 0;
+    int64_t n = la < lb ? la : lb;
+    if (n > 0) {
+        int c = memcmp(a->data, b->data, (size_t)n);
+        if (c != 0) return c < 0 ? -1 : 1;
+    }
+    if (la == lb) return 0;
+    return la < lb ? -1 : 1;
+}
+
+/* The list behind a boxed value. */
+static inline ltl_list_t* ltl_unbox_list(ltl_value_t v) {
+    return (v.tag == LTL_LIST) ? (ltl_list_t*)v.ptr : NULL;
+}
+/* The element behind a boxed value. */
+static inline ltl_value_t ltl_unbox_elem(ltl_value_t v) { return v; }
+/* Read an int out of a boxed value. */
+static inline int64_t ltl_value_int(ltl_value_t v) {
+    return (v.tag == LTL_INT) ? v.i : (v.tag == LTL_BOOL ? (int64_t)v.b
+         : (v.tag == LTL_FLOAT ? (int64_t)v.f : 0));
+}
+/* Read a string out of a boxed value. */
+static inline ltl_string_t* ltl_value_str(ltl_value_t v) {
+    return (v.tag == LTL_STRING) ? v.s : NULL;
+}
+/* Read a double out of a boxed value. */
+static inline double ltl_value_double(ltl_value_t v) {
+    return (v.tag == LTL_FLOAT) ? v.f : (v.tag == LTL_INT ? (double)v.i : 0.0);
 }
 
 /* Truthy extraction from ltl_value_t (used by list-item bool/int contexts) */
@@ -403,6 +516,15 @@ static ltl_list_t* ltl_list_concat(ltl_list_t *a, ltl_list_t *b) {
     for (int64_t i = 0; i < b->len; i++) ltl_list_push(out, b->items[i]);
     return out;
 }
+/* Concatenate two lists given in the boxed value form. */
+static ltl_list_t* ltl_list_concat_v(ltl_value_t a, ltl_value_t b) {
+    ltl_list_t *x = (ltl_list_t*)a.ptr;
+    ltl_list_t *y = (ltl_list_t*)b.ptr;
+    if (!x) return y;
+    if (!y) return x;
+    return ltl_list_concat(x, y);
+}
+
 
 '''
 
@@ -568,6 +690,7 @@ class CTranspiler(ASTVisitor):
         self._in_fn = False
         self._local_types: Dict[str, str] = {}    # name → C type for current fn
         self._fn_return_types: Dict[str, str] = {}  # fn name → C return type
+        self._fn_param_types: Dict[str, List[str]] = {}  # fn name → C param types
         self._list_elem_types: Dict[str, str] = {}  # name → elem C type (typed C arrays)
 
     # ── helpers ───────────────────────────────────────────────────────────
@@ -672,8 +795,14 @@ class CTranspiler(ASTVisitor):
                 nm = self._mangle(node.obj.name)
                 if nm in self._list_elem_types:
                     return self._list_elem_types[nm]
+            # A character of a string is a one-character string.
+            if self._infer_ctype_from_expr(node.obj) == "ltl_string_t*":
+                return "ltl_string_t*"
             return "ltl_value_t"
         if isinstance(node, Ident):
+            # True / False are booleans.
+            if node.name in ("True", "False"):
+                return "bool"
             # Look up known local variable types
             nm = self._mangle(node.name)
             if nm in self._local_types:
@@ -691,7 +820,22 @@ class CTranspiler(ASTVisitor):
                 if "ltl_string_t*" in (lt, rt): return "ltl_string_t*"
                 if "double" in (lt, rt):         return "double"
                 if lt == "int64_t" and rt == "int64_t": return "int64_t"
+                # A list element is an ltl_value_t; arithmetic between
+                # one and a concrete value has the concrete type, and
+                # the value is unwrapped at the point of use.
+                if lt == "ltl_value_t" and rt in ("int64_t", "double"):
+                    return rt
+                if rt == "ltl_value_t" and lt in ("int64_t", "double"):
+                    return lt
+                if lt == "ltl_value_t" and rt == "ltl_value_t":
+                    return "int64_t"
             if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "not"):
+                return "bool"
+            # Short-circuit operators also produce a bool. Without this
+            # the inference fell through to ltl_value_t, and a condition
+            # like `(a == b) && (c == d)` was emitted as
+            # ltl_unbox_bool(<int expression>), which does not compile.
+            if op in ("&&", "||"):
                 return "bool"
         if isinstance(node, CastExpr):
             tname = getattr(node.target, "name", None) if node.target else None
@@ -700,6 +844,20 @@ class CTranspiler(ASTVisitor):
             if tname == "float": return "double"
             if tname == "bool":  return "bool"
             return _c_type(node.target, "ltl_value_t")
+        if isinstance(node, UnaryOp):
+            # A negation, a logical not or a bitwise not keeps the type
+            # of its operand. Without this, a negative literal such as
+            # -4 was inferred as ltl_value_t and reached the list
+            # builder unboxed, which does not compile in C.
+            op = getattr(node, "op", "-")
+            operand_ctype = self._infer_ctype_from_expr(node.operand)
+            if op == "not":
+                return "bool"
+            if op in ("-", "~"):
+                if operand_ctype == "double":
+                    return "double"
+                return "int64_t"
+            return operand_ctype
         if isinstance(node, CallExpr):
             if isinstance(node.callee, Ident):
                 nm = self._mangle(node.callee.name)
@@ -709,6 +867,12 @@ class CTranspiler(ASTVisitor):
                 # Math builtins return double (sqrt, pow, sin, cos, log, etc.)
                 if node.callee.name in self._IO_MATH:
                     return "double"
+                # The builtin coercions and len have known result types.
+                if node.callee.name == "str":   return "ltl_string_t*"
+                if node.callee.name == "int":   return "int64_t"
+                if node.callee.name == "float": return "double"
+                if node.callee.name == "bool":  return "bool"
+                if node.callee.name == "len":   return "int64_t"
                 # Look up fn return type
                 if nm in self._fn_return_types:
                     return self._fn_return_types[nm]
@@ -817,6 +981,12 @@ class CTranspiler(ASTVisitor):
         self._w.line(f"static {ret} {name}({params});")
         self._functions.append(name)
         self._fn_return_types[name] = ret  # track for type inference
+        # Track the parameter types too: a list element is an
+        # ltl_value_t, and passing one to a typed parameter has to be
+        # unwrapped at the call site.
+        self._fn_param_types[name] = [
+            _c_type(getattr(p, "type_", None), "ltl_value_t") for p in node.params
+        ]
 
     def _format_params(self, params: List[Param]) -> str:
         if not params:
@@ -894,9 +1064,117 @@ class CTranspiler(ASTVisitor):
                 return
 
         val  = self._visit_expr(node.value) if node.value else "/* uninitialized */ {0}"
+        # An explicit annotation narrows the type: a list element is an
+        # ltl_value_t, and `let x: int = xs[i]` has to unwrap it.
+        if explicit is not None and node.value is not None:
+            if self._infer_ctype_from_expr(node.value) == "ltl_value_t":
+                if ctype == "int64_t":
+                    val = f"ltl_value_int({val})"
+                elif ctype == "double":
+                    val = f"ltl_value_double({val})"
+                elif ctype == "ltl_string_t*":
+                    val = f"ltl_value_str({val})"
+                elif ctype == "bool":
+                    val = f"((ltl_value_t){val}).b"
         self._w.line(f"{ctype} {name} = {val};")
         self._local_types[name] = ctype
         self._local_vars.add(name)
+
+    def _builtin_result_ctype(self, node) -> "Optional[str]":
+        """The C type of a builtin call's result, if the expression is one.
+
+        str(x) is ltl_string_t*, int(x) is int64_t, float(x) is double,
+        bool(x) is bool and len(x) is int64_t. The generic type inference
+        cannot see through these because it does not know the builtin
+        functions, so callers that need the result type have to ask for
+        it here.
+        """
+        if not isinstance(node, CallExpr):
+            return None
+        callee = node.callee
+        if isinstance(callee, FieldExpr):
+            # A method call on a value: s.len() is an int.
+            if callee.field == "len":
+                return "int64_t"
+            return None
+        if not isinstance(callee, Ident):
+            return None
+        if callee.name == "str":   return "ltl_string_t*"
+        if callee.name == "int":   return "int64_t"
+        if callee.name == "float": return "double"
+        if callee.name == "bool":  return "bool"
+        if callee.name == "len":   return "int64_t"
+        return None
+
+    def _map_value_method(self, obj_node, method: str, args, recv_ctype: str):
+        """Map a method call on a value: s.len(), xs.push(v).
+
+        The receiver is a value rather than a module, so the module
+        mapping does not apply — `s.len` is not a valid C expression.
+        """
+        recv = self._visit_expr(obj_node)
+        if method == "len":
+            if recv_ctype == "ltl_string_t*" or recv_ctype == "ltl_list_t*":
+                return f"({recv}->len)"
+        return None
+
+    def _is_string_index(self, node) -> bool:
+        """True iff the expression is a character of a string: s[i].
+
+        In Lateralus s[i] is a one-character string, so it participates
+        in string operations like any other string.
+        """
+        if not isinstance(node, IndexExpr):
+            return False
+        return self._infer_ctype_from_expr(node.obj) == "ltl_string_t*"
+
+    def _unbox_args_for_call(self, node, func: str, args: str) -> str:
+        """Unwrap ltl_value_t arguments that are passed to typed parameters.
+
+        A list element is an ltl_value_t. When one is passed to a
+        parameter with a concrete type it has to be unwrapped at the
+        call site, otherwise the C compiler sees a struct where an
+        integer is expected.
+        """
+        callee = node.callee
+        if not isinstance(callee, Ident):
+            return args
+        param_types = self._fn_param_types.get(callee.name)
+        if not param_types or len(param_types) != len(node.args):
+            return args
+        parts = []
+        for arg_node, want in zip(node.args, param_types):
+            val = self._visit_expr(arg_node)
+            if self._infer_ctype_from_expr(arg_node) == "ltl_value_t":
+                if want == "int64_t":
+                    val = f"ltl_value_int({val})"
+                elif want == "double":
+                    val = f"ltl_value_double({val})"
+                elif want == "ltl_string_t*":
+                    val = f"ltl_value_str({val})"
+            parts.append(val)
+        return ", ".join(parts)
+
+    def _as_value_expr(self, node, ctype: str) -> str:
+        """The expression as an ltl_value_t, boxing it if needed."""
+        val = self._visit_expr(node)
+        if ctype == "int64_t":    return f"ltl_to_value_int({val})"
+        if ctype == "double":     return f"ltl_to_value_double({val})"
+        if ctype == "bool":       return f"ltl_to_value_bool({val})"
+        if ctype == "ltl_string_t*": return f"ltl_to_value_str({val})"
+        if ctype == "ltl_list_t*": return f"ltl_to_value_list({val})"
+        return val
+
+    def _bool_literal_ctype(self, node) -> "Optional[str]":
+        """True / False, however they were written."""
+        if isinstance(node, Ident) and node.name in ("True", "False"):
+            return "bool"
+        if isinstance(node, Literal):
+            if getattr(node, "kind", None) == "bool":
+                return "bool"
+            if isinstance(node.value, bool):
+                return "bool"
+        return None
 
     def _homogeneous_list_elem_type(self, node: "ListExpr") -> "Optional[str]":
         """Return a primitive C type if every element infers to the same
@@ -1172,6 +1450,14 @@ class CTranspiler(ASTVisitor):
     # ── expressions ───────────────────────────────────────────────────────
 
     def _expr_Literal(self, node: Literal) -> str:
+        # A boolean literal arrives with kind == "bool" and its value
+        # spelled "True" / "False" rather than a Python bool.
+        if getattr(node, "kind", None) == "bool":
+            return "true" if str(node.value) == "True" else "false"
+        if node.value is True:
+            return "true"
+        if node.value is False:
+            return "false"
         if isinstance(node.value, str):
             escaped = node.value.replace("\\", "\\\\").replace('"', '\\"')
             if self.mode == CMode.FREESTANDING:
@@ -1179,6 +1465,12 @@ class CTranspiler(ASTVisitor):
             return f'ltl_str_new("{escaped}")'
         if isinstance(node.value, bool):
             return "true" if node.value else "false"
+        # Lateralus spells the booleans True / False; C spells them
+        # true / false.
+        if node.value is True:
+            return "true"
+        if node.value is False:
+            return "false"
         if isinstance(node.value, float):
             return repr(node.value)
         if node.value is None:
@@ -1186,6 +1478,10 @@ class CTranspiler(ASTVisitor):
         return str(node.value)
 
     def _expr_Ident(self, node: Ident) -> str:
+        # Lateralus spells the booleans True / False; C spells them
+        # true / false.
+        if node.name == "True":  return "true"
+        if node.name == "False": return "false"
         return self._mangle(node.name)
 
     def _expr_BinOp(self, node: BinOp) -> str:
@@ -1215,6 +1511,10 @@ class CTranspiler(ASTVisitor):
             lt = self._infer_ctype_from_expr(node.left)
             rt = self._infer_ctype_from_expr(node.right)
             if lt == "ltl_list_t*" and rt == "ltl_list_t*":
+                # A list literal is boxed into an ltl_value_t, so a
+                # concatenation of two literals needs the value form.
+                if (isinstance(node.left, ListExpr) or isinstance(node.right, ListExpr)):
+                    return f"ltl_list_concat_v({self._as_value_expr(node.left, lt)}, {self._as_value_expr(node.right, rt)})"
                 left  = self._visit_expr(node.left)
                 right = self._visit_expr(node.right)
                 return f"ltl_list_concat({left}, {right})"
@@ -1222,6 +1522,26 @@ class CTranspiler(ASTVisitor):
         if op == "+":
             lt = self._infer_ctype_from_expr(node.left)
             rt = self._infer_ctype_from_expr(node.right)
+            # A list element is an ltl_value_t. Arithmetic between one
+            # and a concrete value has to unwrap it first, otherwise the
+            # C compiler sees a struct where an integer is expected.
+            if lt == "ltl_value_t" and rt in ("int64_t", "double"):
+                lt = rt
+            elif rt == "ltl_value_t" and lt in ("int64_t", "double"):
+                rt = lt
+            # A builtin call has a known result type the generic
+            # inference cannot see through: str(x) is already a string,
+            # so it must not be wrapped in ltl_value_to_str() again.
+            nested_l = self._builtin_result_ctype(node.left)
+            if nested_l is not None:
+                lt = nested_l
+            elif self._is_string_index(node.left):
+                lt = "ltl_string_t*"
+            nested_r = self._builtin_result_ctype(node.right)
+            if nested_r is not None:
+                rt = nested_r
+            elif self._is_string_index(node.right):
+                rt = "ltl_string_t*"
             left  = self._visit_expr(node.left)
             right = self._visit_expr(node.right)
             if lt == "ltl_string_t*" or rt == "ltl_string_t*":
@@ -1239,6 +1559,46 @@ class CTranspiler(ASTVisitor):
                 return f"ltl_str_concat({left}, {right})"
         left  = self._visit_expr(node.left)
         right = self._visit_expr(node.right)
+        # A value read out of a list is an ltl_value_t. Arithmetic on
+        # one has to unwrap it first.
+        _lt = self._infer_ctype_from_expr(node.left)
+        _rt = self._infer_ctype_from_expr(node.right)
+        if op in ("-", "*", "/", "%", "+"):
+            if _lt == "ltl_value_t" and _rt == "ltl_value_t":
+                left  = f"ltl_value_int({left})"
+                right = f"ltl_value_int({right})"
+            elif _lt == "ltl_value_t" and _rt in ("int64_t", "double"):
+                left  = (f"ltl_value_double({left})" if _rt == "double"
+                         else f"ltl_value_int({left})")
+            elif _rt == "ltl_value_t" and _lt in ("int64_t", "double"):
+                right = (f"ltl_value_double({right})" if _lt == "double"
+                         else f"ltl_value_int({right})")
+        # Two strings are compared by content, not by pointer: a
+        # character of a string is a fresh object every time it is read,
+        # so `s[i] == s[j]` would be false even for equal characters.
+        if op in ("==", "!="):
+            _lt_v = self._infer_ctype_from_expr(node.left)
+            _rt_v = self._infer_ctype_from_expr(node.right)
+            if _lt_v == "ltl_value_t" and _rt_v == "ltl_value_t":
+                if op == "==":
+                    return f"ltl_value_eq({left}, {right})"
+                return f"(!ltl_value_eq({left}, {right}))"
+        if op in ("==", "!=", "<", ">", "<=", ">="):
+            _lt_s = self._infer_ctype_from_expr(node.left)
+            _rt_s = self._infer_ctype_from_expr(node.right)
+            if _lt_s == "ltl_string_t*" and _rt_s == "ltl_string_t*":
+                if op == "==":
+                    return f"(ltl_str_cmp({left}, {right}) == 0)"
+                if op == "!=":
+                    return f"(ltl_str_cmp({left}, {right}) != 0)"
+                if op == "<":
+                    return f"(ltl_str_cmp({left}, {right}) < 0)"
+                if op == ">":
+                    return f"(ltl_str_cmp({left}, {right}) > 0)"
+                if op == "<=":
+                    return f"(ltl_str_cmp({left}, {right}) <= 0)"
+                if op == ">=":
+                    return f"(ltl_str_cmp({left}, {right}) >= 0)"
         op_map = {
             "+": "+", "-": "-", "*": "*", "/": "/", "%": "%",
             "==": "==", "!=": "!=",
@@ -1259,20 +1619,43 @@ class CTranspiler(ASTVisitor):
     def _expr_CallExpr(self, node: CallExpr) -> str:
         # Intercept stdlib module calls: io.println(...), math.sqrt(...), etc.
         if isinstance(node.callee, FieldExpr) and isinstance(node.callee.obj, Ident):
-            mod    = node.callee.obj.name
             method = node.callee.field
             args   = [self._visit_expr(a) for a in node.args]
+            # A method call on a value: s.len(), xs.push(v). The receiver
+            # is a value, not a module, so it must not go through the
+            # module mapping below — `s.len` is not valid C.
+            recv_ctype = self._infer_ctype_from_expr(node.callee.obj)
+            if recv_ctype is not None:
+                mapped = self._map_value_method(node.callee.obj, method, args, recv_ctype)
+                if mapped is not None:
+                    return mapped
+            mod    = node.callee.obj.name
             mapped = self._map_stdlib_call(mod, method, args)
             if mapped is not None:
                 return mapped
         # Intercept bare builtin calls: println(x) / print(x) — type-dispatch
         # so numeric and boolean arguments don't hit the string-only println.
+        if isinstance(node.callee, Ident):
+            name = node.callee.name
+            if name in ("println", "print") and not node.args:
+                # println() with no argument prints a newline.
+                nl = "\\n" if name == "println" else ""
+                return f'printf("{nl}")'
         if isinstance(node.callee, Ident) and node.args:
             name = node.callee.name
             if name in ("println", "print"):
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
                 ctype = self._infer_ctype_from_expr(arg_node)
+                # A builtin coercion call has a known result type even
+                # though the generic inference cannot see through it:
+                # str(x) is ltl_string_t*, int(x) is int64_t, and so on.
+                # Without this, println(str(x)) fell through to the
+                # generic path and emitted a bare `println(...)`, which
+                # is not a C function.
+                coerced = self._builtin_result_ctype(arg_node)
+                if coerced is not None:
+                    ctype = coerced
                 nl = "\\n" if name == "println" else ""
                 if ctype == "int64_t":
                     return f'printf("%lld{nl}", (long long)({arg}))'
@@ -1283,11 +1666,27 @@ class CTranspiler(ASTVisitor):
                 if ctype == "ltl_string_t*":
                     helper = "ltl_io_println" if name == "println" else "ltl_io_print"
                     return f"{helper}({arg})"
+            # len(x): the length of a string or a list.
+            if name == "len" and len(node.args) == 1:
+                arg_node = node.args[0]
+                arg = self._visit_expr(arg_node)
+                ctype = self._infer_ctype_from_expr(arg_node)
+                if ctype == "ltl_string_t*" or ctype == "ltl_list_t*":
+                    return f"(({arg})->len)"
+                # Unknown type: fall back to the value form, which knows
+                # how to measure a string, a list and a map.
+                return f"ltl_value_len({arg})"
             # Builtin type-coercion calls: int(x), float(x), bool(x), str(x).
             if name in ("int", "float", "bool", "str") and len(node.args) == 1:
                 arg_node = node.args[0]
                 arg = self._visit_expr(arg_node)
                 src = self._infer_ctype_from_expr(arg_node)
+                # A nested builtin call has a known result type that the
+                # generic inference cannot see through: str(len(s)) is a
+                # string, because len() returns an int.
+                nested = self._builtin_result_ctype(arg_node)
+                if nested is not None:
+                    src = nested
                 if name == "int":   return f"((int64_t)({arg}))"
                 if name == "float": return f"((double)({arg}))"
                 if name == "bool":  return f"((bool)({arg}))"
@@ -1299,6 +1698,28 @@ class CTranspiler(ASTVisitor):
                 return f"ltl_value_to_str({arg})"
         func = self._visit_expr(node.callee)
         args = ", ".join(self._visit_expr(a) for a in node.args)
+        # A list element is an ltl_value_t; when it is passed to a
+        # parameter with a concrete type it has to be unwrapped first.
+        args = self._unbox_args_for_call(node, func, args)
+        # The test assertions are helpers in the preamble on the Python
+        # backend; the C backend needs them too, and they take values
+        # in the uniform ltl_value_t form.
+        if isinstance(node.callee, Ident) and node.callee.name in ("assert_eq", "assert_true"):
+            if node.callee.name == "assert_true" and len(node.args) == 1:
+                a = node.args[0]
+                at = self._infer_ctype_from_expr(a)
+                if self._bool_literal_ctype(a): at = "bool"
+                return f"ltl_assert_true({self._as_value_expr(a, at)}, NULL)"
+            if len(node.args) == 2:
+                at = self._infer_ctype_from_expr(node.args[0])
+                bt = self._infer_ctype_from_expr(node.args[1])
+                if self._bool_literal_ctype(node.args[0]): at = "bool"
+                if self._bool_literal_ctype(node.args[1]): bt = "bool"
+                av = self._as_value_expr(node.args[0], at)
+                bv = self._as_value_expr(node.args[1], bt)
+                if node.callee.name == "assert_eq":
+                    return f"ltl_assert_eq({av}, {bv}, NULL)"
+                return f"ltl_assert_true({av}, NULL)"
         return f"{func}({args})"
 
     def _expr_IndexExpr(self, node: IndexExpr) -> str:
@@ -1308,7 +1729,19 @@ class CTranspiler(ASTVisitor):
             nm = self._mangle(node.obj.name)
             if nm in self._list_elem_types:
                 return f"{nm}[{idx}]"
+        obj_ctype = self._infer_ctype_from_expr(node.obj)
         obj = self._visit_expr(node.obj)
+        # A string is indexed by character and a list by element. In
+        # Lateralus s[i] is a one-character string, not a byte, so the
+        # string case yields a one-character string rather than a char.
+        if obj_ctype == "ltl_string_t*":
+            return f"ltl_char_to_str(({obj}->data[{idx}]))"
+        # A list element is an ltl_value_t, so indexing it again has to
+        # unbox first: xs[i][j] is items[i] -> items[j].
+        if isinstance(node.obj, IndexExpr):
+            inner_ctype = self._infer_ctype_from_expr(node.obj.obj)
+            if inner_ctype == "ltl_list_t*":
+                return f"(ltl_unbox_list({obj})->items[{idx}])"
         return f"{obj}->items[{idx}]"
 
     def _expr_FieldExpr(self, node: FieldExpr) -> str:
@@ -1342,6 +1775,8 @@ class CTranspiler(ASTVisitor):
                 boxed = f"ltl_box_bool({val})"
             elif ctype == "ltl_string_t*":
                 boxed = f"ltl_box_str({val})"
+            elif ctype == "ltl_list_t*":
+                boxed = f"ltl_box_list({val})"
             else:
                 boxed = val  # already ltl_value_t
             pushes.append(f"ltl_list_push(__l, {boxed});")
