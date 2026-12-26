@@ -643,12 +643,13 @@ def main():
         elif p.is_dir():
             files.extend(sorted(p.rglob("*.ltl")))
 
-    if not files:
+    if not files and not args.json:
         print("No .ltl files found.")
         return
 
     total_issues = 0
     total_errors = 0
+    diagnostics = []
 
     for f in files:
         result = lint_file(f, strict=args.strict)
@@ -656,12 +657,19 @@ def main():
         for issue in result.issues:
             if args.errors_only and issue.severity != Severity.ERROR:
                 continue
-            print(str(issue))
+            if args.json:
+                diagnostics.append({**vars(issue), "severity": issue.severity.value})
+            else:
+                print(str(issue))
             total_issues += 1
 
         total_errors += result.error_count
 
-    print(f"\n  {total_issues} issues ({total_errors} errors) in {len(files)} files")
+    if args.json:
+        import json
+        print(json.dumps({"files": len(files), "errors": total_errors, "issues": diagnostics}))
+    else:
+        print(f"\n  {total_issues} issues ({total_errors} errors) in {len(files)} files")
 
     if total_errors > 0:
         sys.exit(1)
