@@ -1110,8 +1110,14 @@ class PythonTranspiler(ASTVisitor):
             with self._w.indent():
                 for arm in node.arms:
                     pat = self._expr(arm.pattern)
-                    guard = f" if {self._expr(arm.guard)}" if arm.guard else ""
-                    self._w += f"case {pat}{guard}:"
+                    if type(arm.pattern).__name__ == 'Ident':
+                        self._w += f"case _ if _ == {pat}"
+                        if arm.guard:
+                            self._w += f" and {self._expr(arm.guard)}"
+                        self._w += ":"
+                    else:
+                        guard = f" if {self._expr(arm.guard)}" if arm.guard else ""
+                        self._w += f"case {pat}{guard}:"
                     with self._w.indent():
                         if arm.body:
                             arm.body.accept(self)
