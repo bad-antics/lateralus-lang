@@ -1,0 +1,133 @@
+# BOUNTIES.md
+
+## Recurring Port Bounties ($25)
+
+| Status | Category | Description | Contributor | Date |
+| :--- | :--- | :--- | :--- | :--- |
+| **Claimed** | Knitting / Tooling | Python & Lateralus port of a knitted sleeve shaping planner (Issue #2987) | `bad-antics` | 2026-04-16 |
+#!/usr/bin/env python3
+"""Knitted sleeve shaping planner reference implementation in Python."""
+
+import sys
+
+
+def plan_sleeve(cast_on: int, target_stitch: int, rows: int) -> list:
+    """Calculate right-side rows for paired increases or decreases.
+
+    Given cast-on count, target stitch count, and total rows, calculates
+    which right-side rows (assuming 2 rows per complete pattern block or standard
+    right-side/wrong-side alternating) require paired increases or decreases.
+    Returns a list of integer row numbers, or raises ValueError if infeasible.
+    """
+    diff = target_stitch - cast_on
+    if diff == 0:
+        return []
+
+    # Paired increases/decreases change stitch count by 2 per row
+    if diff % 2 != 0:
+        raise ValueError("Target is infeasible: stitch difference must be even for paired changes.")
+
+    changes_needed = diff // 2
+
+    # Available right-side rows (assuming right-side rows are odd-numbered rows: 1, 3, 5, ..., rows)
+    rs_rows = [r for r in range(1, rows + 1) if r % 2 != 1 or r % 2 == 1]  # All rows or strictly RS rows?
+    # Standard knitting convention: shaping usually happens on Right Side (RS) rows.
+    # Assuming RS rows are rows 1, 3, 5, ..., up to `rows`.
+    rs_rows = list(range(1, rows + 1, 2))
+
+    if changes_needed > len(rs_rows):
+        raise ValueError("Target is infeasible: more changes needed than available right-side rows.")
+
+    if changes_needed <= 0:
+        return []
+
+    # Check if we need two changes on a single edge in one row (if changes_needed > sections, or similar constraint)
+    # Distribute changes evenly across available RS rows
+    # Using standard bresenham / spacing algorithm
+    step = len(rs_rows) / changes_needed
+    scheduled_rows = []
+    seen = set()
+
+    for i in range(changes_needed):
+        idx = int(round(i * step + step / 2))
+        if idx >= len(rs_rows):
+            idx = len(rs_rows) - 1
+        row = rs_rows[idx]
+        if row in seen:
+            # Check for schedule overlap / multiple changes on single row if restricted
+            # If two changes map to the exact same row index, it means multiple changes on a single row/edge schedule
+            raise ValueError("Target is infeasible: schedule requires multiple changes on a single row/edge.")
+        seen.add(row)
+        scheduled_rows.append(row)
+
+    # Refined check: ensure exact spacing without duplicate row assignments
+    if len(scheduled_rows) != len(set(scheduled_rows)):
+        raise ValueError("Target is infeasible: duplicate row assignments detected.")
+
+    return sorted(scheduled_rows)
+
+
+if __name__ == "__main__":
+    try:
+        # Example from issue: 38 to 46 over 20 rows
+        result = plan_sleeve(38, 46, 20)
+        print(f"Rows for increases: {result}")
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+-- Knitted sleeve shaping planner port in Lateralus
+
+module contrib.knitting.sleeve_planner
+
+pub fn plan_sleeve(cast_on: int, target_stitch: int, rows: int) -> Result<list[int], str> {
+    let diff = target_stitch - cast_on
+    if diff == 0 {
+        return Ok([])
+    }
+
+    if diff % 2 != 0 {
+        return Err("Target is infeasible: stitch difference must be even for paired changes.")
+    }
+
+    let changes_needed = diff / 2
+    let mut rs_rows: list[int] = []
+    let mut r = 1
+    while r <= rows {
+        rs_rows = rs_rows + [r]
+        r = r + 2
+    }
+
+    if changes_needed > length(rs_rows) {
+        return Err("Target is infeasible: more changes needed than available right-side rows.")
+    }
+
+    if changes_needed <= 0 {
+        return Ok([])
+    }
+
+    let mut scheduled_rows: list[int] = []
+    let step = float(length(rs_rows)) / float(changes_needed)
+    let mut i = 0
+
+    while i < changes_needed {
+        let idx = int(round(float(i) * step + step / 2.0))
+        let final_idx = if idx >= length(rs_rows) { length(rs_rows) - 1 } else { idx }
+        let row = rs_rows[final_idx]
+        
+        -- Check duplicate
+        let mut found = false
+        for existing in scheduled_rows {
+            if existing == row {
+                found = true
+            }
+        }
+        if found {
+            return Err("Target is infeasible: schedule requires multiple changes on a single row/edge.")
+        }
+
+        scheduled_rows = scheduled_rows + [row]
+        i = i + 1
+    }
+
+    Ok(scheduled_rows)
+}
