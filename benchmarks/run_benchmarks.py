@@ -21,7 +21,7 @@ REF = ROOT / "reference"
 RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
-BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody", "cold_chain"]
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -140,7 +140,10 @@ def main() -> int:
                     continue
                 cmd = [str(c99_bins[bench])]
             elif b == "python":
-                cmd = [sys.executable, str(REF / "bench.py"), bench]
+                if bench == "cold_chain":
+                    cmd = [sys.executable, str(REF / "cold_chain.py")]
+                else:
+                    cmd = [sys.executable, str(REF / "bench.py"), bench]
             elif b == "node":
                 cmd = ["node", str(REF / "bench.js"), bench]
             else:
