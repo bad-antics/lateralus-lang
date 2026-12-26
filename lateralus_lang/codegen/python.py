@@ -23,7 +23,9 @@ standalone (add __main__ guard and import shims for the ltl stdlib).
 """
 from __future__ import annotations
 
+from dataclasses import fields, is_dataclass
 from typing import List, Optional
+from unicodedata import normalize
 
 from ..ast_nodes import (
     AssignStmt,
@@ -162,10 +164,40 @@ class PythonTranspiler(ASTVisitor):
         self._lambda_counter = 0
         self._hoisted_lambdas: list[str] = []
 
+    def _prepare_match_constants(self, program: Program) -> None:
+        """Give each matched const declaration its own Python value-pattern alias."""
+        used, patterns, declarations = set(), set(), []
+
+        def scan(value):
+            if isinstance(value, str):
+                used.add(normalize("NFKC", value))
+            elif isinstance(value, (tuple, list)):
+                for item in value:
+                    scan(item)
+            elif is_dataclass(value):
+                if isinstance(value, LetDecl) and value.is_const:
+                    declarations.append(value)
+                elif isinstance(value, MatchStmt):
+                    patterns.update(arm.pattern.name for arm in value.arms
+                                    if isinstance(arm.pattern, Ident) and arm.pattern.name != "_")
+                for field in fields(value):
+                    scan(getattr(value, field.name))
+
+        scan(program)
+        self._match_prefix = "_ltl_match_"
+        while any(name.startswith(self._match_prefix) for name in used):
+            self._match_prefix += "_"
+        self._const_aliases = {id(decl): f"{self._match_prefix}{i}"
+                               for i, decl in enumerate(declarations) if decl.name in patterns}
+        # Functions can reference a module constant declared later in the file.
+        self._match_constants = {decl.name: self._const_aliases[id(decl)]
+                                 for decl in program.body if id(decl) in self._const_aliases}
+
     def transpile(self, program: Program) -> str:
         # Pre-scan: collect impl blocks keyed by type name so they can be
         # injected into the matching class body when the struct is emitted.
         self._impl_map: dict = {}
+        self._prepare_match_constants(program)
         for stmt in program.body:
             if isinstance(stmt, ImplBlock):
                 self._impl_map.setdefault(stmt.type_name, []).extend(stmt.methods)
@@ -176,6 +208,8 @@ class PythonTranspiler(ASTVisitor):
         # Defer annotation evaluation so type aliases used in annotations
         # don't require the alias to be defined before the annotated class/fn.
         self._w += "from __future__ import annotations"
+        if self._const_aliases:
+            self._w += f"from types import SimpleNamespace as {self._match_prefix}const"
         self._w += "import sys as _sys"
         self._w += "import asyncio as _asyncio"
         self._w += "import time as _time"
@@ -927,7 +961,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"{kw} {node.name}({params}):"
         if node.body and node.body.stmts:
             with self._w.indent():
-                self._emit_fn_body(node.body)
+                self._emit_fn_body(node.body, node.params)
         else:
             with self._w.indent():
                 self._w += "pass"
@@ -1063,6 +1097,12 @@ class PythonTranspiler(ASTVisitor):
             self._w += f"{node.name}: {self._py_type(node.type_.name)} = {val}"
         else:
             self._w += f"{node.name} = {val}"
+        if id(node) in self._const_aliases:
+            alias = self._const_aliases[id(node)]
+            self._match_constants[node.name] = alias
+            self._w += f"{alias} = {self._match_prefix}const(value={node.name})"
+        else:
+            self._match_constants.pop(node.name, None)
 
     # ── statements ────────────────────────────────────────────────────────────
 
@@ -1077,9 +1117,14 @@ class PythonTranspiler(ASTVisitor):
     def visit_ContinueStmt(self, node):
         self._w += "continue"
 
-    def visit_BlockStmt(self, node: BlockStmt):
+    def visit_BlockStmt(self, node: BlockStmt, shadowed=()):
+        enclosing = self._match_constants
+        self._match_constants = enclosing.copy()
+        for name in shadowed:
+            self._match_constants.pop(name, None)
         for stmt in node.stmts:
             stmt.accept(self)
+        self._match_constants = enclosing
 
     def visit_ExprStmt(self, node: ExprStmt):
         code = self._expr(node.expr)
@@ -1104,14 +1149,20 @@ class PythonTranspiler(ASTVisitor):
             with self._w.indent():
                 node.else_block.accept(self)
 
+    def _match_pattern(self, pattern):
+        if isinstance(pattern, Ident) and pattern.name in self._match_constants:
+            return f"{self._match_constants[pattern.name]}.value"
+        return self._expr(pattern)
+
     def visit_MatchStmt(self, node: MatchStmt):
         if self._use_match:
             self._w += f"match {self._expr(node.subject)}:"
             with self._w.indent():
                 for arm in node.arms:
-                    pat = self._expr(arm.pattern)
-                    guard = f" if {self._expr(arm.guard)}" if arm.guard else ""
-                    self._w += f"case {pat}{guard}:"
+                    pat = self._match_pattern(arm.pattern)
+                    if arm.guard:
+                        pat += f" if {self._expr(arm.guard)}"
+                    self._w += f"case {pat}:"
                     with self._w.indent():
                         if arm.body:
                             arm.body.accept(self)
@@ -1121,12 +1172,15 @@ class PythonTranspiler(ASTVisitor):
                             self._w += "pass"
         else:
             # Fallback for Python < 3.10
+            subject = f"{self._match_prefix}subject"
+            self._w += f"{subject} = {self._expr(node.subject)}"
             first = True
             for arm in node.arms:
                 kw = "if" if first else "elif"
-                pat = self._expr(arm.pattern)
+                pat = self._match_pattern(arm.pattern)
+                condition = "True" if pat == "_" else f"{subject} == {pat}"
                 guard = f" and ({self._expr(arm.guard)})" if arm.guard else ""
-                self._w += f"{kw} {self._expr(node.subject)} == {pat}{guard}:"
+                self._w += f"{kw} {condition}{guard}:"
                 with self._w.indent():
                     if arm.body:
                         arm.body.accept(self)
@@ -1149,7 +1203,7 @@ class PythonTranspiler(ASTVisitor):
     def visit_ForStmt(self, node: ForStmt):
         self._w += f"for {node.var} in {self._expr(node.iter)}:"
         with self._w.indent():
-            node.body.accept(self)
+            self.visit_BlockStmt(node.body, (node.var,))
 
     def visit_TryStmt(self, node: TryStmt):
         # Map common Lateralus error type names to Python exception types
@@ -1175,7 +1229,7 @@ class PythonTranspiler(ASTVisitor):
             exc_decl = f"{py_exc} as {clause.binding}" if clause.binding else py_exc
             self._w += f"except {exc_decl}:"
             with self._w.indent():
-                clause.body.accept(self)
+                self.visit_BlockStmt(clause.body, (clause.binding,))
         if node.ensure:
             self._w += "finally:"
             with self._w.indent():
@@ -1413,9 +1467,9 @@ class PythonTranspiler(ASTVisitor):
             return bool(stmt.arms) and all(a.value is not None for a in stmt.arms)
         return False
 
-    def _emit_fn_body(self, body) -> None:
+    def _emit_fn_body(self, body, params) -> None:
         """Emit a function/method body and append `return _result` if needed."""
-        body.accept(self)
+        self.visit_BlockStmt(body, (param.name for param in params))
         if body.stmts and self._produces_result(body.stmts[-1]):
             self._w += "return _result"
 
@@ -1426,7 +1480,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"{kw} {m.name}({params}):"
         if m.body and m.body.stmts:
             with self._w.indent():
-                self._emit_fn_body(m.body)
+                self._emit_fn_body(m.body, m.params)
         else:
             with self._w.indent():
                 self._w += "pass"
@@ -1538,8 +1592,7 @@ class PythonTranspiler(ASTVisitor):
                 self._w = _W()
                 self._w += f"def {fn_name}({params}):"
                 with self._w.indent():
-                    for s in stmts:
-                        s.accept(self)
+                    self.visit_BlockStmt(node.block, (p.name for p in node.params))
                 hoisted_code = self._w.getvalue()
                 self._w = saved
                 self._hoisted_lambdas.append(hoisted_code)
@@ -1850,7 +1903,7 @@ class PythonTranspiler(ASTVisitor):
                     with self._w.indent():
                         if arm.binding:
                             self._w += f"{arm.binding} = _sel_val"
-                        arm.body.accept(self)
+                        self.visit_BlockStmt(arm.body, (arm.binding,))
                         self._w += "_sel_done = True"
                         self._w += "break"
                 elif arm.kind == "send":
@@ -1885,7 +1938,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"with _Nursery() as {name}:"
         with self._w.indent():
             if node.body:
-                node.body.accept(self)
+                self.visit_BlockStmt(node.body, (name,))
             else:
                 self._w += "pass"
 
@@ -1894,7 +1947,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"async for {node.var} in {self._expr(node.iter)}:"
         with self._w.indent():
             if node.body:
-                node.body.accept(self)
+                self.visit_BlockStmt(node.body, (node.var,))
             else:
                 self._w += "pass"
 
@@ -1925,7 +1978,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"def {node.name}({params_str}):"
         with self._w.indent():
             if node.body:
-                node.body.accept(self)
+                self.visit_BlockStmt(node.body, (p.name for p in node.params))
             else:
                 self._w += "pass"
         self._w += ""
