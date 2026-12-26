@@ -90,12 +90,62 @@ def check_tree(node):
     return 1 + check_tree(node.left) + check_tree(node.right)
 
 
+def audit_cartons(planned, actual, item_weight_g, tare_g, limit_kg):
+    """Audit cartons for packing discrepancies and overweight."""
+    short = 0
+    extra = 0
+    overweight = 0
+    max_excess_g = 0
+    limit_g = limit_kg * 1000
+    
+    for i in range(len(planned)):
+        diff = actual[i] - planned[i]
+        if diff < 0:
+            short += -diff
+        elif diff > 0:
+            extra += diff
+        
+        weight_g = actual[i] * item_weight_g + tare_g
+        if weight_g > limit_g:
+            overweight += 1
+            excess = weight_g - limit_g
+            if excess > max_excess_g:
+                max_excess_g = excess
+    
+    return short, extra, overweight, max_excess_g
+
+
+def generate_and_audit(n, seed=42):
+    """Generate n cartons and audit them using deterministic PRNG."""
+    rng = seed
+    planned = []
+    actual = []
+    
+    for _ in range(n):
+        rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+        planned_count = 20 + (rng % 21)
+        planned.append(planned_count)
+        
+        rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+        actual_count = 20 + (rng % 17)
+        actual.append(actual_count)
+    
+    return audit_cartons(planned, actual, 480, 850, 18)
+
+
+def carton_audit():
+    """Run carton audit benchmark."""
+    result = generate_and_audit(900000)
+    return f"{result[0]} {result[1]} {result[2]} {result[3]}"
+
+
 BENCHMARKS = {
     "fib": lambda: fib(32),
     "sieve": lambda: sieve(50000),
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "carton_audit": carton_audit,
 }
 
 
