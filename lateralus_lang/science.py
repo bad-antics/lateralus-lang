@@ -378,17 +378,40 @@ def chi_squared_pdf(x: float, k: int) -> float:
 
 def lagrange_interpolate(points: list[tuple[float, float]], x: float) -> float:
     """Lagrange polynomial interpolation."""
-    n = len(points)
-    result = 0.0
-    for i in range(n):
-        xi, yi = points[i]
-        basis = yi
-        for j in range(n):
-            if i != j:
-                xj, _ = points[j]
-                basis *= (x - xj) / (xi - xj)
-        result += basis
-    return result
+    def evaluate(samples, query):
+        result = 0
+        for i, (xi, yi) in enumerate(samples):
+            basis = yi
+            for j, (xj, _) in enumerate(samples):
+                if i != j:
+                    denominator = xi - xj
+                    # An infinite denominator can silently produce a zero weight.
+                    if isinstance(denominator, float) and math.isinf(denominator):
+                        raise OverflowError
+                    basis *= (query - xj) / denominator
+            result += basis
+        return result
+
+    try:
+        result = float(evaluate(points, x))
+        if math.isfinite(result):
+            return result
+    except OverflowError:
+        result = math.nan
+
+    # Retry finite inputs exactly so large terms can cancel before conversion.
+    from fractions import Fraction
+
+    try:
+        samples = [(Fraction(xi), Fraction(yi)) for xi, yi in points]
+        query = Fraction(x)
+    except (ValueError, OverflowError):
+        return result
+    exact = evaluate(samples, query)
+    try:
+        return float(exact)
+    except OverflowError:
+        return math.inf if exact > 0 else -math.inf
 
 
 def cubic_spline(points: list[tuple[float, float]], x: float) -> float:
