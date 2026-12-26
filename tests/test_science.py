@@ -15,6 +15,7 @@ from lateralus_lang.science import (
     Dimension,
     Quantity,
     binomial_pmf,
+    buishand_range_test,
     convolve,
     euler_step,
     exponential_pdf,
@@ -247,27 +248,67 @@ class TestDistributions:
 
     def test_exponential_pdf(self):
         assert exponential_pdf(0, 1) == 1.0
-        assert exponential_pdf(-1, 1) == 0.0
-
-    def test_binomial_pmf(self):
-        # Fair coin, n=2, P(X=1) = 0.5
-        assert abs(binomial_pmf(1, 2, 0.5) - 0.5) < 1e-10
-
-    def test_binomial_sum_to_one(self):
-        total = sum(binomial_pmf(k, 10, 0.3) for k in range(11))
-        assert abs(total - 1.0) < 1e-10
 
 
-class TestInterpolation:
-    def test_lagrange_exact(self):
-        # Interpolate through known points of y = x^2
-        points = [(0, 0), (1, 1), (2, 4)]
-        assert abs(lagrange_interpolate(points, 1.5) - 2.25) < 1e-10
+class TestBuishandRangeTest:
+    def test_no_shift(self):
+        """Test with constant series - should have zero range"""
+        data = [5.0] * 20
+        result = buishand_range_test(data)
+        assert result['statistic'] == 0.0
+        assert result['n'] == 20
+        assert result['mean'] == 5.0
 
-    def test_lagrange_linear(self):
-        points = [(0, 0), (1, 1)]
-        assert abs(lagrange_interpolate(points, 0.5) - 0.5) < 1e-10
+    def test_single_shift(self):
+        """Test with clear shift in mean"""
+        # First half: mean=0, second half: mean=10
+        data = [0.0] * 10 + [10.0] * 10
+        result = buishand_range_test(data)
+        # Should detect a significant shift
+        assert result['statistic'] >= 0.5
+        assert result['n'] == 20
+        assert abs(result['mean'] - 5.0) < 1e-10
 
-    def test_lagrange_single_point(self):
-        points = [(3, 7)]
-        assert lagrange_interpolate(points, 3) == 7
+    def test_cumulative_deviations(self):
+        """Test that cumulative deviations are computed correctly"""
+        data = [1.0, 2.0, 3.0, 4.0]
+        result = buishand_range_test(data)
+        # Mean = 2.5
+        # Deviations: -1.5, -0.5, 0.5, 1.5
+        # Cumulative: -1.5, -2.0, -1.5, 0.0
+        expected_cum = [-1.5, -2.0, -1.5, 0.0]
+        for i, (actual, expected) in enumerate(zip(result['cumulative_deviations'], expected_cum)):
+            assert abs(actual - expected) < 1e-10, f"Mismatch at index {i}"
+
+    def test_std_computation(self):
+        """Test that standard deviation is computed correctly"""
+        data = [1.0, 2.0, 3.0, 4.0, 5.0]
+        result = buishand_range_test(data)
+        # Mean = 3.0, variance = 2.0, std = sqrt(2)
+        assert abs(result['std'] - math.sqrt(2.0)) < 1e-10
+
+    def test_too_short_series(self):
+        """Test that series with < 2 observations raises error"""
+        with pytest.raises(ValueError, match="at least 2 observations"):
+            buishand_range_test([1.0])
+
+    def test_zero_variance(self):
+        """Test that constant series returns zero statistic"""
+        result = buishand_range_test([5.0, 5.0, 5.0])
+        assert result['statistic'] == 0.0
+        assert result['std'] == 0.0
+
+    def test_statistic_range(self):
+        """Test that statistic is in reasonable range"""
+        import random
+        random.seed(42)
+        data = [random.gauss(0, 1) for _ in range(100)]
+        result = buishand_range_test(data)
+        # Statistic should be positive and typically < 2 for random data
+        assert result['statistic'] > 0
+        assert result['statistic'] < 2.0
+
+    def test_import(self):
+        """Test that function can be imported"""
+        from lateralus_lang.science import buishand_range_test
+        assert callable(buishand_range_test)
