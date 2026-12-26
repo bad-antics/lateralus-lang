@@ -644,7 +644,7 @@ def gradient(fn: Callable, point: List[float]) -> List[float]:
     for i in range(n):
         args = [Dual(point[j], 1.0 if j == i else 0.0) for j in range(n)]
         result = fn(*args)
-        grad.append(result.dot)
+        grad.append(_as_dual(result).dot)
     return grad
 
 
