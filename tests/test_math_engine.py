@@ -119,6 +119,17 @@ class TestMatrix:
         assert product[1][0] == pytest.approx(0.0, abs=1e-10)
         assert product[1][1] == pytest.approx(1.0, abs=1e-10)
 
+    def test_integer_elimination_preserves_a_unit_difference_above_2_to_53(self):
+        n = 2**53
+        matrix = Matrix([[n, n + 1], [1, 1]])
+        inverse = Matrix([[-1, n + 1], [1, -n]])
+        actual = matrix.inverse()
+        assert actual == inverse
+        assert actual.to_list() == inverse.to_list()
+        assert matrix @ Matrix(actual.to_list()) == Matrix.identity(2)
+        assert matrix @ inverse == inverse @ matrix == Matrix.identity(2)
+        assert Matrix([[n, n + 1, 0], [1, 1, 0], [0, 0, 1]]).det() == -1.0
+
     def test_singular_inverse(self):
         m = Matrix([[1, 2], [2, 4]])
         with pytest.raises(ValueError, match="singular"):
