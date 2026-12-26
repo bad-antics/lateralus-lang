@@ -281,7 +281,7 @@ class LateralusLinter:
             ))
 
     def _check_var_keyword(self, line: str, lineno: int, filename: str):
-        if line.startswith("var "):
+        if line.startswith(("var ", "var\t")):
             self.issues.append(LintIssue(
                 rule="use-let",
                 message="Use 'let' instead of 'var'",
