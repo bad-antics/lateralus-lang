@@ -252,7 +252,7 @@ def _parse_list_literal(s: str) -> list:
             items.append(True)
         elif item.lower() in ("false", "no"):
             items.append(False)
-        elif "." in item:
+        elif "." in item or re.fullmatch(r"[+-]?\d+[eE][+-]?\d+", item):
             try:
                 items.append(float(item))
                 continue
