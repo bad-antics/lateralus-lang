@@ -1,0 +1,67 @@
+// Namespace resource-quota drift summary.
+// Input rows are maps with namespace, hard_cpu, used_cpu, hard_memory, used_memory.
+
+fn quota_row(namespace: str, hard_cpu: float, used_cpu: float, hard_memory: float, used_memory: float) -> map {
+    let row = {}
+    row["namespace"] = namespace
+    row["hard_cpu"] = hard_cpu
+    row["used_cpu"] = used_cpu
+    row["hard_memory"] = hard_memory
+    row["used_memory"] = used_memory
+    return row
+}
+
+fn empty_bucket() -> map {
+    let bucket = {}
+    bucket["hard_cpu"] = 0.0
+    bucket["used_cpu"] = 0.0
+    bucket["hard_memory"] = 0.0
+    bucket["used_memory"] = 0.0
+    return bucket
+}
+
+fn usage_percent(used: float, hard: float) -> float {
+    if hard == 0 { return 0.0 }
+    return used / hard * 100.0
+}
+
+fn summarize(rows: list) -> list {
+    let totals = {}
+    for row in rows {
+        let ns = row["namespace"]
+        if not contains(keys(totals), ns) {
+            totals[ns] = empty_bucket()
+        }
+        let bucket = totals[ns]
+        for key in ["hard_cpu", "used_cpu", "hard_memory", "used_memory"] {
+            if contains(keys(row), key) && row[key] != none {
+                bucket[key] = bucket[key] + row[key]
+            }
+        }
+    }
+    let output = []
+    for ns in sorted(keys(totals)) {
+        let value = totals[ns]
+        let cpu = usage_percent(value["used_cpu"], value["hard_cpu"])
+        let memory = usage_percent(value["used_memory"], value["hard_memory"])
+        let peak = cpu
+        if memory > peak { peak = memory }
+        let status = "ok"
+        if peak >= 80.0 { status = "near" }
+        if peak > 100.0 { status = "over" }
+        output = output + [ns + "|cpu=" + str(round(cpu, 1)) + "%|memory=" + str(round(memory, 1)) + "%|" + status]
+    }
+    return output
+}
+
+fn main() {
+    let rows = [
+        quota_row("batch", 8.0, 4.0, 16.0, 15.0),
+        quota_row("batch", 0.0, 2.0, 0.0, 1.0),
+        quota_row("web", 4.0, 5.0, 10.0, 7.0),
+    ]
+    println(join(summarize(rows), "\n"))
+}
+
+main()
+
