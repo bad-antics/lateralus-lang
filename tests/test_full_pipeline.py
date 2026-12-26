@@ -373,3 +373,41 @@ class TestPreambleIntegration:
         h = ns["sha256"]("test")
         assert len(h) == 64
         assert ns["from_base64"](ns["to_base64"]("hello")) == "hello"
+
+
+class TestStdlibStatsMedian:
+    """Regression tests for issue #2799: stdlib.stats median used `n / 2`
+    (float division) as a list index on the Python target, raising TypeError
+    for both odd and even nonempty lists."""
+
+    @staticmethod
+    def _compiled_median():
+        from pathlib import Path
+        from lateralus_lang.compiler import Compiler, Target
+        p = Path(__file__).parent.parent / "stdlib" / "stats.ltl"
+        result = Compiler().compile_source(
+            p.read_text(encoding="utf-8"), filename=str(p), target=Target.PYTHON
+        )
+        assert result.ok, result.errors
+        ns = {"__name__": "stats_probe"}
+        exec(result.python_src, ns)
+        return ns["median"]
+
+    def test_median_single_element(self):
+        assert self._compiled_median()([9]) == 9
+
+    def test_median_odd_length(self):
+        assert self._compiled_median()([8, 2, 3]) == 3
+
+    def test_median_even_length(self):
+        assert self._compiled_median()([9, 2]) == 5.5
+
+    def test_median_floats(self):
+        assert self._compiled_median()([1.25, 1.0, -2, 9.75]) == 1.125
+
+    def test_median_matches_statistics(self):
+        import statistics
+        median = self._compiled_median()
+        for values in ([9], [8, 2, 3], [9, 2], [1.25, 1.0, -2, 9.75],
+                       [1, 1, 2, 3, 5, 8], [42]):
+            assert abs(median(values) - statistics.median(values)) < 1e-12
