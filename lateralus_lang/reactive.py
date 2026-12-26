@@ -630,9 +630,16 @@ class ReplaySubject(Subject[T]):
         self._buffer: deque[T] = deque(maxlen=buffer_size)
 
     def subscribe(self, on_next=None, on_error=None, on_complete=None) -> Subscription:
+        """Subscribe and replay up to ``buffer_size`` most recent values.
+
+        The replay buffer is snapshotted before delivery so that a reentrant
+        ``emit`` inside a subscriber callback cannot mutate the buffer while it
+        is being iterated (which previously raised ``RuntimeError`` and left
+        the new subscriber registered without a disposable handle).
+        """
         sub = super().subscribe(on_next, on_error, on_complete)
         if on_next:
-            for v in self._buffer:
+            for v in list(self._buffer):
                 on_next(v)
         return sub
 
