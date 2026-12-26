@@ -126,6 +126,19 @@ class TestLinter:
         assert len(var_issues) == 1
         assert var_issues[0].severity == Severity.ERROR
 
+    def test_var_keyword_tab_separator(self):
+        # Regression: a tab after var must be flagged just like a space (issue #2855).
+        result = self.linter.lint("var\tx = 42")
+        var_issues = [i for i in result.issues if i.rule == "use-let"]
+        assert len(var_issues) == 1
+        assert var_issues[0].severity == Severity.ERROR
+
+    def test_var_keyword_tab_not_flagged_for_variant(self):
+        # A tab after variant must NOT be flagged (control for #2855).
+        result = self.linter.lint("variant\tx = 1")
+        var_issues = [i for i in result.issues if i.rule == "use-let"]
+        assert len(var_issues) == 0
+
     def test_semicolon_warning(self):
         result = self.linter.lint("let x = 42;")
         semi_issues = [i for i in result.issues if i.rule == "unnecessary-semicolon"]
