@@ -2,6 +2,18 @@
 
 All notable changes to the Lateralus Language extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- Syntax highlighting for all dialect keywords: `nursery`, `select`, and
+  attribute/decorator forms `#[derive(...)]`, `@law`, `@bench`, `@test`
+  (alongside the existing `match`, `async for`, and friends).
+- `lateralus-stdlib.json`: 20 snippet completions, one typical call per
+  stdlib module, generated from the module's first `pub fn`.
+- "Run Current File" (`lateralus.runFile`): a status-bar play button that
+  runs the active `.ltl` file through `lateralus run` and streams output
+  into a dedicated "Lateralus Run" OUTPUT channel.
+
 ## [3.2.0] — 2026-04-26
 
 ### Added
