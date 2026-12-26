@@ -739,7 +739,10 @@ def newton_raphson(
             # Fallback to numerical derivative
             if fpx == 0:
                 fpx = _numerical_deriv(f, x)
-        if abs(fpx) < 1e-15:
+        # Scale-invariant guard: only an exactly-zero (or non-finite)
+        # derivative blocks the update; absolute epsilon rejected valid
+        # tiny-but-nonzero slopes like 2**-50 (#2307).
+        if fpx == 0 or not math.isfinite(fpx):
             raise ValueError("Newton-Raphson: derivative too small — no convergence")
         x = x - fx / fpx
     raise ValueError(f"Newton-Raphson: did not converge in {max_iter} iterations")

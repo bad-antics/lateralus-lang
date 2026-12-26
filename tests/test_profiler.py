@@ -202,3 +202,33 @@ class TestCompilationProfiler:
         profiler = CompilationProfiler()
         report = profiler.report()
         assert "Compilation Phase Report" in report
+
+
+class TestProfilerTracemallocState:
+    """#2300: profile_file must preserve the host's tracemalloc state."""
+
+    def _run(self, initial):
+        import tempfile
+        import tracemalloc
+        from unittest.mock import patch
+        from lateralus_lang.compiler import Compiler
+        from lateralus_lang.profiler import LateralusProfiler
+        if initial:
+            tracemalloc.start()
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".ltl") as f:
+                with patch.object(Compiler, "run", create=True,
+                                  side_effect=RuntimeError("test") if not initial else None):
+                    try:
+                        LateralusProfiler().profile_file(f.name)
+                    except RuntimeError as exc:
+                        assert str(exc) == "test"
+            return tracemalloc.is_tracing()
+        finally:
+            tracemalloc.stop()
+
+    def test_failure_does_not_leave_tracing_on(self):
+        assert self._run(initial=False) is False
+
+    def test_success_preserves_host_tracing(self):
+        assert self._run(initial=True) is True
