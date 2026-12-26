@@ -39,10 +39,10 @@ def _agg_avg(rows: list[Any]) -> float:
     return sum(rows) / len(rows) if rows else 0.0
 
 def _agg_min(rows: list[Any]) -> Any:
-    return min(rows)
+    return min(rows) if rows else None
 
 def _agg_max(rows: list[Any]) -> Any:
-    return max(rows)
+    return max(rows) if rows else None
 
 def _agg_first(rows: list[Any]) -> Any:
     return rows[0] if rows else None
