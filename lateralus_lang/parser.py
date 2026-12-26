@@ -218,6 +218,14 @@ class Parser:
             raise ParseError(msg or f"expected {kind.name}", self._cur())
         return self._advance()
 
+    def _expect_name(self, msg: str = "") -> Token:
+        """A name where a keyword may also stand: `match` is a keyword,
+        but stdlib/regex.ltl declares `pub fn match(...)` and programs
+        call it as `regex.match(...)`, so accept it as a name here."""
+        if self._cur().kind in (TK.IDENT, TK.KW_MATCH):
+            return self._advance()
+        raise ParseError(msg or "expected name", self._cur())
+
     def _span(self, tok: Token) -> SourceSpan:
         return SourceSpan(tok.file, tok.line, tok.col)
 
@@ -377,7 +385,7 @@ class Parser:
         is_pub   = bool(self._match(TK.KW_PUB))
         is_async = bool(self._match(TK.KW_ASYNC))
         self._expect(TK.KW_FN, "expected 'fn'")
-        name = self._expect(TK.IDENT, "expected function name").value
+        name = self._expect_name("expected function name").value
         generics = self._parse_generic_params()
         self._expect(TK.LPAREN)
         params = self._parse_params()
@@ -946,7 +954,7 @@ class Parser:
                 self._expect(TK.RBRACKET)
                 node = IndexExpr(span=self._span(t), obj=node, index=idx)
             elif self._match(TK.DOT):
-                field_name = self._expect(TK.IDENT, "expected field name").value
+                field_name = self._expect_name("expected field name").value
                 node = FieldExpr(span=self._span(t), obj=node, field=field_name)
             elif self._check(TK.KW_AS):
                 self._advance()
@@ -1487,7 +1495,7 @@ class Parser:
         is_pub   = bool(self._match(TK.KW_PUB))
         is_async = bool(self._match(TK.KW_ASYNC))
         self._expect(TK.KW_FN, "expected 'fn'")
-        name = self._expect(TK.IDENT, "expected function name").value
+        name = self._expect_name("expected function name").value
         generics = self._parse_generic_params()
         self._expect(TK.LPAREN)
         params = self._parse_params()
