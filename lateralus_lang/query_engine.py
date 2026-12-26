@@ -583,23 +583,26 @@ def parse_lql(lql_string: str) -> LQLStatement:
     """
     s = lql_string.strip()
 
+    # A dot is a word boundary, but a field segment like meta.order cannot start a clause.
+    start = r"(?<![\w.])"
+
     # Extract LIMIT
     limit = None
-    m = re.search(r'\bLIMIT\s+(\d+)', s, re.IGNORECASE)
+    m = re.search(rf'{start}LIMIT\s+(\d+)', s, re.IGNORECASE)
     if m:
         limit = int(m.group(1))
         s = s[:m.start()] + s[m.end():]
 
     # Extract OFFSET
     offset = 0
-    m = re.search(r'\bOFFSET\s+(\d+)', s, re.IGNORECASE)
+    m = re.search(rf'{start}OFFSET\s+(\d+)', s, re.IGNORECASE)
     if m:
         offset = int(m.group(1))
         s = s[:m.start()] + s[m.end():]
 
     # Extract ORDER BY
     order_by: list[tuple[str, bool]] = []
-    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE)
+    m = re.search(rf'{start}ORDER\s+BY\s+(.+?)(?={start}(?:WHERE|GROUP|HAVING)\b|$)', s, re.IGNORECASE)
     if m:
         for part in m.group(1).split(","):
             part = part.strip()
@@ -610,21 +613,21 @@ def parse_lql(lql_string: str) -> LQLStatement:
 
     # Extract GROUP BY
     group_by: list[str] = []
-    m = re.search(r'\bGROUP\s+BY\s+(.+?)(?=\bWHERE\b|\bHAVING\b|$)', s, re.IGNORECASE)
+    m = re.search(rf'{start}GROUP\s+BY\s+(.+?)(?={start}(?:WHERE|HAVING)\b|$)', s, re.IGNORECASE)
     if m:
         group_by = [k.strip() for k in m.group(1).split(",")]
         s = s[:m.start()] + s[m.end():]
 
     # Extract WHERE
     where_clause = None
-    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE)
+    m = re.search(rf'{start}WHERE\s+(.+?)(?={start}(?:GROUP|ORDER|HAVING)\b|$)', s, re.IGNORECASE)
     if m:
         where_clause = m.group(1).strip()
         s = s[:m.start()] + s[m.end():]
 
     # Extract FROM
     source_name = ""
-    m = re.search(r'\bFROM\s+(\w+)', s, re.IGNORECASE)
+    m = re.search(rf'{start}FROM\s+(\w+)', s, re.IGNORECASE)
     if m:
         source_name = m.group(1)
         s = s[:m.start()] + s[m.end():]
