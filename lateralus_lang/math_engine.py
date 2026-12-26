@@ -781,10 +781,9 @@ def trapezoidal_integrate(
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
     h = (b - a) / n
-    s = 0.5 * (f(a) + f(b))
-    for i in range(1, n):
-        s += f(a + i * h)
-    return s * h
+    terms = [0.5 * (f(a) + f(b))]
+    terms.extend(f(a + i * h) for i in range(1, n))
+    return math.fsum(terms) * h
 
 
 def simpson_integrate(
