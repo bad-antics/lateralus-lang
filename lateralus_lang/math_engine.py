@@ -125,19 +125,19 @@ class LTLNumber:
     # -- comparison ------------------------------------------------------------
 
     def __eq__(self, other):
-        return self._val == _unwrap(other)
+        return _coerce_op(self._val, _unwrap(other), operator.eq)
 
     def __lt__(self, other):
-        return self._val < _unwrap(other)
+        return _coerce_op(self._val, _unwrap(other), operator.lt)
 
     def __le__(self, other):
-        return self._val <= _unwrap(other)
+        return _coerce_op(self._val, _unwrap(other), operator.le)
 
     def __gt__(self, other):
-        return self._val > _unwrap(other)
+        return _coerce_op(self._val, _unwrap(other), operator.gt)
 
     def __ge__(self, other):
-        return self._val >= _unwrap(other)
+        return _coerce_op(self._val, _unwrap(other), operator.ge)
 
     # -- display ---------------------------------------------------------------
 
