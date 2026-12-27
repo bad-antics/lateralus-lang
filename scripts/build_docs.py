@@ -66,107 +66,63 @@ def build_docs(output_dir: Path = None):
 
             full_html = render_ltlml(source)
 
+            # Compute relative path prefix from the current html file's parent directory to output_dir
+            try:
+                rel_prefix = Path(os.path.relpath(output_dir, html_file.parent)).as_posix()
+                if rel_prefix == ".":
+                    rel_prefix = ""
+                else:
+                    rel_prefix += "/"
+            except Exception:
+                rel_prefix = ""
+            import os
+
             # Inject nav bar after <body...>
             nav_html = (
-                '\n<nav style="margin-bottom:2rem;padding:1rem;'
+                f'\n<nav style="margin-bottom:2rem;padding:1rem;'
                 'background:#16213e;border-radius:8px">'
-                '<a href="index.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{rel_prefix}index.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Home</a>'
-                '<a href="tutorial.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{rel_prefix}tutorial.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Tutorial</a>'
-                '<a href="language-spec.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{rel_prefix}language-spec.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Spec</a>'
-                '<a href="architecture.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{rel_prefix}architecture.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Architecture</a>'
-                '<a href="quick-reference.html" style="color:#e94560;'
+                f'<a href="{rel_prefix}quick-reference.html" style="color:#e94560;'
                 'text-decoration:none">Reference</a>'
                 '</nav>\n'
             )
             footer_html = (
                 '\n<footer style="margin-top:3rem;padding-top:1rem;'
                 'border-top:1px solid #0f3460;color:#8888aa;font-size:0.85rem;'
-                'text-align:center">'
-                '<p>LATERALUS v1.5.0 — Spiraling Outward</p>'
-                '</footer>\n'
+                'text-align:center;">LATERALUS Documentation</footer>'
             )
 
-            # Inject after first <body...> tag
-            import re as _re
-            full_html = _re.sub(
-                r'(<body[^>]*>)',
-                r'\1' + nav_html,
-                full_html,
-                count=1,
-            )
-            # Inject before </body>
-            full_html = full_html.replace('</body>', footer_html + '</body>', 1)
+            # Try to inject nav and footer into the rendered HTML
+            if '<body' in full_html:
+                # Insert nav after the opening body tag (and any attributes)
+                import re
+                full_html = re.sub(r'(<body[^>]*>)', r'\1' + nav_html, full_html, count=1)
+            else:
+                full_html = nav_html + full_html
 
-            # Rewrite any remaining .ltlml hrefs → .html so pages resolve
-            full_html = full_html.replace('.ltlml"', '.html"')
-            full_html = full_html.replace(".ltlml'", ".html'")
+            if '</body>' in full_html:
+                full_html = full_html.replace('</body>', footer_html + '\n</body>', 1)
+            else:
+                full_html = full_html + footer_html
 
             html_file.write_text(full_html, encoding="utf-8")
-            print(f"    OK   {rel} -> {html_file.name}")
             success += 1
-
         except Exception as e:
-            print(f"    FAIL {rel}: {e}")
+            print(f"Error building {rel}: {e}")
             failed += 1
 
-    print()
-    print(f"  Built {success} files, {failed} failed")
-
-    # Generate index if it doesn't exist already
-    index_html = output_dir / "index.html"
-    if not index_html.exists():
-        print("  Note: No index.ltlml found, skipping index generation")
-
-    return success, failed
-
-
-def watch_mode(output_dir: Path = None):
-    """Watch for changes and rebuild."""
-    docs_dir = PROJECT_ROOT / "docs"
-    print(f"  Watching {docs_dir} for changes...")
-    print("  Press Ctrl+C to stop")
-
-    last_build = 0
-    while True:
-        try:
-            newest = max(
-                (f.stat().st_mtime for f in docs_dir.rglob("*.ltlml")),
-                default=0
-            )
-            if newest > last_build:
-                print("\n  Change detected, rebuilding...")
-                build_docs(output_dir)
-                last_build = time.time()
-            time.sleep(1)
-        except KeyboardInterrupt:
-            print("\n  Stopped watching.")
-            break
-
-
-def main():
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="LATERALUS Documentation Generator"
-    )
-    parser.add_argument("--output", "-o", type=Path, default=None,
-                       help="Output directory (default: docs/_build/)")
-    parser.add_argument("--watch", "-w", action="store_true",
-                       help="Watch for changes and rebuild")
-
-    args = parser.parse_args()
-
-    if args.watch:
-        build_docs(args.output)
-        watch_mode(args.output)
-    else:
-        success, failed = build_docs(args.output)
-        sys.exit(1 if failed > 0 else 0)
-
+    print(f"Built {success} files, {failed} failed")
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description="Build Lateralus Documentation")
+    parser.add_argument("--output", type=Path, help="Output directory")
+    args = parser.parse_args()
+    build_docs(args.output)
