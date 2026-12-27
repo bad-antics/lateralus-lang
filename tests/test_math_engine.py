@@ -287,6 +287,16 @@ class TestNumericalMethods:
         result = bisection(lambda x: x*x - 2, 1, 2)
         assert result == pytest.approx(math.sqrt(2), abs=1e-10)
 
+    def test_bisection_exact_root_after_budget(self):
+        # The final midpoint can still be an exact root after the loop budget.
+        result = bisection(lambda x: x - 1.0, 0.0, 2.0, max_iter=1)
+        assert result == pytest.approx(1.0)
+
+    def test_bisection_raises_on_nonconvergence(self):
+        # A wide bracket must not return an unchecked midpoint.
+        with pytest.raises(ValueError, match="did not converge"):
+            bisection(lambda x: x - 1.0, 0.0, 2.0 ** 120, max_iter=1)
+
     def test_trapezoidal(self):
         # ∫₀¹ x² dx = 1/3
         result = trapezoidal_integrate(lambda x: x*x, 0, 1, 10000)
