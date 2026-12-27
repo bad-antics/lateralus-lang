@@ -115,7 +115,15 @@ class TextDocument:
     def get_word_at(self, line: int, character: int) -> str:
         """Get the word at a given position."""
         text = self.get_line(line)
-        if not text or character >= len(text):
+        if not text:
+            return ""
+        utf16_character = max(0, character)
+        character = next(
+            (i for i in range(len(text) + 1)
+             if len(text[:i].encode("utf-16-le")) // 2 >= utf16_character),
+            len(text),
+        )
+        if character >= len(text):
             return ""
 
         # Find word boundaries
