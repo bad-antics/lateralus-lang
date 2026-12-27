@@ -8,7 +8,11 @@ v2.0
 ═══════════════════════════════════════════════════════════════════════════
 """
 import pathlib
+import shutil
+import subprocess
 import sys
+
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -24,6 +28,21 @@ from lateralus_lang.codegen.javascript import (
 # ═══════════════════════════════════════════════════════════════════════════════
 # JSBuffer Tests
 # ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="requires Node.js")
+def test_zip_stops_at_the_shortest_input(tmp_path):
+    program = tmp_path / "zip.mjs"
+    program.write_text(
+        transpile_to_js(
+            "println(len(zip([1, 2], [10])))\n"
+            "println(len(zip([10], [1, 2])))\n"
+            "println(len(zip([1], [], [10, 20])))\n"
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(["node", str(program)], capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == ["1", "1", "0"]
+
 
 class TestJSBuffer:
     """Test the JavaScript code buffer."""

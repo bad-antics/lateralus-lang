@@ -233,7 +233,11 @@ const __ltl = {
   reduce:   (arr, fn, init) => arr.reduce(fn, init),
   forEach:  (arr, fn) => { arr.forEach(fn); return arr; },
   flat_map: (arr, fn) => arr.flatMap(fn),
-  zip:      (...arrays) => arrays[0].map((_, i) => arrays.map(a => a[i])),
+  zip:      (...arrays) => {
+    if (!arrays.length) return [];
+    const length = arrays.reduce((n, a) => Math.min(n, a.length), arrays[0].length);
+    return Array.from({ length }, (_, i) => arrays.map(a => a[i]));
+  },
   sort:     (arr, fn) => [...arr].sort(fn),
   sort_by:  (arr, key) => [...arr].sort((a, b) => a[key] < b[key] ? -1 : 1),
   reverse:  (arr) => [...arr].reverse(),
