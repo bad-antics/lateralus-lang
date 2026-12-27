@@ -425,6 +425,7 @@
 <div class="toolbar">
     <select class="example-select" id="exampleSelect">
         <option value="">Load example...</option>
+        <optgroup label="Basics">
         <option value="hello">Hello World</option>
         <option value="pipeline">Pipeline Operator</option>
         <option value="pattern">Pattern Matching</option>
@@ -444,6 +445,20 @@
         <option value="effects">Effect System</option>
         <option value="decorators">Decorators</option>
         <option value="comptime">Compile-Time Eval</option>
+        </optgroup>
+        <optgroup label="Spiral Waves">
+        <option value="spiral:spiral_auth_server.ltl">Spiral Wave 1 — Auth Server</option>
+        <option value="spiral:spiral_chat_relay.ltl">Spiral Wave 2 — Chat Relay</option>
+        <option value="spiral:spiral_cache_cluster.ltl">Spiral Wave 3 — Cache Cluster</option>
+        <option value="spiral:spiral_identity_broker.ltl">Spiral Wave 4 — Identity Broker</option>
+        <option value="spiral:spiral_event_bus.ltl">Spiral Wave 5 — Event Bus</option>
+        <option value="spiral:spiral_telemetry.ltl">Spiral Wave 6 — Telemetry / OTLP</option>
+        <option value="spiral:spiral_speedway.ltl">Spiral Wave 7 — Speedway Benchmarks</option>
+        <option value="spiral:spiral_columnar.ltl">Spiral Wave 8 — Columnar / Parquet</option>
+        <option value="spiral:spiral_handshake.ltl">Spiral Wave 9 — Crypto Handshake</option>
+        <option value="spiral:spiral_search.ltl">Spiral Wave 10 — Search Engine</option>
+        <option value="spiral:spiral_ranking.ltl">Spiral Wave 11 — Ranking / BM25</option>
+        </optgroup>
     </select>
     <button class="btn btn-run" id="runBtn"><span class="icon">&#9654;</span> Run</button>
     <button class="btn" id="formatBtn">&#9095; Format</button>
@@ -2205,13 +2220,69 @@ async function runCode() {
     }
 }
 
-function loadExample(name) {
-    if (!name || !EXAMPLES[name]) return;
-    editor.value = EXAMPLES[name];
+// Pre-made gallery sources live in /examples/ at the site root (a mirror of
+// the repository's examples/spiral_*.ltl files). Relative to /playground/ the
+// path is ../examples/, which works both on lateralus.dev and under a
+// subpath-style static host such as GitHub Pages.
+const SPIRAL_EXAMPLE_BASE = '../examples/';
+var exampleLoadToken = 0;
+
+function installExample(name, source, label) {
+    editor.value = source;
+    editor.scrollTop = 0;
+    lineNumbers.scrollTop = 0;
     updateLineNumbers();
     updateStatus();
-    output.innerHTML = '<span class="info">Example loaded -- press <span class="accent">&#9654; Run</span> to execute.</span>';
-    document.getElementById('exampleSelect').value = '';
+    output.innerHTML = '<span class="info">Loaded ' + escHtml(label) +
+        ' -- press <span class="accent">&#9654; Run</span> to execute.</span>';
+}
+
+function loadExample(name, keepSelection) {
+    if (!name) return;
+    var select = document.getElementById('exampleSelect');
+    var settleSelection = function() {
+        if (!keepSelection) select.value = '';
+    };
+
+    // Inline basics still come from the EXAMPLES table in this page.
+    if (Object.prototype.hasOwnProperty.call(EXAMPLES, name)) {
+        exampleLoadToken++;
+        installExample(name, EXAMPLES[name], name);
+        settleSelection();
+        return;
+    }
+
+    // Gallery entries use the "spiral:<file.ltl>" prefix.
+    if (name.indexOf('spiral:') !== 0) return;
+    var file = name.slice('spiral:'.length);
+    // Only allow plain spiral_*.ltl basenames (no traversal, no remote URLs).
+    if (!/^spiral_[A-Za-z0-9_-]+\.ltl$/.test(file)) return;
+
+    var token = ++exampleLoadToken;
+    var label = file.replace(/^spiral_/, '').replace(/\.ltl$/, '');
+    output.innerHTML = '<span class="info">Loading ' + escHtml(label) + '...</span>';
+
+    fetch(SPIRAL_EXAMPLE_BASE + file)
+        .then(function(resp) {
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return resp.text();
+        })
+        .then(function(source) {
+            if (token !== exampleLoadToken) return; // a newer selection won
+            // A 404 page would arrive as HTML text; never install that as code.
+            if (!source || !source.trim() || /^\s*<!DOCTYPE html/i.test(source)) {
+                throw new Error('example source is empty or is not a .ltl file');
+            }
+            installExample(label, source, file);
+            settleSelection();
+        })
+        .catch(function(err) {
+            if (token !== exampleLoadToken) return;
+            output.innerHTML = '<span class="error">Could not load ' + escHtml(file) +
+                ': ' + escHtml(String(err.message || err)) +
+                '. Pick another example or paste code directly.</span>';
+            settleSelection();
+        });
 }
 
 function shareCode() {
@@ -2271,7 +2342,7 @@ updateLineNumbers();
 updateStatus();
 
 // Event listeners (CSP-compliant)
-document.getElementById('exampleSelect').addEventListener('change', function() { loadExample(this.value); });
+document.getElementById('exampleSelect').addEventListener('change', function() { loadExample(this.value, true); });
 document.getElementById('runBtn').addEventListener('click', runCode);
 document.getElementById('formatBtn').addEventListener('click', formatCode);
 document.getElementById('shareBtn').addEventListener('click', shareCode);
