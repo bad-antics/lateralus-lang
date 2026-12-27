@@ -115,6 +115,19 @@ class TestLinter:
         assert len(unused_issues) >= 1
         assert "unused" in unused_issues[0].message
 
+    def test_used_mutable_variable_no_warning(self):
+        source = "let mut count = 0\\ncount = count + 1\\nprintln(count)"
+        result = self.linter.lint(source)
+        unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
+        assert len(unused_issues) == 0
+
+    def test_unused_mutable_variable_warns_about_variable_name(self):
+        result = self.linter.lint("let mut count = 0\\nprintln(1)")
+        unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
+        assert len(unused_issues) == 1
+        assert "count" in unused_issues[0].message
+        assert "'mut'" not in unused_issues[0].message
+
     def test_underscore_prefix_ignored(self):
         result = self.linter.lint("let _unused = 42")
         unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
