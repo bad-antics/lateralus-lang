@@ -984,7 +984,7 @@ class LateralusLSP:
 
             # Quick fix: prefix unused variable with underscore
             elif "is defined but never used" in msg:
-                        m = _re.search(r"Variable '(\w+)'", msg)
+                m = _re.search(r"Variable '(\w+)'", msg)
                 if m:
                     var_name = m.group(1)
                     new_text = line_text.replace(var_name, f"_{var_name}", 1)
