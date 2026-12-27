@@ -274,6 +274,9 @@ def main():
 
     args = parser.parse_args()
 
+    if args.py:
+        parser.error("--py is not supported by this runner; use pytest to run Python tests")
+
     suite = run_tests(
         path=args.path,
         verbose=args.verbose,
