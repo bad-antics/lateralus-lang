@@ -232,10 +232,15 @@ def _split_toml_items(s: str) -> list[str]:
     depth = 0
     in_str = False
     quote_char = ""
+    escaped = False
     for ch in s:
         if in_str:
             current += ch
-            if ch == quote_char:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote_char:
                 in_str = False
         elif ch in ('"', "'"):
             in_str = True
