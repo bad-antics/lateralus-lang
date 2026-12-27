@@ -32,7 +32,7 @@ def merge_sorted(left: list, right: list) -> list:
     result = []
     i = j = 0
     while i < len(left) and j < len(right):
-        if left[i] <= right[j]:
+        if not right[j] < left[i]:
             result.append(left[i]); i += 1
         else:
             result.append(right[j]); j += 1
