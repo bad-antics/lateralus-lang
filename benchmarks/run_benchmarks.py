@@ -26,7 +26,7 @@ BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     elapsed = time.perf_counter() - t0
     if proc.returncode != 0:
         raise RuntimeError(
@@ -47,14 +47,14 @@ def build_c99(bench: str) -> Path:
     # Transpile
     proc = subprocess.run(
         [sys.executable, "-m", "lateralus_lang", "c", str(src), "-o", str(c_out)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode != 0:
         raise RuntimeError(f"transpile failed: {proc.stderr}")
     # Compile
     proc = subprocess.run(
         ["gcc", "-O2", "-o", str(bin_out), str(c_out), "-lm"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode != 0:
         raise RuntimeError(f"gcc failed: {proc.stderr.splitlines()[0] if proc.stderr else '?'}")
@@ -85,6 +85,36 @@ def have(tool: str) -> bool:
     return shutil.which(tool) is not None
 
 
+def run_backend(backend: str, bench: str, iters: int, warmup: int) -> dict | None:
+    if backend == "lateralus":
+        src = SRC / f"{bench}.ltl"
+        cmd = [sys.executable, "-m", "lateralus_lang", "run", str(src)]
+    elif backend == "lateralus-c99":
+        try:
+            bin_path = build_c99(bench)
+        except RuntimeError as e:
+            print(f"  [skip] lateralus-c99/{bench}: {e}")
+            return None
+        cmd = [str(bin_path)]
+    elif backend == "python":
+        ref = REF / "bench.py"
+        cmd = [sys.executable, str(ref), bench]
+    elif backend == "node":
+        ref = REF / "bench.js"
+        if not have("node"):
+            print("  [skip] node not found")
+            return None
+        cmd = ["node", str(ref), bench]
+    else:
+        raise ValueError(f"unknown backend {backend}")
+
+    try:
+        return measure(cmd, warmup=warmup, iters=iters)
+    except Exception as e:
+        print(f"  [fail] {backend}/{bench}: {e}")
+        return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--iters", type=int, default=5)
@@ -96,91 +126,76 @@ def main() -> int:
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     selected = args.filter.split(",") if args.filter else BENCHMARKS
-    backends = args.backends.split(",")
+    backends = [b.strip() for b in args.backends.split(",")]
 
-    # Sanity
-    if "node" in backends and not have("node"):
-        print("skipping node (not installed)")
-        backends.remove("node")
-    if "lateralus-c99" in backends and not have("gcc"):
-        print("skipping lateralus-c99 (gcc not installed)")
-        backends.remove("lateralus-c99")
-
-    # Pre-build C99 binaries so compile time doesn't pollute runtime samples.
-    c99_bins: dict[str, Path] = {}
-    if "lateralus-c99" in backends:
-        print("\n=== Building C99 binaries ===")
-        for bench in selected:
-            try:
-                c99_bins[bench] = build_c99(bench)
-                print(f"  {bench:14s} built {c99_bins[bench].name}")
-            except Exception as e:
-                print(f"  {bench:14s} SKIP: {str(e).splitlines()[0][:80]}")
-
-    results: dict = {
-        "meta": {
-            "python": sys.version.split()[0],
-            "node": subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if have("node") else None,
-            "iters": args.iters,
-            "warmup": args.warmup,
-        },
-        "benchmarks": {},
-    }
+    results = {}
+    expected_outputs = {}
 
     for bench in selected:
-        print(f"\n=== {bench} ===")
-        results["benchmarks"][bench] = {}
+        print(f"\n--- {bench} ---")
+        results[bench] = {}
         for b in backends:
-            if b == "lateralus":
-                cmd = [sys.executable, "-m", "lateralus_lang", "run", str(SRC / f"{bench}.ltl")]
-            elif b == "lateralus-c99":
-                if bench not in c99_bins:
-                    print(f"  {b:14s} skipped (C99 build failed)")
-                    results["benchmarks"][bench][b] = {"error": "C99 build failed"}
-                    continue
-                cmd = [str(c99_bins[bench])]
-            elif b == "python":
-                cmd = [sys.executable, str(REF / "bench.py"), bench]
-            elif b == "node":
-                cmd = ["node", str(REF / "bench.js"), bench]
+            print(f"  running {b}...", end="", flush=True)
+            res = run_backend(b, bench, args.iters, args.warmup)
+            if res is not None:
+                print(f" min={res['min']:.4f}s, median={res['median']:.4f}s")
+                results[bench][b] = res
+                out = res["output"]
+                if bench not in expected_outputs:
+                    expected_outputs[bench] = out
+                elif expected_outputs[bench] != out:
+                    print(f"  WARNING: output mismatch for {bench} on {b}!")
+                    print(f"    expected: {expected_outputs[bench]!r}")
+                    print(f"    got:      {out!r}")
             else:
-                continue
-            try:
-                r = measure(cmd, warmup=args.warmup, iters=args.iters)
-                print(f"  {b:14s} min={r['min']:.4f}s median={r['median']:.4f}s  out={r['output'][:40]}")
-                results["benchmarks"][bench][b] = r
-            except Exception as e:
-                print(f"  {b:14s} FAILED: {str(e).splitlines()[0][:80]}")
-                results["benchmarks"][bench][b] = {"error": str(e)}
+                print()
 
-    # Cross-check outputs match
-    print("\n=== Correctness ===")
-    for bench, backs in results["benchmarks"].items():
-        outs = {b: v.get("output") for b, v in backs.items() if "output" in v}
-        unique = set(outs.values())
-        status = "OK" if len(unique) == 1 else "MISMATCH"
-        print(f"  {bench:14s} {status}  {outs}")
+    # Save JSON results
+    json_path = Path(args.json)
+    json_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    print(f"\nSaved JSON results to {json_path}")
 
-    # Markdown table
-    md_lines = ["# Lateralus Benchmark Results\n"]
-    md_lines.append(f"Python {results['meta']['python']} · Node {results['meta']['node']} · gcc -O2 · {args.iters} iters + {args.warmup} warmup\n")
-    md_lines.append("| Benchmark | Lateralus C99 (s) | Lateralus interp (s) | Python (s) | Node (s) | Output |")
-    md_lines.append("|-----------|-------------------|----------------------|------------|----------|--------|")
-    for bench, backs in results["benchmarks"].items():
-        def cell(b):
-            v = backs.get(b, {})
-            if "error" in v or "median" not in v:
-                return "—"
-            return f"{v['median']:.4f}"
-        out = next((v.get("output", "") for v in backs.values() if "output" in v), "")
-        md_lines.append(
-            f"| {bench} | {cell('lateralus-c99')} | {cell('lateralus')} | "
-            f"{cell('python')} | {cell('node')} | `{out}` |"
-        )
+    # Generate Markdown table
+    md_lines = [
+        "# Benchmark Results",
+        "",
+        f"Generated with `--iters {args.iters} --warmup {args.warmup}`.",
+        "",
+        "Times are in seconds (**median** / min of N runs; lower is better).",
+        "",
+    ]
 
-    Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
-    print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+    # Table header
+    headers = ["Benchmark"] + backends
+    md_lines.append("| " + " | ".join(headers) + " |")
+    md_lines.append("|" + "|".join(["---"] * len(headers)) + "|")
+
+    for bench in selected:
+        row = [bench]
+        b_res = results.get(bench, {})
+        # Find baseline python median for speedup if available
+        py_med = b_res.get("python", {}).get("median")
+
+        for b in backends:
+            if b in b_res:
+                med = b_res[b]["median"]
+                mn = b_res[b]["min"]
+                cell = f"{med:.4f}s (min {mn:.4f}s)"
+                if py_med and b != "python" and med > 0:
+                    ratio = py_med / med
+                    if ratio >= 1.0:
+                        cell += f" *({ratio:.1f}× py)*"
+                    else:
+                        cell += f"*({1/ratio:.1f}× slower)*"
+                row.append(cell)
+            else:
+                row.append("—")
+        md_lines.append("| " + " | ".join(row) + " |")
+
+    md_path = RESULTS / "results.md"
+    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    print(f"Saved Markdown report to {md_path}")
+
     return 0
 
 
