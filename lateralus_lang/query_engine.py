@@ -599,7 +599,7 @@ def parse_lql(lql_string: str) -> LQLStatement:
 
     # Extract ORDER BY
     order_by: list[tuple[str, bool]] = []
-    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE)
+    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE | re.DOTALL)
     if m:
         for part in m.group(1).split(","):
             part = part.strip()
@@ -740,3 +740,4 @@ def get_query_builtins() -> dict:
         "Query":   Query,
         "QueryError": QueryError,
     }
+re.DOTALL
