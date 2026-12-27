@@ -355,20 +355,18 @@ def bench_optimizer(iterations: int = 1000) -> BenchmarkSuite:
 
     suite = BenchmarkSuite("Optimizer")
 
-    source = """
-let x = 2 + 3 * 4
-let y = x * 1
-let z = y + 0
-let unused = 42
-let result = x + y + z
-println(result)
-"""
+    def optimize_workload(opt):
+        opt.optimize_constant("*", 3, 4)
+        opt.optimize_constant("+", 2, 12)
+        opt.optimize_strength("*", "x", 8)
+        opt.optimize_algebraic("+", "y", 0)
+        opt.analyze_inlining("add", 2, ["return a + b"], 1, set())
 
-    for level in [OptLevel.O1, OptLevel.O2, OptLevel.O3]:
+    for level in (OptLevel.O1, OptLevel.O2, OptLevel.O3):
         opt = Optimizer(level)
         suite.add(run_benchmark(
             f"Optimize {level.name}",
-            lambda: opt.optimize(source),
+            lambda: optimize_workload(opt),
             iterations,
         ))
 
@@ -576,12 +574,13 @@ def main():
             print(f"  {name}")
         return
 
-    run_all_benchmarks(
+    results = run_all_benchmarks(
         iterations=args.iterations,
         suites=args.suite,
         output_json=args.json,
     )
+    return int(bool(args.suite) and any(not results[name].results for name in args.suite))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
