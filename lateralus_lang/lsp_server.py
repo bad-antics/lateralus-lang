@@ -441,7 +441,145 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             },
         }
 
+    # Stdlib functions (parsed from stdlib/*.ltl at startup)
+    stdlib = stdlib_hover(word)
+    if stdlib is not None:
+        return stdlib
+
     return None
+
+
+# --- Stdlib hover index -------------------------------------------------
+#
+# Hover for stdlib functions is served from an index parsed out of the
+# stdlib sources themselves — no extra data files.  At startup we scan
+# every stdlib/*.ltl for top-level `fn` declarations, keeping each
+# function's signature text and the first line of its `///` doc comment:
+#
+#     /// Encode a string to base64.
+#     pub fn encode(data: str) -> str { ... }
+#            └─ doc: "Encode a string to base64."
+#            └─ signature: "fn encode(data: str) -> str"
+#
+# 178 stdlib names exist in more than one module (e.g. `build` in
+# aho_corasick / merkle / suffix_array), so the index maps a name to a
+# list of entries and hover renders one section per defining module.
+
+_STDLIB_FN_RE = re.compile(r"^(pub\s+)?(async\s+)?fn\s+(\w+)\s*\(")
+
+
+def _default_stdlib_dir():
+    """Locate the stdlib/ directory shipped with the toolchain."""
+    from pathlib import Path
+    candidate = Path(__file__).resolve().parent.parent / "stdlib"
+    return candidate if candidate.is_dir() else None
+
+
+def _extract_signature(lines: list[str], start: int) -> str:
+    """Reconstruct a one-line signature from the fn declaration at
+    lines[start], accumulating continuation lines (some stdlib
+    signatures wrap) until the opening brace of the body."""
+    text = lines[start].strip()
+    i = start
+    while "{" not in text and i + 1 < len(lines) and i - start < 12:
+        i += 1
+        text += " " + lines[i].strip()
+    text = text.split("{", 1)[0].strip()
+    text = re.sub(r"\s+", " ", text)
+    # Drop the visibility marker for display; keep `async`.
+    text = re.sub(r"^pub\s+", "", text)
+    return text
+
+
+def _extract_doc(lines: list[str], start: int) -> str:
+    """First line of the /// doc block directly above lines[start]."""
+    block: list[str] = []
+    j = start - 1
+    while j >= 0 and lines[j].strip().startswith("///"):
+        block.append(lines[j].strip()[3:].strip())
+        j -= 1
+    if not block:
+        return ""
+    block.reverse()
+    return block[0]
+
+
+def parse_stdlib_source(text: str, module: str) -> list[dict]:
+    """Extract {name, module, signature, doc} for every top-level fn
+    in one stdlib module's source."""
+    lines = text.splitlines()
+    entries: list[dict] = []
+    for i, line in enumerate(lines):
+        if line[:1] in (" ", "\t"):
+            continue  # top-level declarations only
+        m = _STDLIB_FN_RE.match(line)
+        if not m:
+            continue
+        entries.append({
+            "name": m.group(3),
+            "module": module,
+            "signature": _extract_signature(lines, i),
+            "doc": _extract_doc(lines, i),
+        })
+    return entries
+
+
+def build_stdlib_index(stdlib_dir=None) -> dict[str, list[dict]]:
+    """Parse all stdlib/*.ltl into {fn_name: [entry, ...]}.
+
+    Never raises: a missing stdlib directory simply yields an empty
+    index and hover degrades to builtins/keywords only.
+    """
+    from pathlib import Path
+    index: dict[str, list[dict]] = {}
+    root = Path(stdlib_dir) if stdlib_dir is not None \
+        else _default_stdlib_dir()
+    if root is None or not root.is_dir():
+        return index
+    for path in sorted(root.glob("*.ltl")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for entry in parse_stdlib_source(text, path.stem):
+            index.setdefault(entry["name"], []).append(entry)
+    return index
+
+
+_STDLIB_INDEX: Optional[dict] = None
+
+
+def get_stdlib_index() -> dict[str, list[dict]]:
+    """The process-wide stdlib index, built once (at server startup via
+    LateralusLSP.__init__, or lazily on first hover)."""
+    global _STDLIB_INDEX
+    if _STDLIB_INDEX is None:
+        _STDLIB_INDEX = build_stdlib_index()
+    return _STDLIB_INDEX
+
+
+def stdlib_hover(word: str) -> Optional[dict]:
+    """Hover markdown for a stdlib function name, or None."""
+    entries = get_stdlib_index().get(word)
+    if not entries:
+        return None
+    shown = entries[:5]
+    sections: list[str] = []
+    for entry in shown:
+        section = f"```lateralus\n{entry['signature']}\n```"
+        if entry["doc"]:
+            section += f"\n\n{entry['doc']}"
+        section += f"\n\n*stdlib · {entry['module']}*"
+        sections.append(section)
+    if len(entries) > len(shown):
+        rest = ", ".join(e["module"] for e in entries[len(shown):])
+        sections.append(f"*…also defined in: {rest}*")
+    return {
+        "contents": {
+            "kind": "markdown",
+            "value": "\n\n---\n\n".join(sections),
+        },
+    }
 
 
 # --- Document Symbols -------------------------------------------------
@@ -720,6 +858,9 @@ class LateralusLSP:
         self.documents = DocumentManager()
         self.initialized = False
         self.shutdown_requested = False
+        # Startup: parse stdlib/*.ltl once so hover can serve stdlib
+        # signatures + docstrings (see the stdlib hover index above).
+        get_stdlib_index()
 
     def handle_message(self, msg: dict) -> Optional[dict]:
         """Handle an incoming JSON-RPC message."""
