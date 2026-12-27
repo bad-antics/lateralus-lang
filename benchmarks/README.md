@@ -71,3 +71,34 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Stdlib micro-benchmarks
+
+Five micro-benchmarks over the stdlib codec/hash/search modules, added
+under the `benchmark-ingest` bounty (see `BOUNTIES.md`):
+
+| Name                | Workload                                        |
+|---------------------|-------------------------------------------------|
+| stdlib_xxhash       | xxhash64 over 2 MB of generated data            |
+| stdlib_lz4          | LZ4 block compress + decompress round-trip, 4 MB |
+| stdlib_chacha20     | ChaCha20 encrypt 1 MB (RFC 8439)                |
+| stdlib_aho_corasick | Aho-Corasick: 1,000 patterns in ~1 MB of text   |
+| stdlib_radix_sort   | radix_sort_u32 on 100,000 keys                  |
+
+The Lateralus sources (`src/stdlib_*.ltl`) contain `import` lines for the
+stdlib modules they exercise. Because neither the Python codegen nor the
+C99 backend can resolve stdlib imports today, the harness first **combines**
+each source with the modules it imports into a single file under `build/`
+(see `combine_source` in `run_benchmarks.py`) and runs that. Python and
+Node reference implementations live in `reference/stdlib_bench.py` /
+`reference/stdlib_bench.js`; all implementations generate byte-identical
+inputs from the same deterministic generator and must print identical
+output.
+
+    python3 benchmarks/run_benchmarks.py --stdlib --iters 5 --warmup 2
+
+Results are written to `results/stdlib_results.json` and
+`results/stdlib_results.md`. Known limits recorded there: the interpreter
+backend's 60 s per-run cap is exceeded by the LZ4 and ChaCha20 workloads
+(both stdlib modules build output by per-element list concatenation), and
+the C99 backend does not yet compile stdlib type annotations.
