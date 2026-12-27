@@ -1242,6 +1242,10 @@ def main():
     pub_p = sub.add_parser("publish", help="Publish package")
     pub_p.add_argument("--dry-run", action="store_true",
                        help="Show what would be published without uploading")
+    pub_p.add_argument("--registry", default=None,
+                       help="Registry URL (see lateralus_lang.registry)")
+    pub_p.add_argument("--force", action="store_true",
+                       help="Overwrite an existing (immutable) release")
 
     # info
     sub.add_parser("info", help="Show project info")
@@ -1289,6 +1293,22 @@ def main():
         if not manifest_path:
             print("No lateralus.toml found.")
             sys.exit(1)
+        # Registry deps: fetch + verify + unpack into vendor/ + pin.
+        if not args.path and not getattr(args, "git", None):
+            from .registry import RegistryError, add_dependency
+            try:
+                result = add_dependency(
+                    manifest_path.parent, args.package,
+                    spec=args.version,
+                    registry_url=getattr(args, "registry", None),
+                    dev=args.dev,
+                )
+            except RegistryError as exc:
+                print(f"error: {exc}")
+                sys.exit(1)
+            print(f"Added {result['name']}@{result['version']}")
+            print(f"  Integrity: {result['integrity']}")
+            return
         manifest = ProjectManifest.from_file(manifest_path)
         dep = Dependency(
             name=args.package,
@@ -1364,9 +1384,21 @@ def main():
             if len(bundle.files) > 10:
                 print(f"    ... and {len(bundle.files) - 10} more")
         else:
-            print(f"Publishing {bundle.name}@{bundle.version}"
-                  f" to registry.lateralus.dev ...")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            from .registry import RegistryError, publish_package
+            try:
+                result = publish_package(
+                    manifest_path.parent,
+                    registry_url=getattr(args, "registry", None),
+                    force=getattr(args, "force", False),
+                )
+            except RegistryError as exc:
+                print(f"error: {exc}")
+                sys.exit(1)
+            print(f"Published {result['name']}@{result['version']}")
+            print(f"  Registry:  {result['registry']}")
+            print(f"  Tarball:   {result['file']} "
+                  f"({result['size']:,} bytes)")
+            print(f"  SHA-256:   {result['sha256']}")
 
     else:
         parser.print_help()
