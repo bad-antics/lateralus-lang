@@ -1,0 +1,113 @@
+// Trading risk and position sizing — Lateralus port of trading_risk.py
+// (bad-antics/lateralus-lang#3016).
+//
+// Risk is the distance from entry to stop, so a position sized on risk loses
+// at most `risk_amount` when the stop is hit (fees and slippage excluded).
+// Each function returns one value so the numeric core compiles cleanly with
+// `lateralus c` (no lists/strings in the hot path).
+
+fn magnitude(x: float) -> float {
+    if x < 0.0 { return -x }
+    return x
+}
+
+fn risk_amount(equity: float, risk_pct: float) -> float {
+    if equity <= 0.0 { return 0.0 }
+    if risk_pct <= 0.0 { return 0.0 }
+    return equity * risk_pct / 100.0
+}
+
+fn per_unit_risk(entry: float, stop: float) -> float {
+    return magnitude(entry - stop)
+}
+
+fn position_units(equity: float, risk_pct: float, entry: float, stop: float) -> float {
+    let per_unit = per_unit_risk(entry, stop)
+    if per_unit <= 0.0 { return 0.0 }
+    return risk_amount(equity, risk_pct) / per_unit
+}
+
+fn reward_risk(entry: float, stop: float, target: float) -> float {
+    let risk = per_unit_risk(entry, stop)
+    if risk <= 0.0 { return 0.0 }
+    return magnitude(target - entry) / risk
+}
+
+fn notional(equity: float, risk_pct: float, entry: float, stop: float) -> float {
+    return position_units(equity, risk_pct, entry, stop) * entry
+}
+
+fn profit(equity: float, risk_pct: float, entry: float, stop: float, target: float) -> float {
+    return position_units(equity, risk_pct, entry, stop) * magnitude(target - entry)
+}
+
+fn loss(equity: float, risk_pct: float, entry: float, stop: float) -> float {
+    return position_units(equity, risk_pct, entry, stop) * per_unit_risk(entry, stop)
+}
+
+fn breakeven_win_rate(entry: float, stop: float, target: float) -> float {
+    let rr = reward_risk(entry, stop, target)
+    if rr <= 0.0 { return 0.0 }
+    return 1.0 / (1.0 + rr)
+}
+
+fn expectancy(equity: float, risk_pct: float, entry: float, stop: float, target: float, win_rate: float) -> float {
+    let wins = win_rate * profit(equity, risk_pct, entry, stop, target)
+    let losses = (1.0 - win_rate) * loss(equity, risk_pct, entry, stop)
+    return wins - losses
+}
+
+fn r_multiple(entry: float, stop: float, exit_price: float) -> float {
+    let per_unit = per_unit_risk(entry, stop)
+    if per_unit <= 0.0 { return 0.0 }
+    return (exit_price - entry) / per_unit
+}
+
+// Deterministic LCG scenario stream; mirrors simulate() in the Python reference.
+fn simulate_units(n: int, seed: int, equity: float, risk_pct: float) -> float {
+    let state = seed
+    let total = 0.0
+    let i = 0
+    while i < n {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let entry = 50.0 + float(state % 10000) / 100.0
+        let stop = entry - 0.5 - float(state % 300) / 100.0
+        let target = entry + 1.0 + float(state % 500) / 100.0
+        total = total + position_units(equity, risk_pct, entry, stop)
+        i = i + 1
+    }
+    return total
+}
+
+fn simulate_profit(n: int, seed: int, equity: float, risk_pct: float) -> float {
+    let state = seed
+    let total = 0.0
+    let i = 0
+    while i < n {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let entry = 50.0 + float(state % 10000) / 100.0
+        let stop = entry - 0.5 - float(state % 300) / 100.0
+        let target = entry + 1.0 + float(state % 500) / 100.0
+        total = total + profit(equity, risk_pct, entry, stop, target)
+        i = i + 1
+    }
+    return total
+}
+
+fn main() {
+    // Numeric output only: the C backend cannot lower string concatenation,
+    // and this entry point is also the benchmark harness.
+    print(risk_amount(10000.0, 1.0))
+    print(position_units(10000.0, 1.0, 100.0, 95.0))
+    print(notional(10000.0, 1.0, 100.0, 95.0))
+    print(reward_risk(100.0, 95.0, 110.0))
+    print(profit(10000.0, 1.0, 100.0, 95.0, 110.0))
+    print(loss(10000.0, 1.0, 100.0, 95.0))
+    print(breakeven_win_rate(100.0, 95.0, 110.0))
+    print(expectancy(10000.0, 1.0, 100.0, 95.0, 110.0, 0.5))
+    print(r_multiple(100.0, 95.0, 110.0))
+    print(simulate_units(200000, 42, 10000.0, 1.0))
+    print(simulate_profit(200000, 42, 10000.0, 1.0))
+}
+
+main()
