@@ -295,6 +295,16 @@ class TestLQLParser:
         result = lql("SELECT * FROM users ORDER BY salary DESC", context)
         salaries = [r["salary"] for r in result]
         assert salaries == sorted(salaries, reverse=True)
+    def test_lql_order_by_wraps_after_comma(self):
+        # #2981 — a second sort key on its own line must not leak into the
+        # projection; both space- and newline-separated forms must match.
+        context = {"scores": [{"id": 2, "score": 9}, {"id": 1, "score": 9}]}
+        space = lql("SELECT id FROM scores ORDER BY score DESC, id ASC LIMIT 1", context)
+        newline = lql("SELECT id FROM scores ORDER BY score DESC,\n  id ASC LIMIT 1", context)
+        assert space == [{"id": 1}]
+        assert newline == [{"id": 1}]
+        assert space == newline
+
 
     def test_lql_unknown_table(self):
         context = {"users": USERS}
