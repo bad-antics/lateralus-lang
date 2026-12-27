@@ -247,7 +247,10 @@ def _parse_list_literal(s: str) -> list:
     for raw_item in _split_list_items(inner):
         item = raw_item.strip()
         if item.startswith('"') or item.startswith("'"):
-            items.append(item.strip('"\''))
+            if len(item) >= 2 and item[0] in ('"', "'") and item[-1] == item[0]:
+                items.append(item[1:-1])
+            else:
+                items.append(item)
         elif item.lower() in ("true", "yes"):
             items.append(True)
         elif item.lower() in ("false", "no"):
