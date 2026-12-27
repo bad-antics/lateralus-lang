@@ -740,4 +740,3 @@ def get_query_builtins() -> dict:
         "Query":   Query,
         "QueryError": QueryError,
     }
-re.DOTALL
