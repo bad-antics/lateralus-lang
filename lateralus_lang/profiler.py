@@ -233,6 +233,7 @@ class CompilationProfiler:
         @contextlib.contextmanager
         def _timer():
             start = time.perf_counter()
+            try:
                 yield
             finally:
                 elapsed = time.perf_counter() - start
