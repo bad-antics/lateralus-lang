@@ -90,15 +90,45 @@ def check_tree(node):
     return 1 + check_tree(node.left) + check_tree(node.right)
 
 
+def sprinkler_coverage(bed_length, sprays):
+    """Calculate dry, singly watered, and multiply watered lengths.
+
+    Sweep sorted sprinkler endpoints to measure dry, singly watered and
+    multiply watered lengths.  Uses a simple per-cell oracle.
+
+    Args:
+        bed_length: Total length of garden bed
+        sprays: List of [start, end) sprinkler ranges
+
+    Returns:
+        List of [dry, singly, multiply] lengths
+    """
+    cells = [0] * bed_length
+    for start, end in sprays:
+        for i in range(start, end):
+            if 0 <= i < bed_length:
+                cells[i] += 1
+    dry = sum(1 for c in cells if c == 0)
+    singly = sum(1 for c in cells if c == 1)
+    multiply = sum(1 for c in cells if c > 1)
+    return [dry, singly, multiply]
+
+
 BENCHMARKS = {
     "fib": lambda: fib(32),
     "sieve": lambda: sieve(50000),
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "sprinkler": lambda: sprinkler_coverage(12, [[1, 6], [4, 9], [9, 11]]),
 }
 
 
 if __name__ == "__main__":
     name = sys.argv[1] if len(sys.argv) > 1 else "fib"
-    print(BENCHMARKS[name]())
+    result = BENCHMARKS[name]()
+    # Print lists in bracket notation to match Lateralus output format
+    if isinstance(result, list):
+        print("[" + ", ".join(str(x) for x in result) + "]")
+    else:
+        print(result)

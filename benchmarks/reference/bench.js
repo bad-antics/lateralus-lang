@@ -78,12 +78,31 @@ function checkTree(node) {
   return 1 + checkTree(node.left) + checkTree(node.right);
 }
 
+function sprinklerCoverage(bedLength, sprays) {
+  const cells = new Array(bedLength).fill(0);
+  for (const [start, end] of sprays) {
+    for (let i = start; i < end; i++) {
+      if (i >= 0 && i < bedLength) {
+        cells[i]++;
+      }
+    }
+  }
+  let dry = 0, singly = 0, multiply = 0;
+  for (let i = 0; i < bedLength; i++) {
+    if (cells[i] === 0) dry++;
+    else if (cells[i] === 1) singly++;
+    else multiply++;
+  }
+  return [dry, singly, multiply];
+}
+
 const benchmarks = {
   fib: () => fib(32),
   sieve: () => sieve(50000),
   mandelbrot: () => mandelbrot(150, 100, 255),
   nbody: () => nbody(5, 5000),
   binary_trees: () => checkTree(makeTree(12)),
+  sprinkler: () => sprinklerCoverage(12, [[1, 6], [4, 9], [9, 11]]),
 };
 
 const name = process.argv[2] || "fib";
