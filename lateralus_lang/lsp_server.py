@@ -1016,6 +1016,34 @@ class LateralusLSP:
 
         return {"jsonrpc": "2.0", "id": msg_id, "result": actions}
 
+    @staticmethod
+    def _to_utf16_offset(text: str, codepoint_idx: int) -> int:
+        """Convert a Python string index (code points) to UTF-16 code unit offset."""
+        utf16_offset = 0
+        for i, ch in enumerate(text):
+            if i >= codepoint_idx:
+                break
+            if ord(ch) > 0xFFFF:
+                utf16_offset += 2
+            else:
+                utf16_offset += 1
+        return utf16_offset
+
+    @staticmethod
+    def _from_utf16_offset(text: str, utf16_idx: int) -> int:
+        """Convert a UTF-16 code unit offset to Python string index (code points)."""
+        codepoint_idx = 0
+        utf16_count = 0
+        for ch in text:
+            if utf16_count >= utf16_idx:
+                break
+            if ord(ch) > 0xFFFF:
+                utf16_count += 2
+            else:
+                utf16_count += 1
+            codepoint_idx += 1
+        return codepoint_idx
+
     def handle_rename(self, msg_id: int, params: dict) -> dict:
         """Handle textDocument/rename request."""
         uri = params["textDocument"]["uri"]
@@ -1035,10 +1063,13 @@ class LateralusLSP:
         line_text = doc.lines[line_num]
         import re as _re
 
+        # Convert cursor position from UTF-16 to code points
+        col_cp = self._from_utf16_offset(line_text, col)
+
         # Find word boundaries around cursor
         old_name = None
         for m in _re.finditer(r"\b([a-zA-Z_]\w*)\b", line_text):
-            if m.start() <= col <= m.end():
+            if m.start() <= col_cp <= m.end():
                 old_name = m.group(1)
                 break
 
@@ -1049,10 +1080,12 @@ class LateralusLSP:
         edits = []
         for i, ln in enumerate(doc.lines):
             for m in _re.finditer(r"\b" + _re.escape(old_name) + r"\b", ln):
+                start_utf16 = self._to_utf16_offset(ln, m.start())
+                end_utf16 = self._to_utf16_offset(ln, m.end())
                 edits.append({
                     "range": {
-                        "start": {"line": i, "character": m.start()},
-                        "end": {"line": i, "character": m.end()},
+                        "start": {"line": i, "character": start_utf16},
+                        "end": {"line": i, "character": end_utf16},
                     },
                     "newText": new_name,
                 })
@@ -1082,15 +1115,20 @@ class LateralusLSP:
         line_text = doc.lines[line_num]
         import re as _re
 
+        # Convert cursor position from UTF-16 to code points
+        col_cp = self._from_utf16_offset(line_text, col)
+
         for m in _re.finditer(r"\b([a-zA-Z_]\w*)\b", line_text):
-            if m.start() <= col <= m.end():
+            if m.start() <= col_cp <= m.end():
+                start_utf16 = self._to_utf16_offset(line_text, m.start())
+                end_utf16 = self._to_utf16_offset(line_text, m.end())
                 return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "result": {
                         "range": {
-                            "start": {"line": line_num, "character": m.start()},
-                            "end": {"line": line_num, "character": m.end()},
+                            "start": {"line": line_num, "character": start_utf16},
+                            "end": {"line": line_num, "character": end_utf16},
                         },
                         "placeholder": m.group(1),
                     },
