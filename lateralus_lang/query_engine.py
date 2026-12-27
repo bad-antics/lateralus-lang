@@ -367,7 +367,7 @@ class Query:
             if len(self._group_by_keys) == 1:
                 out["_group"] = key_vals[0]
             elif len(self._group_by_keys) > 1:
-                out["_group"] = key_vals
+                out.setdefault("_group", key_vals)
             # Apply aggregations
             for alias, (fn_name, agg_field) in self._aggregations.items():
                 fn = AGG_FUNCTIONS.get(fn_name)
