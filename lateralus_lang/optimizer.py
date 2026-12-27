@@ -512,10 +512,12 @@ def apply_strength_reduction(op: str, left: Any, right: Any) -> Optional[Tuple[s
     Try to apply strength reduction to a binary operation.
     Returns (new_op, new_left, new_right) or None.
     """
-    # x * 0 = 0
-    if op == "*" and right == 0:
-        return ("const", 0, None)
-    if op == "*" and left == 0:
+    # x * 0 = 0 for integer operands.  A float zero cannot replace the
+    # operation without changing IEEE-754 behavior for NaN, infinities,
+    # signed zero, or the result type.
+    if op == "*" and (right == 0 or left == 0):
+        if isinstance(left, float) or isinstance(right, float):
+            return None
         return ("const", 0, None)
 
     # x * 1 = x
