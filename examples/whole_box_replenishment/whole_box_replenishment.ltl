@@ -1,0 +1,149 @@
+// Whole-box replenishment optimizer — Lateralus port of the Python reference
+// (bad-antics/lateralus-lang#3082).
+//
+// Given a demand in whole units and offers (units, price_cents), choose a
+// multiset of boxes covering the demand while minimising, lexicographically:
+//   1. total cost (cents)
+//   2. surplus units (total_units - demand)
+//   3. number of boxes
+// Exact DP over total units; any optimum has total units < demand + max_units.
+
+fn max_list(xs: list) -> int {
+    let m = xs[0]
+    let i = 1
+    while i < len(xs) {
+        if xs[i] > m { m = xs[i] }
+        i = i + 1
+    }
+    return m
+}
+
+fn better(ca: int, sa: int, ka: int, cb: int, sb: int, kb: int) -> bool {
+    if ca < cb { return true }
+    if ca > cb { return false }
+    if sa < sb { return true }
+    if sa > sb { return false }
+    return ka < kb
+}
+
+fn optimize(demand: int, offer_units: list, offer_cents: list) -> list {
+    let n = len(offer_units)
+    let counts = []
+    let i = 0
+    while i < n { counts = counts + [0]; i = i + 1 }
+    if demand <= 0 { return [0, 0, 0, counts] }
+
+    let limit = demand + max_list(offer_units)
+    let inf = 1000000000000
+    let cost = []
+    let cnt = []
+    let prev = []
+    let pick = []
+    let u = 0
+    while u < limit {
+        cost = cost + [inf]
+        cnt = cnt + [0]
+        prev = prev + [-1]
+        pick = pick + [-1]
+        u = u + 1
+    }
+    cost[0] = 0
+
+    let cur = 0
+    while cur < limit {
+        if cost[cur] < inf {
+            let j = 0
+            while j < n {
+                let v = cur + offer_units[j]
+                if v < limit {
+                    let c = cost[cur] + offer_cents[j]
+                    let k = cnt[cur] + 1
+                    if c < cost[v] or (c == cost[v] and k < cnt[v]) {
+                        cost[v] = c
+                        cnt[v] = k
+                        prev[v] = cur
+                        pick[v] = j
+                    }
+                }
+                j = j + 1
+            }
+        }
+        cur = cur + 1
+    }
+
+    let best_u = -1
+    let best_c = inf
+    let best_s = inf
+    let best_k = inf
+    let t = demand
+    while t < limit {
+        if cost[t] < inf {
+            if better(cost[t], t - demand, cnt[t], best_c, best_s, best_k) {
+                best_c = cost[t]
+                best_s = t - demand
+                best_k = cnt[t]
+                best_u = t
+            }
+        }
+        t = t + 1
+    }
+
+    if best_u >= 0 {
+        let walk = best_u
+        while walk > 0 {
+            let oi = pick[walk]
+            counts[oi] = counts[oi] + 1
+            walk = prev[walk]
+        }
+    }
+    return [best_c, best_s, best_k, counts]
+}
+
+@test
+fn test_reference_case() {
+    let r = optimize(17, [5, 10, 12], [3200, 6000, 6900])
+    assert_eq(r[0], 10100)
+    assert_eq(r[1], 0)
+    assert_eq(r[2], 2)
+    assert_eq(r[3], [1, 0, 1])
+}
+
+@test
+fn test_zero_demand() {
+    let r = optimize(0, [5], [3200])
+    assert_eq(r[0], 0)
+    assert_eq(r[1], 0)
+    assert_eq(r[2], 0)
+    assert_eq(r[3], [0])
+}
+
+@test
+fn test_surplus_tie_break() {
+    // equal cost: two 5-packs (10 units) beat 5+6 (11 units, surplus 1)
+    let r = optimize(10, [5, 6], [100, 100])
+    assert_eq(r[0], 200)
+    assert_eq(r[1], 0)
+    assert_eq(r[2], 2)
+    assert_eq(r[3], [2, 0])
+}
+
+@test
+fn test_count_tie_break() {
+    // equal cost and surplus: one 12-pack beats two 6-packs
+    let r = optimize(12, [12, 6], [100, 50])
+    assert_eq(r[0], 100)
+    assert_eq(r[1], 0)
+    assert_eq(r[2], 1)
+    assert_eq(r[3], [1, 0])
+}
+
+fn main() {
+    let r = optimize(17, [5, 10, 12], [3200, 6000, 6900])
+    print("demand=17 offers=[5:3200, 10:6000, 12:6900]")
+    print("cost=" + str(r[0]) + " surplus=" + str(r[1]) + " boxes=" + str(r[2]) + " counts=" + str(r[3]))
+
+    let r2 = optimize(10, [5, 6], [100, 100])
+    print("tie-break demand=10: cost=" + str(r2[0]) + " surplus=" + str(r2[1]) + " boxes=" + str(r2[2]) + " counts=" + str(r2[3]))
+}
+
+main()
