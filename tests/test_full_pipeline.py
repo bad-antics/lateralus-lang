@@ -373,3 +373,46 @@ class TestPreambleIntegration:
         h = ns["sha256"]("test")
         assert len(h) == 64
         assert ns["from_base64"](ns["to_base64"]("hello")) == "hello"
+
+class TestStdlibStatsCorrelationLength:
+    """Regression tests for issue #3008: stdlib.stats correlation accepted
+    unequal sample counts when one series was constant (it returned 0.0 before
+    the length check in covariance). All four mismatched pairs must now raise,
+    while the equal-length constant control stays 0.0."""
+
+    @staticmethod
+    def _compiled_correlation():
+        import math
+        from pathlib import Path
+        from lateralus_lang.compiler import Compiler, Target
+        p = Path(__file__).parent.parent / "stdlib" / "stats.ltl"
+        result = Compiler().compile_source(
+            p.read_text(encoding="utf-8"), filename=str(p), target=Target.PYTHON
+        )
+        assert result.ok, result.errors
+        ns = {"__name__": "stats_probe", "math": math}
+        exec(result.python_src, ns)
+        return ns["correlation"]
+
+    def test_constant_x_unequal_raises(self):
+        import pytest
+        with pytest.raises(ValueError):
+            self._compiled_correlation()([8, 8, 8], [2, 3])
+
+    def test_nonconstant_x_unequal_raises(self):
+        import pytest
+        with pytest.raises(ValueError):
+            self._compiled_correlation()([8, 9, 8], [2, 3])
+
+    def test_constant_y_unequal_raises(self):
+        import pytest
+        with pytest.raises(ValueError):
+            self._compiled_correlation()([2, 3], [8, 8, 8])
+
+    def test_nonconstant_y_unequal_raises(self):
+        import pytest
+        with pytest.raises(ValueError):
+            self._compiled_correlation()([2, 3], [8, 9, 8])
+
+    def test_equal_length_constant_still_zero(self):
+        assert self._compiled_correlation()([8, 8], [2, 3]) == 0.0
