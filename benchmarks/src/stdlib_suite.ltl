@@ -1,0 +1,165 @@
+// ===================================================================
+// benchmarks/src/stdlib_suite.ltl — stdlib micro-benchmarks
+// -------------------------------------------------------------------
+// Bounty: [bounty] benchmark-ingest ($250, BOUNTIES.md).
+//
+// This file is a TEMPLATE. `import xxhash` etc. do not resolve in
+// the current toolchain (the transpiler emits a Python import and
+// dies with ModuleNotFoundError), so run_benchmarks.py builds a
+// COMBINED source file per benchmark: shims for the missing
+// builtins (char_at / bytes_of), then the stdlib module sources
+// (xxhash, lz4, chacha20, aho_corasick, radix_sort) with private
+// helpers renamed per-module (read_u32_le exists in both xxhash
+// and chacha20), then this suite with BENCH / SIZE substituted.
+//
+// Inputs are deterministic and identical in the Python and Node
+// references (benchmarks/reference/stdlib_bench.py / .js):
+// a 4096-byte LCG chunk repeated/truncated to SIZE, a repeated
+// text chunk for aho_corasick, a 1000-key LCG chunk repeated for
+// radix_sort. Each benchmark prints exactly one line; the harness
+// verifies all backends print the identical line before timing.
+// ===================================================================
+
+let BENCH = "xxhash"
+let SIZE = 2097152
+
+fn chunk_bytes(seed: int) -> list {
+    let state = seed & 0x7fffffff
+    let out = []
+    let i = 0
+    while i < 4096 {
+        state = (state * 1103515245 + 12345) & 0x7fffffff
+        out = out + [(state >> 16) & 0xff]
+        i = i + 1
+    }
+    return out
+}
+
+fn make_bytes(n: int, seed: int) -> list {
+    let data = chunk_bytes(seed)
+    while len(data) < n { data = data + data }
+    return slice(data, 0, n)
+}
+
+fn make_text(n: int) -> str {
+    let text = "the quick brown fox pat0042 jumps over the lazy dog pat0777 while lateralus hashes codecs and crypto pat0001 "
+    while len(text) < n { text = text + text }
+    return slice(text, 0, n)
+}
+
+fn make_keys(n: int) -> list {
+    let state = 22222
+    let chunk = []
+    let i = 0
+    while i < 1000 {
+        state = (state * 1664525 + 1013904223) & 0xffffffff
+        chunk = chunk + [state]
+        i = i + 1
+    }
+    let keys = chunk
+    while len(keys) < n { keys = keys + keys }
+    return slice(keys, 0, n)
+}
+
+fn byte_sum(buf: list) -> int {
+    let total = 0
+    let i = 0
+    while i < len(buf) {
+        total = (total + buf[i]) & 0xffffffffffffffff
+        i = i + 1
+    }
+    return total
+}
+
+fn hex8(buf: list) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i = 0
+    while i < 8 {
+        let b = buf[i]
+        out = out + digits[(b >> 4) & 0xf] + digits[b & 0xf]
+        i = i + 1
+    }
+    return out
+}
+
+fn pad4(v: int) -> str {
+    let s = str(v)
+    while len(s) < 4 { s = "0" + s }
+    return s
+}
+
+fn bench_xxhash() {
+    let data = make_bytes(SIZE, 11111)
+    println("xxhash " + str(xxhash_hash64(data, 0)))
+}
+
+fn bench_lz4() {
+    let data = make_bytes(SIZE, 33333)
+    let comp = lz4_compress(data)
+    let decomp = lz4_decompress(comp)
+    let ok = 0
+    if len(decomp) == len(data) {
+        ok = 1
+        let i = 0
+        while i < len(data) {
+            if decomp[i] != data[i] { ok = 0 }
+            i = i + 1
+        }
+    }
+    println("lz4 " + str(len(comp)) + " " + str(byte_sum(decomp)) + " " + str(ok))
+}
+
+fn bench_chacha20() {
+    let data = make_bytes(SIZE, 44444)
+    let key = []
+    let nonce = []
+    let i = 0
+    while i < 32 { key = key + [i]; i = i + 1 }
+    i = 0
+    while i < 12 { nonce = nonce + [i]; i = i + 1 }
+    let enc = chacha20_xor(key, nonce, 1, data)
+    println("chacha20 " + str(byte_sum(enc)) + " " + hex8(enc))
+}
+
+fn bench_aho_corasick() {
+    let patterns = []
+    let i = 0
+    while i < 1000 {
+        patterns = patterns + ["pat" + pad4(i)]
+        i = i + 1
+    }
+    let text = make_text(SIZE)
+    let hits = aho_find_all(aho_build(patterns), text)
+    let pid_sum = 0
+    let end_sum = 0
+    let j = 0
+    while j < len(hits) {
+        pid_sum = pid_sum + hits[j][0]
+        end_sum = end_sum + hits[j][1]
+        j = j + 1
+    }
+    println("aho_corasick " + str(len(hits)) + " " + str(pid_sum) + " " + str(end_sum))
+}
+
+fn bench_radix_sort() {
+    let keys = make_keys(SIZE)
+    let srt = radix_sort_u32(keys)
+    let checksum = 0
+    let i = 0
+    while i < len(srt) {
+        checksum = (checksum + (i + 1) * srt[i]) & 0xffffffffffffffff
+        i = i + 1
+    }
+    println("radix_sort " + str(checksum) + " " + str(srt[0]) + " " + str(srt[len(srt) - 1]))
+}
+
+fn main() {
+    if BENCH == "xxhash" { bench_xxhash() }
+    if BENCH == "lz4" { bench_lz4() }
+    if BENCH == "chacha20" { bench_chacha20() }
+    if BENCH == "aho_corasick" { bench_aho_corasick() }
+    if BENCH == "radix_sort" { bench_radix_sort() }
+}
+
+main()
