@@ -23,6 +23,12 @@ let outputChannel;
 /** @type {vscode.StatusBarItem} */
 let statusBarItem;
 
+/** @type {vscode.StatusBarItem} */
+let runStatusBarItem;
+
+/** @type {import('child_process').ChildProcess | null} */
+let runProcess = null;
+
 /**
  * Find the Python interpreter to use for the LSP server.
  * Checks: 1) config setting, 2) python3, 3) python
@@ -1005,6 +1011,70 @@ function updateStatus(state) {
     statusBarItem.show();
 }
 
+
+// --- Run Current File (status-bar button) ---------------------------------
+//
+// Runs the active .ltl file through `lateralus run <file>` and streams
+// stdout/stderr into the Lateralus OUTPUT pane. The executable can be
+// overridden with the lateralus.executablePath setting.
+
+function updateRunButton() {
+    if (!runStatusBarItem) return;
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document.languageId === "lateralus") {
+        runStatusBarItem.show();
+    } else {
+        runStatusBarItem.hide();
+    }
+}
+
+async function runCurrentFile() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== "lateralus") {
+        vscode.window.showWarningMessage(
+            "Lateralus: open a .ltl file before running.");
+        return;
+    }
+    const document = editor.document;
+    if (document.isUntitled) {
+        vscode.window.showWarningMessage(
+            "Lateralus: save the file before running it.");
+        return;
+    }
+    if (document.isDirty) {
+        await document.save();
+    }
+    if (runProcess) {
+        runProcess.kill();
+        runProcess = null;
+    }
+    const config = vscode.workspace.getConfiguration("lateralus");
+    const executable = config.get("executablePath", "lateralus") || "lateralus";
+    const file = document.uri.fsPath;
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    const cwd = folder ? folder.uri.fsPath : path.dirname(file);
+
+    outputChannel.show(true);
+    outputChannel.appendLine("");
+    outputChannel.appendLine(`$ ${executable} run ${file}`);
+
+    const child = spawn(executable, ["run", file], { cwd });
+    runProcess = child;
+    child.stdout.on("data", (data) => outputChannel.append(data.toString()));
+    child.stderr.on("data", (data) => outputChannel.append(data.toString()));
+    child.on("error", (err) => {
+        if (runProcess === child) runProcess = null;
+        outputChannel.appendLine(
+            `[lateralus] could not start '${executable}': ${err.message}`);
+        outputChannel.appendLine(
+            "[lateralus] install Lateralus or set lateralus.executablePath.");
+    });
+    child.on("close", (code) => {
+        if (runProcess === child) runProcess = null;
+        outputChannel.appendLine(`[lateralus] exited with code ${code}`);
+    });
+}
+
 // --- Extension Lifecycle --------------------------------------------------
 
 function activate(context) {
@@ -1015,6 +1085,16 @@ function activate(context) {
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "lateralus.restartServer";
     context.subscriptions.push(statusBarItem);
+
+    // Status-bar Run button: `lateralus run <current file>` -> OUTPUT pane
+    runStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+    runStatusBarItem.text = "$(play) Run LTL";
+    runStatusBarItem.tooltip = "Run current file with lateralus run (output in the Lateralus OUTPUT pane)";
+    runStatusBarItem.command = "lateralus.runFile";
+    context.subscriptions.push(runStatusBarItem);
+    context.subscriptions.push(
+        vscode.window.onDidChangeActiveTextEditor(updateRunButton));
+    updateRunButton();
 
     // Diagnostics collection
     diagnosticCollection = vscode.languages.createDiagnosticCollection("lateralus");
@@ -1093,6 +1173,7 @@ function activate(context) {
             stopServer();
             setTimeout(startServer, 500);
         }),
+        vscode.commands.registerCommand("lateralus.runFile", runCurrentFile),
         vscode.commands.registerCommand("lateralus.showOutput", () => {
             outputChannel.show();
         }),
@@ -1164,8 +1245,10 @@ function stopServer() {
 
 function deactivate() {
     stopServer();
+    if (runProcess) runProcess.kill();
     if (outputChannel) outputChannel.dispose();
     if (statusBarItem) statusBarItem.dispose();
+    if (runStatusBarItem) runStatusBarItem.dispose();
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, _test: { runCurrentFile, updateRunButton } };
