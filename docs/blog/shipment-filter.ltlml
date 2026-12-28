@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Which shipments need a call?</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "Which shipments need a call?"
+author: piaofeimoxia
+date: 2026-12-28
+abstract: Filter a dictionary-encoded status column and keep the original row numbers.
+---
+
+A dispatcher needs to call customers whose shipments are held or returned. The status column arrives already encoded. Can we get the row numbers without decoding every status?
+
+## Work through five shipments
+
+For this example, pass `["sent", "held", "sent", "returned", "held"]` to `encode` in `stdlib/dict_encoding.ltl`. The first appearance of each status determines its ID. Apply the call rule to each dictionary entry once.
+
+```text
+ID          0       1       2
+dictionary  sent    held    returned
+mask        false   true    true
+```
+
+Now look up each row's ID in the mask. Row 3 has ID 2, so it needs a call. Row 4 has ID 1 again. Keep both occurrences of ID 1 because they belong to different shipments.
+
+```text
+row         0       1       2       3       4
+indices     0       1       0       2       1
+call?       no      yes     no      yes     yes
+```
+
+## Keep the mask with its dictionary
+
+```ltl
+fn needs_call(status: str) -> bool {
+    return status == "held" || status == "returned"
+}
+
+fn call_rows(batch: map) -> list {
+    let labels = batch["dictionary"]
+    let ids = batch["indices"]
+    let mask = []
+    let i = 0
+    while i < len(labels) {
+        mask = mask + [needs_call(labels[i])]
+        i = i + 1
+    }
+
+    let rows = []
+    i = 0
+    while i < len(ids) {
+        if mask[ids[i]] {
+            rows = rows + [i]
+        }
+        i = i + 1
+    }
+    return rows
+}
+```
+
+The next batch starts with `"held"`. ID 0 now means a call is due. Reusing the first mask would select precisely the wrong rows. Build a fresh mask whenever the dictionary changes.
+
+This saves repeated rule evaluations on an encoded column with many repeated labels. You still read every ID. For a single pass over raw strings, a direct scan avoids building a dictionary and mask.
+
+## Run the example
+
+From the repository root, paste this block into Python 3.10 or later. It joins the module and `examples/shipment_filter.ltl` in a temporary file so the example calls the module's own `encode` function. The child process gets the checkout on its Python path so it can load the runtime without a global install.
+
+```python
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as folder:
+    source = Path(folder) / "shipments.ltl"
+    files = [Path("stdlib/dict_encoding.ltl"), Path("examples/shipment_filter.ltl")]
+    source.write_text("\n".join(f.read_text(encoding="utf-8") for f in files), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-m", "lateralus_lang", "run", str(source)],
+        env=dict(os.environ, PYTHONPATH=str(Path.cwd())),
+        check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(result.stdout, end="")
+    assert result.stdout.splitlines() == ["[1, 3, 4]", "[0, 2]", "[]"]
+```
+
+Expected zero-based rows for the five shipments, then `["held", "sent", "held"]`, then an empty batch:
+
+```text
+[1, 3, 4]
+[0, 2]
+[]
+```
+
+The example also scans the original strings and prints `FAIL` on any disagreement. Try changing the rule to include only returns. The first result should become `[3]` and the second should be empty. Update both sets of expected rows to match the new rule.
+  </script>
+  <script src="../ltlml.js"></script>
+</body>
+</html>
