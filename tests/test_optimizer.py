@@ -386,20 +386,28 @@ class TestAlgebraicSimplification:
         assert r == ("identity", "x")
 
     def test_and_true(self):
-        r = apply_algebraic_simplification("and", "x", True)
-        assert r == ("identity", "x")
+        r = apply_algebraic_simplification("and", True, True)
+        assert r == ("identity", True)
 
     def test_and_false(self):
-        r = apply_algebraic_simplification("and", "x", False)
+        r = apply_algebraic_simplification("and", True, False)
         assert r == ("const", False)
 
     def test_or_true(self):
-        r = apply_algebraic_simplification("or", "x", True)
+        r = apply_algebraic_simplification("or", False, True)
         assert r == ("const", True)
 
     def test_or_false(self):
-        r = apply_algebraic_simplification("or", "x", False)
-        assert r == ("identity", "x")
+        r = apply_algebraic_simplification("or", False, False)
+        assert r == ("identity", False)
+
+    def test_non_boolean_operands_decline_boolean_identities(self):
+        # `and`/`or` return an operand, so these identities only hold for
+        # known Boolean left operands (issue #3142).
+        assert apply_algebraic_simplification("and", "x", True) is None
+        assert apply_algebraic_simplification("and", "x", False) is None
+        assert apply_algebraic_simplification("or", "x", True) is None
+        assert apply_algebraic_simplification("or", "x", False) is None
 
     def test_no_simplification(self):
         r = apply_algebraic_simplification("+", "x", "y", same_operand=False)
