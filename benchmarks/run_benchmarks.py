@@ -186,3 +186,11 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+# ISBN-13/ISSN check-digit validator and ISBN-10 to ISBN-13 conversion
+isbn13 = '9780306406157'
+isbn10 = '0306406152'
+
+print('ISBN-13 validation:', validate_isbn13(isbn13))
+print('ISBN-10 validation:', validate_isbn10(isbn10))
+print('ISBN-10 to ISBN-13 conversion:', isbn10_to_isbn13(isbn10))
