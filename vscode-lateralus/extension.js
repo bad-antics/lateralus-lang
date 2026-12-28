@@ -13,6 +13,7 @@ const vscode = require("vscode");
 const { spawn } = require("child_process");
 const path = require("path");
 const net = require("net");
+const { createRunCurrentFile } = require("./run-current-file");
 
 /** @type {import('child_process').ChildProcess | null} */
 let serverProcess = null;
@@ -22,6 +23,9 @@ let outputChannel;
 
 /** @type {vscode.StatusBarItem} */
 let statusBarItem;
+
+/** @type {vscode.StatusBarItem} */
+let runStatusBarItem;
 
 /**
  * Find the Python interpreter to use for the LSP server.
@@ -984,6 +988,15 @@ function convertSelectionRange(sr) {
 
 // --- Status Bar -----------------------------------------------------------
 
+function updateRunButton(editor) {
+    const document = editor && editor.document;
+    if (document && document.languageId === "lateralus" && document.uri.scheme === "file") {
+        runStatusBarItem.show();
+    } else {
+        runStatusBarItem.hide();
+    }
+}
+
 function updateStatus(state) {
     switch (state) {
         case "running":
@@ -1015,6 +1028,16 @@ function activate(context) {
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "lateralus.restartServer";
     context.subscriptions.push(statusBarItem);
+
+    runStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+    runStatusBarItem.text = "$(play) Run Lateralus";
+    runStatusBarItem.tooltip = "Run the current Lateralus file";
+    runStatusBarItem.command = "lateralus.runCurrentFile";
+    context.subscriptions.push(
+        runStatusBarItem,
+        vscode.window.onDidChangeActiveTextEditor(updateRunButton)
+    );
+    updateRunButton(vscode.window.activeTextEditor);
 
     // Diagnostics collection
     diagnosticCollection = vscode.languages.createDiagnosticCollection("lateralus");
@@ -1088,6 +1111,13 @@ function activate(context) {
 
     // Commands
     context.subscriptions.push(
+        vscode.commands.registerCommand("lateralus.runCurrentFile", createRunCurrentFile({
+            vscode,
+            spawn,
+            findPython,
+            findLateralusModule,
+            outputChannel,
+        })),
         vscode.commands.registerCommand("lateralus.restartServer", () => {
             outputChannel.appendLine("[lateralus] Restarting server...");
             stopServer();
