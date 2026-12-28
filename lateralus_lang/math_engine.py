@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import statistics
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -701,6 +702,9 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     if n != len(y):
         raise ValueError("x and y must have same length")
     mx, my = mean(x), mean(y)
+    if math.isinf(my) and all(map(math.isfinite, y)):
+        # The sum can overflow even when the mean is representable.
+        my = statistics.mean(y)
     ss_xx = sum((xi - mx) ** 2 for xi in x)
     ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
     if ss_xx == 0:
