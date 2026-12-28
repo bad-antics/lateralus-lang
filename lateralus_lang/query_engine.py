@@ -519,10 +519,15 @@ def _parse_condition(expr: str) -> Predicate:
         return lambda r, fn=f: _get_field(r, fn) is None
 
     # LIKE (simple glob-style)
-    m = re.match(r'(\w+)\s+LIKE\s+[\'"](.+)[\'"]', expr, re.IGNORECASE)
+    m = re.match(r'(\w+)\s+LIKE\s+[\'"](.*)[\'"]', expr, re.IGNORECASE)
     if m:
         f = m.group(1)
-        pattern = m.group(2).replace("%", ".*").replace("_", ".")
+        pattern = m.group(2)
+        if pattern == "":
+            # An empty pattern matches the empty string exactly (not null,
+            # a missing field, zero, False or a newline).
+            return lambda r, fn=f: _get_field(r, fn) == ""
+        pattern = pattern.replace("%", ".*").replace("_", ".")
         regex = re.compile(f"^{pattern}$", re.IGNORECASE)
         return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
 
