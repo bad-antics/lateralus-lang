@@ -289,7 +289,7 @@ class TestNumericalMethods:
 
     def test_bisection_exact_root_after_budget(self):
         # The final midpoint can still be an exact root after the loop budget.
-        result = bisection(lambda x: x - 1.0, 0.0, 2.0, max_iter=1)
+        result = bisection(lambda x: x - 1.0, 0.0, 4.0, max_iter=1)
         assert result == pytest.approx(1.0)
 
     def test_bisection_raises_on_nonconvergence(self):
