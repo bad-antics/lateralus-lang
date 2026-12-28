@@ -71,3 +71,6 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+### 新增海岸线长度计算脚本
+- `coastline_length.ltl`: 计算给定地形类别的海岸线长度。
