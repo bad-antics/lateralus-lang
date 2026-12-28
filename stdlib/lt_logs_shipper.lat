@@ -1,0 +1,107 @@
+---
+--- lt-logs-shipper: High-throughput log shipping and aggregation module
+--- Part of the Lateralus standard library (stdlib).
+---
+
+module std::lt_logs_shipper
+
+use std::async
+use std::net::socket
+use std::time::Duration
+
+record LogRecord {
+    timestamp: Int,
+    severity: String,
+    source: String,
+    message: String,
+    metadata: Map<String, String>
+}
+
+record ShipperConfig {
+    endpoint: String,
+    batch_size: Int,
+    flush_interval_ms: Int,
+    max_retries: Int,
+    backpressure_limit: Int
+}
+
+resource LogShipper {
+    config: ShipperConfig,
+    buffer: List<LogRecord>,
+    is_active: Bool
+}
+
+--- Create a new LogShipper instance with the specified configuration
+fn create_shipper(config: ShipperConfig) -> Result<LogShipper, String> {
+    if config.batch_size <= 0 {
+        return Error("batch_size must be greater than zero")
+    }
+    if config.endpoint == "" {
+        return Error("endpoint cannot be empty")
+    }
+
+    Ok(LogShipper {
+        config: config,
+        buffer: [],
+        is_active: true
+    })
+}
+
+--- Enqueue a log record into the shipper's buffer, triggering a flush if batch size is reached
+fn ship(shipper: LogShipper, record: LogRecord) -> Result<Bool, String> {
+    if not shipper.is_active {
+        return Error("shipper is inactive")
+    }
+
+    let current_len = list_len(shipper.buffer)
+    if current_len >= shipper.config.backpressure_limit {
+        return Error("backpressure limit reached: buffer full")
+    }
+
+    list_push(shipper.buffer, record)
+
+    if current_len + 1 >= shipper.config.batch_size {
+        return flush(shipper)
+    }
+
+    Ok(true)
+}
+
+--- Flush the current buffer to the configured remote ingestion endpoint
+fn flush(shipper: LogShipper) -> Result<Bool, String> {
+    let count = list_len(shipper.buffer)
+    if count == 0 {
+        return Ok(true)
+    }
+
+    let batch = shipper.buffer
+    shipper.buffer = []
+
+    let mut attempt = 0
+    let mut success = false
+
+    while attempt < shipper.config.max_retries and not success {
+        let send_result = socket::post_json(shipper.config.endpoint, batch)
+        match send_result {
+            Ok(_) => {
+                success = true
+            }
+            Err(err) => {
+                attempt = attempt + 1
+                async::sleep(Duration::from_millis(100 * attempt))
+            }
+        }
+    }
+
+    if not success {
+        return Error("failed to flush log batch after max retries")
+    }
+
+    Ok(true)
+}
+
+--- Gracefully shutdown the shipper by flushing remaining records
+fn close(shipper: LogShipper) -> Result<Bool, String> {
+    shipper.is_active = false
+    flush(shipper)
+}
