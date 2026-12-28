@@ -161,3 +161,7 @@ MIT — see LICENSE for details.
 <p align="center">
   <sub>Made with care at <a href="https://lateralus.dev">lateralus.dev</a></sub>
 </p>
+
+### Leibniz-Gregory series pi computation
+- **Python Reference**: `examples/ports/leibniz_pi/pi_leibniz.py`
+- **Lateralus Port**: `examples/ports/leibniz_pi/pi_leibniz.ltl`
