@@ -319,8 +319,15 @@ class Query:
         return rows
 
     def first(self) -> Optional[Record]:
-        results = self.limit(1).execute()
-        return results[0] if results else None
+        previous_limit = self._limit_val
+        if previous_limit is not None and previous_limit <= 0:
+            return None
+        try:
+            self._limit_val = 1 if previous_limit is None else min(previous_limit, 1)
+            results = self.execute()
+            return results[0] if results else None
+        finally:
+            self._limit_val = previous_limit
 
     def one_or_none(self) -> Optional[Record]:
         results = self.execute()
