@@ -1,0 +1,177 @@
+// Advent of Code 2024 · Day 12 · Garden Groups
+// Compute fence price = sum of area * perimeter for each region.
+// Part 1: standard perimeter (counts each exposed side).
+// Part 2: count sides (corners) instead of perimeter edges.
+
+let SAMPLE = "RRRRIICCFF\nRRRRIICCCF\nVVRRRCCFFF\nVVRCCCJFFF\nVVVVCJJCFE\nVVIVCCJJEE\nVVIIICJJEE\nMIIIIIJJEE\nMIIISIJEEE\nMMMISSJEEE"
+
+fn parse(text: str) -> list {
+    let grid = []
+    let lines = str_split(text, "\n")
+    let i = 0
+    while i < len(lines) {
+        let line = str_trim(lines[i])
+        if len(line) > 0 {
+            let row = []
+            let j = 0
+            while j < len(line) {
+                row = row + [slice(line, j, j + 1)]
+                j = j + 1
+            }
+            grid = grid + [row]
+        }
+        i = i + 1
+    }
+    return grid
+}
+
+fn region_price(grid: list, sr: int, sc: int, visited: dict, use_sides: bool) -> int {
+    let h = len(grid)
+    let w = len(grid[0])
+    let plant = grid[sr][sc]
+    let dr = [-1, 0, 1, 0]
+    let dc = [0, 1, 0, -1]
+    // BFS to find all cells in region
+    let region = []
+    let queue = [str(sr) + "," + str(sc)]
+    let qi = 0
+    visited[str(sr) + "," + str(sc)] = 1
+    while qi < len(queue) {
+        let cell = queue[qi]
+        qi = qi + 1
+        let parts = str_split(cell, ",")
+        let r = int(parts[0])
+        let c = int(parts[1])
+        region = region + [cell]
+        let d = 0
+        while d < 4 {
+            let nr = r + dr[d]
+            let nc = c + dc[d]
+            if nr >= 0 && nr < h && nc >= 0 && nc < w && grid[nr][nc] == plant {
+                let key = str(nr) + "," + str(nc)
+                if !contains(visited, key) {
+                    visited[key] = 1
+                    queue = queue + [key]
+                }
+            }
+            d = d + 1
+        }
+    }
+    let area = len(region)
+    let perimeter = 0
+    let r = 0
+    while r < len(region) {
+        let cell = region[r]
+        let parts = str_split(cell, ",")
+        let rr = int(parts[0])
+        let cc = int(parts[1])
+        let d = 0
+        while d < 4 {
+            let nr = rr + dr[d]
+            let nc = cc + dc[d]
+            if nr < 0 || nr >= h || nc < 0 || nc >= w || grid[nr][nc] != plant {
+                perimeter = perimeter + 1
+            }
+            d = d + 1
+        }
+        r = r + 1
+    }
+    if !use_sides { return area * perimeter }
+    // Part 2: count sides (number of straight edge segments)
+    // A side is a maximal contiguous set of exposed edges in the same direction
+    // Count corners: for each cell, count convex + concave corners
+    let sides = 0
+    let r2 = 0
+    while r2 < len(region) {
+        let cell = region[r2]
+        let parts = str_split(cell, ",")
+        let rr = int(parts[0])
+        let cc = int(parts[1])
+        // check each corner: NW, NE, SW, SE
+        // convex corner: both adjacent edges exposed, diagonal not in region
+        // concave corner: both adjacent edges in region, diagonal not in region
+        let n = grid[rr-1][cc] == plant  // north
+        let s = grid[rr+1][cc] == plant  // south
+        let e = grid[rr][cc+1] == plant  // east
+        let w = grid[rr][cc-1] == plant  // west
+        // need bounds checking
+        let n_ok = rr-1 >= 0 && rr-1 < h
+        let s_ok = rr+1 >= 0 && rr+1 < h
+        let e_ok = cc+1 >= 0 && cc+1 < w
+        let w_ok = cc-1 >= 0 && cc-1 < w
+        let nv = n_ok && grid[rr-1][cc] == plant
+        let sv = s_ok && grid[rr+1][cc] == plant
+        let ev = e_ok && grid[rr][cc+1] == plant
+        let wv = w_ok && grid[rr][cc-1] == plant
+        let nw = n_ok && w_ok && grid[rr-1][cc-1] == plant
+        let ne = n_ok && e_ok && grid[rr-1][cc+1] == plant
+        let sw = s_ok && w_ok && grid[rr+1][cc-1] == plant
+        let se = s_ok && e_ok && grid[rr+1][cc+1] == plant
+        // convex corners
+        if !nv && !ev { sides = sides + 1 }  // NE
+        if !ev && !sv { sides = sides + 1 }  // SE
+        if !sv && !wv { sides = sides + 1 }  // SW
+        if !wv && !nv { sides = sides + 1 }  // NW
+        // concave corners
+        if nv && ev && !ne { sides = sides + 1 }
+        if ev && sv && !se { sides = sides + 1 }
+        if sv && wv && !sw { sides = sides + 1 }
+        if wv && nv && !nw { sides = sides + 1 }
+        r2 = r2 + 1
+    }
+    return area * sides
+}
+
+fn part1(text: str) -> int {
+    let grid = parse(text)
+    let h = len(grid)
+    let w = len(grid[0])
+    let visited = {}
+    let total = 0
+    let r = 0
+    while r < h {
+        let c = 0
+        while c < w {
+            let key = str(r) + "," + str(c)
+            if !contains(visited, key) {
+                total = total + region_price(grid, r, c, visited, false)
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return total
+}
+
+fn part2(text: str) -> int {
+    let grid = parse(text)
+    let h = len(grid)
+    let w = len(grid[0])
+    let visited = {}
+    let total = 0
+    let r = 0
+    while r < h {
+        let c = 0
+        while c < w {
+            let key = str(r) + "," + str(c)
+            if !contains(visited, key) {
+                total = total + region_price(grid, r, c, visited, true)
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return total
+}
+
+@test
+fn test_part1() {
+    assert_eq(part1(SAMPLE), 1930)
+}
+
+fn main() {
+    print("Day 12 Part 1: " + str(part1(SAMPLE)))
+    print("Day 12 Part 2: " + str(part2(SAMPLE)))
+}
+
+main()
