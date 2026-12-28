@@ -501,7 +501,7 @@ def _parse_condition(expr: str) -> Predicate:
             return lambda r, l=lhs, o=op_fn, rv=rhs_val: o(_get_field(r, l), rv)
 
     # IN operator
-    m = re.match(r'(\w+)\s+IN\s+\((.+)\)', expr, re.IGNORECASE)
+    m = re.match(r'(\w+(?:\.\w+)*)\s+IN\s+\((.+)\)', expr, re.IGNORECASE)
     if m:
         field_name = m.group(1)
         vals = [_parse_literal(v.strip()) for v in m.group(2).split(",")]
@@ -518,225 +518,96 @@ def _parse_condition(expr: str) -> Predicate:
         f = m.group(1)
         return lambda r, fn=f: _get_field(r, fn) is None
 
-    # LIKE (simple glob-style)
-    m = re.match(r'(\w+)\s+LIKE\s+[\'"](.+)[\'"]', expr, re.IGNORECASE)
-    if m:
-        f = m.group(1)
-        pattern = m.group(2).replace("%", ".*").replace("_", ".")
-        regex = re.compile(f"^{pattern}$", re.IGNORECASE)
-        return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
-
-    # Truthy field reference
-    return lambda r, fn=expr: bool(_get_field(r, fn))
+    # Fallback: truthiness of field or computed expression
+    return lambda r, e=expr: bool(_get_field(r, e))
 
 
-def _parse_literal(s: str) -> Any:
-    """Parse a literal value from a string."""
-    s = s.strip()
-    if s.lower() == "null" or s.lower() == "none":
-        return None
-    if s.lower() == "true":
+def _parse_literal(val_str: str) -> Any:
+    val_str = val_str.strip()
+    # String literals
+    if (val_str.startswith("'") and val_str.endswith("'")) or \
+       (val_str.startswith('"') and val_str.endswith('"')):
+        return val_str[1:-1]
+    # Booleans / None
+    if val_str.lower() == "true":
         return True
-    if s.lower() == "false":
+    if val_str.lower() == "false":
         return False
-    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
-        return s[1:-1]
+    if val_str.lower() in ("null", "none"):
+        return None
+    # Numbers
     try:
-        return int(s)
+        if "." in val_str:
+            return float(val_str)
+        return int(val_str)
     except ValueError:
         pass
-    try:
-        return float(s)
-    except ValueError:
-        pass
-    return s
+    # Fallback: treat as string if unquoted, or field reference
+    return val_str
 
 
 # ---------------------------------------------------------------------------
-# LQL string parser — parses "SELECT ... FROM ... WHERE ... ORDER BY ... LIMIT ..."
-# ---------------------------------------------------------------------------
-
-@dataclass
-class LQLStatement:
-    columns: list[str]
-    source_name: str
-    where_clause: Optional[str] = None
-    group_by: list[str] = field(default_factory=list)
-    order_by: list[tuple[str, bool]] = field(default_factory=list)
-    limit: Optional[int] = None
-    offset: int = 0
-    distinct: bool = False
-
-
-def parse_lql(lql_string: str) -> LQLStatement:
-    """
-    Parse a LQL query string into a structured statement.
-
-    Syntax:
-        SELECT [DISTINCT] col1, col2, ...
-        FROM   source_name
-        WHERE  condition
-        GROUP BY col1, col2
-        ORDER BY col1 [DESC], col2 [ASC]
-        LIMIT  n
-        OFFSET n
-    """
-    s = lql_string.strip()
-
-    # Extract LIMIT
-    limit = None
-    m = re.search(r'\bLIMIT\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        limit = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract OFFSET
-    offset = 0
-    m = re.search(r'\bOFFSET\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        offset = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract ORDER BY
-    order_by: list[tuple[str, bool]] = []
-    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        for part in m.group(1).split(","):
-            part = part.strip()
-            desc = part.upper().endswith(" DESC")
-            key = re.sub(r'\s+(ASC|DESC)$', '', part, flags=re.IGNORECASE).strip()
-            order_by.append((key, desc))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract GROUP BY
-    group_by: list[str] = []
-    m = re.search(r'\bGROUP\s+BY\s+(.+?)(?=\bWHERE\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        group_by = [k.strip() for k in m.group(1).split(",")]
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract WHERE
-    where_clause = None
-    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        where_clause = m.group(1).strip()
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract FROM
-    source_name = ""
-    m = re.search(r'\bFROM\s+(\w+)', s, re.IGNORECASE)
-    if m:
-        source_name = m.group(1)
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract SELECT [DISTINCT] columns
-    distinct = False
-    m = re.match(r'\s*SELECT\s+', s, re.IGNORECASE)
-    if m:
-        s = s[m.end():]
-    if s.upper().startswith("DISTINCT "):
-        distinct = True
-        s = s[9:]
-    columns_str = s.strip()
-    if columns_str == "*":
-        columns: list[str] = []
-    else:
-        columns = [c.strip() for c in columns_str.split(",")]
-
-    return LQLStatement(
-        columns=columns,
-        source_name=source_name,
-        where_clause=where_clause,
-        group_by=group_by,
-        order_by=order_by,
-        limit=limit,
-        offset=offset,
-        distinct=distinct,
-    )
-
-
-def lql(query_string: str, context: Optional[dict[str, Collection]] = None) -> Collection:
-    """
-    Execute a LQL query string against a context of named collections.
-
-    Example:
-        users = [{"name": "alice", "age": 30}, {"name": "bob", "age": 17}]
-        result = lql("SELECT name FROM users WHERE age >= 18", {"users": users})
-    """
-    stmt = parse_lql(query_string)
-    ctx = context or {}
-
-    source = ctx.get(stmt.source_name, [])
-
-    q = Query().from_(source)
-
-    if stmt.where_clause:
-        # Normalize SQL-style single = to == for equality comparisons
-        normalized = re.sub(r'(?<![!<>=])=(?!=)', '==', stmt.where_clause)
-        q = q.where(normalized)
-
-    if stmt.group_by:
-        q = q.group_by(*stmt.group_by)
-
-    for col in (stmt.columns or []):
-        # Detect aggregations like "COUNT(*) AS total"
-        m = re.match(r'(\w+)\((\w+|\*)\)\s+AS\s+(\w+)', col, re.IGNORECASE)
-        if m:
-            fn, field, alias = m.group(1), m.group(2), m.group(3)
-            q = q.aggregate(alias, fn, field)
-
-    for key, desc in stmt.order_by:
-        q = q.order_by(key, descending=desc)
-
-    if stmt.distinct:
-        q = q.distinct()
-
-    if stmt.offset:
-        q = q.offset(stmt.offset)
-
-    if stmt.limit is not None:
-        q = q.limit(stmt.limit)
-
-    if stmt.columns and stmt.columns != ["*"]:
-        plain_cols = [c for c in stmt.columns if not re.search(r'\(', c)]
-        if plain_cols:
-            q = q.select(*plain_cols)
-
-    return q.execute()
-
-
-# ---------------------------------------------------------------------------
-# Convenience factory
-# ---------------------------------------------------------------------------
-
-def select(*columns: str) -> Query:
-    """Start a fluent query with column selection."""
-    return Query().select(*columns)
-
-
-def from_(source: Iterable[Any]) -> Query:
-    """Start a fluent query from a data source."""
-    return Query().from_(source)
-
-
-# ---------------------------------------------------------------------------
-# Error
+# LQL top-level entry point
 # ---------------------------------------------------------------------------
 
 class QueryError(Exception):
-    """Raised when a LQL query cannot be executed."""
+    pass
 
 
-# ---------------------------------------------------------------------------
-# LATERALUS runtime builtins — these get injected by engines.py
-# ---------------------------------------------------------------------------
+def lql(query_str: str, context: Optional[dict[str, Collection]] = None) -> Collection:
+    """
+    Execute an LQL string query over a context dictionary of collections.
 
-def get_query_builtins() -> dict:
-    """Return builtins for the LATERALUS runtime."""
-    return {
-        "lql":     lql,
-        "select":  select,
-        "from_":   from_,
-        "Query":   Query,
-        "QueryError": QueryError,
-    }
+    Example:
+        lql("SELECT name FROM users WHERE age > 18", {"users": users})
+    """
+    context = context or {}
+    query_str = query_str.strip()
+
+    # Simple regex-based LQL parser
+    # SELECT cols FROM table [WHERE ...] [ORDER BY ...] [LIMIT ...] [OFFSET ...]
+    select_match = re.match(r'SELECT\s+(.+?)\s+FROM\s+(\w+)', query_str, re.IGNORECASE)
+    if not select_match:
+        raise QueryError(f"Invalid LQL query syntax: {query_str!r}")
+
+    cols_str = select_match.group(1).strip()
+    table_name = select_match.group(2).strip()
+
+    if table_name not in context:
+        raise QueryError(f"Unknown table/collection: {table_name!r}")
+
+    q = Query().from_(context[table_name])
+
+    # Columns
+    if cols_str != "*":
+        cols = [c.strip() for c in cols_str.split(",")]
+        q.select(*cols)
+
+    # WHERE
+    where_match = re.search(r'\bWHERE\b\s+(.+?)(?=\bORDER\s+BY\b|\bLIMIT\b|\bOFFSET\b|$)', query_str, re.IGNORECASE)
+    if where_match:
+        q.where(where_match.group(1).strip())
+
+    # ORDER BY
+    order_match = re.search(r'\bORDER\s+BY\b\s+(.+?)(?=\bLIMIT\b|\bOFFSET\b|$)', query_str, re.IGNORECASE)
+    if order_match:
+        order_str = order_match.group(1).strip()
+        desc = False
+        if order_str.upper().endswith(" DESC"):
+            desc = True
+            order_str = order_str[:-5].strip()
+        elif order_str.upper().endswith(" ASC"):
+            order_str = order_str[:-4].strip()
+        q.order_by(order_str, descending=desc)
+
+    # LIMIT
+    limit_match = re.search(r'\bLIMIT\b\s+(\d+)', query_str, re.IGNORECASE)
+    if limit_match:
+        q.limit(int(limit_match.group(1)))
+
+    # OFFSET
+    offset_match = re.search(r'\bOFFSET\b\s+(\d+)', query_str, re.IGNORECASE)
+    if offset_match:
+        q.offset(int(offset_match.group(1)))
+
+    return q.execute()
