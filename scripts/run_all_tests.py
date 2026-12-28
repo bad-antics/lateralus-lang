@@ -138,8 +138,12 @@ def run_pytest(paths: list[str], verbose: bool = False) -> dict:
             if m:
                 errors = int(m.group(1))
 
+    status = "passed" if result.returncode == 0 else "failed"
+    if result.returncode != 0 and failed == 0 and errors == 0:
+        errors = 1
+
     return {
-        "status": "passed" if result.returncode == 0 else "failed",
+        "status": status,
         "returncode": result.returncode,
         "passed": passed,
         "failed": failed,
@@ -180,30 +184,37 @@ def print_report(results: dict, suite_name: str):
     total_errors = 0
     total_duration = 0
 
-    for name, result in results.items():
-        if isinstance(result, dict) and "status" in result:
-            status = result["status"]
-            passed = result.get("passed", 0)
-            failed = result.get("failed", 0)
-            errors = result.get("errors", 0)
-            duration = result.get("duration", 0)
+    def accumulate(res_dict):
+        nonlocal total_passed, total_failed, total_errors, total_duration
+        for name, result in res_dict.items():
+            if isinstance(result, dict):
+                if "status" in result:
+                    status = result["status"]
+                    passed = result.get("passed", 0)
+                    failed = result.get("failed", 0)
+                    errors = result.get("errors", 0)
+                    duration = result.get("duration", 0)
 
-            total_passed += passed
-            total_failed += failed
-            total_errors += errors
-            total_duration += duration
+                    total_passed += passed
+                    total_failed += failed
+                    total_errors += errors
+                    total_duration += duration
 
-            display_name = SUITES.get(name, {}).get("name", name)
-            if status == "passed":
-                icon = "PASS"
-            elif status == "skipped":
-                icon = "SKIP"
-            else:
-                icon = "FAIL"
+                    display_name = SUITES.get(name, {}).get("name", name)
+                    if status == "passed":
+                        icon = "PASS"
+                    elif status == "skipped":
+                        icon = "SKIP"
+                    else:
+                        icon = "FAIL"
 
-            print(f"  {icon:4} {display_name:<30} "
-                  f"{passed:3d} passed, {failed:2d} failed "
-                  f"({duration:.1f}s)")
+                    print(f"  {icon:4} {display_name:<30} "
+                          f"{passed:3d} passed, {failed:2d} failed "
+                          f"({duration:.1f}s)")
+                else:
+                    accumulate(result)
+
+    accumulate(results)
 
     print(f"  {'='*60}")
     print(f"  Total: {total_passed} passed, {total_failed} failed, "
@@ -250,12 +261,21 @@ def main():
     else:
         print_report(results, args.suite)
 
-    # Exit with error if any failures
-    has_failures = any(
-        r.get("failed", 0) > 0 or r.get("errors", 0) > 0
-        for r in results.values()
-        if isinstance(r, dict) and "status" in r
-    )
+    # Check for any failures across results (handling nested composite suites)
+    def has_any_failures(res_dict) -> bool:
+        for r in res_dict.values():
+            if isinstance(r, dict):
+                if "status" in r:
+                    if r["status"] != "passed" and r["status"] != "skipped":
+                        return True
+                    if r.get("failed", 0) > 0 or r.get("errors", 0) > 0:
+                        return True
+                else:
+                    if has_any_failures(r):
+                        return True
+        return False
+
+    has_failures = has_any_failures(results)
     sys.exit(1 if has_failures else 0)
 
 
