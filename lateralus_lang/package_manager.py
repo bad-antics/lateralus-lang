@@ -1211,11 +1211,18 @@ def main():
 
     # add
     add_p = sub.add_parser("add", help="Add a dependency")
-    add_p.add_argument("package")
-    add_p.add_argument("--version", default="*")
+    add_p.add_argument("package", help="Package name, optionally name@version-spec")
+    add_p.add_argument("--version", default=None)
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry", default=None,
+                       help="Registry URL or local directory")
+    add_p.add_argument("--vendor-dir", default="vendor")
+    add_p.add_argument("--sha256", default=None,
+                       help="Expected SHA-256 pin for the tarball")
+    add_p.add_argument("--force", action="store_true",
+                       help="Accept a changed SHA-256 pin vs the lock file")
 
     # remove
     rm_p = sub.add_parser("remove", help="Remove a dependency")
@@ -1241,7 +1248,11 @@ def main():
     # publish
     pub_p = sub.add_parser("publish", help="Publish package")
     pub_p.add_argument("--dry-run", action="store_true",
-                       help="Show what would be published without uploading")
+                       help="Pack and report the SHA-256 pin without uploading")
+    pub_p.add_argument("--registry", default=None,
+                       help="Registry URL or local directory")
+    pub_p.add_argument("--out", default=None,
+                       help="Also write the packed tarball to this file")
 
     # info
     sub.add_parser("info", help="Show project info")
@@ -1285,23 +1296,43 @@ def main():
         print(f"Installed {len(lock.entries)} dependencies.")
 
     elif args.command == "add":
-        manifest_path = _find_manifest()
-        if not manifest_path:
-            print("No lateralus.toml found.")
-            sys.exit(1)
-        manifest = ProjectManifest.from_file(manifest_path)
-        dep = Dependency(
-            name=args.package,
-            version=args.version,
-            path=args.path,
-            git=getattr(args, "git", None),
-        )
-        if args.dev:
-            manifest.dev_dependencies[args.package] = dep
+        # --path/--git: manifest-only, as before.  Otherwise fetch
+        # from the static registry into vendor/ (registry.py).
+        if args.path or getattr(args, "git", None):
+            manifest_path = _find_manifest()
+            if not manifest_path:
+                print("No lateralus.toml found.")
+                sys.exit(1)
+            manifest = ProjectManifest.from_file(manifest_path)
+            dep = Dependency(
+                name=args.package,
+                version=args.version or "*",
+                path=args.path,
+                git=getattr(args, "git", None),
+            )
+            if args.dev:
+                manifest.dev_dependencies[args.package] = dep
+            else:
+                manifest.dependencies[args.package] = dep
+            manifest.save(manifest_path)
+            print(f"Added {args.package}@{dep.version}")
         else:
-            manifest.dependencies[args.package] = dep
-        manifest.save(manifest_path)
-        print(f"Added {args.package}@{args.version}")
+            from .registry import RegistryError, add_package
+            try:
+                result = add_package(
+                    args.package, Path.cwd(),
+                    registry_url=getattr(args, "registry", None),
+                    version_spec=args.version,
+                    vendor_dir=getattr(args, "vendor_dir", "vendor"),
+                    expected_sha256=getattr(args, "sha256", None),
+                    force=getattr(args, "force", False),
+                )
+            except RegistryError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(f"Added {result.name}@{result.version}"
+                  f" -> {result.vendor_path}")
+            print(f"  sha256: {result.sha256}")
 
     elif args.command == "remove":
         manifest_path = _find_manifest()
@@ -1348,25 +1379,30 @@ def main():
             sys.exit(1)
 
     elif args.command == "publish":
-        manifest_path = _find_manifest()
-        if not manifest_path:
-            print("No lateralus.toml found.")
+        from .registry import RegistryError, publish
+        try:
+            result = publish(
+                Path.cwd(),
+                registry_url=getattr(args, "registry", None),
+                dry_run=getattr(args, "dry_run", False),
+                out=(Path(args.out) if getattr(args, "out", None) else None),
+            )
+        except RegistryError as exc:
+            print(f"error: {exc}", file=sys.stderr)
             sys.exit(1)
-        manifest = ProjectManifest.from_file(manifest_path)
-        bundle = PackageBundle.create(manifest_path.parent, manifest)
-        if getattr(args, "dry_run", False):
-            print(f"Would publish {bundle.name}@{bundle.version}")
-            print(f"  Files: {len(bundle.files)}")
-            print(f"  Size:  {bundle.size:,} bytes")
-            print(f"  Integrity: {bundle.integrity}")
-            for f in bundle.files[:10]:
+        verb = "Would publish" if result.dry_run else "Published"
+        if result.already_published:
+            verb = "Already published (identical bytes)"
+        print(f"{verb} {result.name}@{result.version} -> {result.registry}")
+        print(f"  Tarball: {result.tarball}")
+        print(f"  Files:   {len(result.files)}")
+        print(f"  Size:    {result.size:,} bytes")
+        print(f"  SHA-256: {result.sha256}")
+        if result.dry_run:
+            for f in result.files[:10]:
                 print(f"    {f}")
-            if len(bundle.files) > 10:
-                print(f"    ... and {len(bundle.files) - 10} more")
-        else:
-            print(f"Publishing {bundle.name}@{bundle.version}"
-                  f" to registry.lateralus.dev ...")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            if len(result.files) > 10:
+                print(f"    ... and {len(result.files) - 10} more")
 
     else:
         parser.print_help()
