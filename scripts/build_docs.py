@@ -66,19 +66,22 @@ def build_docs(output_dir: Path = None):
 
             full_html = render_ltlml(source)
 
-            # Inject nav bar after <body...>
+            # Inject nav bar after <body...>. Pages nested below the output
+            # root need one "../" per directory level so their navigation
+            # resolves to the generated top-level pages.
+            nav_prefix = "../" * (len(rel.parts) - 1)
             nav_html = (
                 '\n<nav style="margin-bottom:2rem;padding:1rem;'
                 'background:#16213e;border-radius:8px">'
-                '<a href="index.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{nav_prefix}index.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Home</a>'
-                '<a href="tutorial.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{nav_prefix}tutorial.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Tutorial</a>'
-                '<a href="language-spec.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{nav_prefix}language-spec.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Spec</a>'
-                '<a href="architecture.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{nav_prefix}architecture.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Architecture</a>'
-                '<a href="quick-reference.html" style="color:#e94560;'
+                f'<a href="{nav_prefix}quick-reference.html" style="color:#e94560;'
                 'text-decoration:none">Reference</a>'
                 '</nav>\n'
             )
