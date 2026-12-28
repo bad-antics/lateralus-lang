@@ -71,3 +71,9 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Tile Estimator
+
+A Python script to estimate the number of tiles needed for a given set of rows, reusing offcuts where possible.
+
+- `tile_estimator.py`: The Python script for tile estimation.
