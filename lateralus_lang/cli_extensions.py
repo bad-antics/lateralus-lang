@@ -16,6 +16,7 @@ These can be wired into __main__.py's argparse setup.
 from __future__ import annotations
 
 import os
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -164,10 +165,15 @@ def cmd_bench(args) -> int:
         print(f"Error: File not found: {input_path}", file=sys.stderr)
         return 1
 
-    iterations = args.iterations or 10
-    source = input_path.read_text(encoding="utf-8")
+    iterations = 10 if args.iterations is None else args.iterations
+    if iterations < 1:
+        print("Error: Iterations must be at least 1.", file=sys.stderr)
+        return 1
 
-    times = []
+    source = input_path.read_text(encoding="utf-8")
+    verbose = bool(getattr(args, "verbose", False))
+
+    times: list[float] = []
     print(f"Benchmarking: {input_path}")
     print(f"Iterations: {iterations}")
     print()
@@ -176,14 +182,24 @@ def cmd_bench(args) -> int:
         start = time.perf_counter_ns()
         try:
             compiler = Compiler()
-            compiler.compile(source, target=Target.PYTHON)
+            result = compiler.run_source(
+                source, filename=str(input_path), target=Target.PYTHON
+            )
+            if not result.ok:
+                err_msg = (
+                    "; ".join(err.message for err in result.errors)
+                    if result.errors
+                    else f"exit code {result.exit_code}"
+                )
+                print(f"  Run {i+1}: ERROR - {err_msg}", file=sys.stderr)
+                continue
         except Exception as e:
             print(f"  Run {i+1}: ERROR - {e}", file=sys.stderr)
             continue
         elapsed_ns = time.perf_counter_ns() - start
         elapsed_ms = elapsed_ns / 1_000_000
         times.append(elapsed_ms)
-        if args.verbose:
+        if verbose:
             print(f"  Run {i+1}: {elapsed_ms:.3f} ms")
 
     if not times:
@@ -193,7 +209,7 @@ def cmd_bench(args) -> int:
     avg = sum(times) / len(times)
     mn = min(times)
     mx = max(times)
-    med = sorted(times)[len(times) // 2]
+    med = statistics.median(times)
 
     print()
     print(f"Results ({len(times)} successful runs):")

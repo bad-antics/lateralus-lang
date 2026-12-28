@@ -4,6 +4,7 @@ tests/test_cli_extensions.py — Tests for CLI extension commands
 from types import SimpleNamespace
 
 from lateralus_lang.cli_extensions import (
+    cmd_bench,
     cmd_compile,
     cmd_decompile,
     cmd_doc,
@@ -208,6 +209,100 @@ class TestCmdHash:
         args = SimpleNamespace(file="/nonexistent/file.txt", string=None, algorithm="sha256")
         result = cmd_hash(args)
         assert result == 1
+
+
+class TestCmdBench:
+    def test_bench_success_reproducer(self, tmp_path, capsys):
+        src = tmp_path / "bench_min.ltl"
+        src.write_text("fn main() { return 1 }\n", encoding="utf-8")
+
+        args = SimpleNamespace(file=str(src), iterations=2, verbose=True)
+        result = cmd_bench(args)
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert captured.err == ""
+        assert "Results (2 successful runs):" in captured.out
+        assert "Run 1:" in captured.out
+        assert "Run 2:" in captured.out
+        assert "Average :" in captured.out
+        assert "Median  :" in captured.out
+        assert "Min     :" in captured.out
+        assert "Max     :" in captured.out
+        assert "Total   :" in captured.out
+
+    def test_bench_sample_ltl(self, tmp_path):
+        src = tmp_path / "sample.ltl"
+        src.write_text(SAMPLE_LTL, encoding="utf-8")
+
+        args = SimpleNamespace(file=str(src), iterations=2, verbose=False)
+        result = cmd_bench(args)
+        assert result == 0
+
+    def test_bench_missing_file(self, capsys):
+        args = SimpleNamespace(file="/nonexistent/bench.ltl", iterations=2, verbose=False)
+        result = cmd_bench(args)
+        captured = capsys.readouterr()
+
+        assert result == 1
+        assert "Error: File not found:" in captured.err
+
+    def test_bench_invalid_source_fails(self, tmp_path, capsys):
+        src = tmp_path / "broken.ltl"
+        src.write_text("fn main( { @@@ invalid\n", encoding="utf-8")
+
+        args = SimpleNamespace(file=str(src), iterations=2, verbose=False)
+        result = cmd_bench(args)
+        captured = capsys.readouterr()
+
+        assert result == 1
+        assert "ERROR -" in captured.err
+        assert "All runs failed." in captured.err
+
+    def test_bench_invalid_iterations(self, tmp_path, capsys):
+        src = tmp_path / "iter.ltl"
+        src.write_text("fn main() { return 1 }\n", encoding="utf-8")
+
+        for bad_n in (0, -3):
+            args = SimpleNamespace(file=str(src), iterations=bad_n, verbose=False)
+            assert cmd_bench(args) == 1
+            captured = capsys.readouterr()
+            assert "Error: Iterations must be at least 1." in captured.err
+
+    def test_bench_even_runs_true_median(self, tmp_path, monkeypatch, capsys):
+        import lateralus_lang.cli_extensions as cli_ext
+        from lateralus_lang.compiler import CompileResult, Compiler, Target
+
+        src = tmp_path / "median.ltl"
+        src.write_text("fn main() { return 1 }\n", encoding="utf-8")
+
+        # Simulated elapsed durations: 4.0, 1.0, 3.0, 2.0 ms -> true median 2.500 ms
+        ticks = iter([
+            0, 4_000_000,
+            10_000_000, 11_000_000,
+            20_000_000, 23_000_000,
+            30_000_000, 32_000_000,
+        ])
+        monkeypatch.setattr(cli_ext.time, "perf_counter_ns", lambda: next(ticks))
+        monkeypatch.setattr(
+            Compiler,
+            "run_source",
+            lambda self, source, filename="<source>", target=Target.PYTHON: CompileResult(
+                ok=True, target=target, source_file=filename
+            ),
+        )
+
+        args = SimpleNamespace(file=str(src), iterations=4, verbose=False)
+        result = cmd_bench(args)
+        captured = capsys.readouterr()
+
+        assert result == 0
+        assert "Results (4 successful runs):" in captured.out
+        assert "Average : 2.500 ms" in captured.out
+        assert "Median  : 2.500 ms" in captured.out
+        assert "Min     : 1.000 ms" in captured.out
+        assert "Max     : 4.000 ms" in captured.out
+        assert "Total   : 10.000 ms" in captured.out
 
 
 class TestRegisterSubcommands:
