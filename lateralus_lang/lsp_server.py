@@ -11,11 +11,13 @@ Zed, and any LSP-compliant editor.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -27,6 +29,68 @@ except Exception:          # pragma: no cover – graceful degradation
     _HAS_COMPILER = False
 
 log = logging.getLogger("lateralus-lsp")
+
+
+# --- stdlib hover index ----------------------------------------------
+# The stdlib is plain Lateralus source, so signatures and the first doc
+# line can be read straight from stdlib/*.ltl at startup. No extra data
+# files, nothing to keep in sync by hand.
+
+_STDLIB_HOVER_MAX_DEFS = 3  # more than this and the tooltip stops being readable
+
+_STDLIB_FN_RE = re.compile(
+    r"^\s*(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*([^\s{]+))?"
+)
+
+
+def _stdlib_dir() -> Optional[Path]:
+    for base in (Path(__file__).resolve().parent.parent, Path.cwd()):
+        candidate = base / "stdlib"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def stdlib_index() -> dict[str, list[dict[str, str]]]:
+    """Map stdlib function name -> every definition, in file order.
+
+    A name can be defined more than once (for example ``binary_search`` in
+    two stdlib modules), so the value is a list: hover shows all of them
+    rather than silently picking one.
+    """
+    index: dict[str, list[dict[str, str]]] = {}
+    root = _stdlib_dir()
+    if root is None:
+        return index
+    for path in sorted(root.glob("*.ltl")):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        doc: list[str] = []
+        for raw in lines:
+            stripped = raw.strip()
+            if stripped.startswith("///"):
+                doc.append(stripped[3:].strip())
+                continue
+            match = _STDLIB_FN_RE.match(raw)
+            if match:
+                name, params, ret = match.group(1), match.group(2).strip(), match.group(3)
+                signature = f"fn {name}({params})"
+                if ret:
+                    signature += f" -> {ret}"
+                summary = next((line for line in doc if line), "")
+                index.setdefault(name, []).append({
+                    "signature": signature,
+                    "summary": summary,
+                    "module": path.stem,
+                })
+                doc = []
+                continue
+            if stripped and not stripped.startswith("//"):
+                doc = []
+    return index
 
 
 # --- JSON-RPC Protocol ------------------------------------------------
@@ -413,6 +477,23 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": f"```lateralus\n{info['detail']}\n```\n\n{info['doc']}",
             },
         }
+
+    # Check stdlib functions (signature + first doc line, from stdlib/*.ltl)
+    stdlib_entries = stdlib_index().get(word)
+    if stdlib_entries:
+        shown = stdlib_entries[:_STDLIB_HOVER_MAX_DEFS]
+        parts = []
+        for entry in shown:
+            block = f"```lateralus\n{entry['signature']}\n```"
+            if entry["summary"]:
+                block += f"\n\n{entry['summary']}"
+            block += f"\n\n*stdlib/{entry['module']}.ltl*"
+            parts.append(block)
+        remaining = stdlib_entries[len(shown):]
+        if remaining:
+            modules = ", ".join(f"stdlib/{e['module']}.ltl" for e in remaining)
+            parts.append(f"*{len(remaining)} more definition(s): {modules}*")
+        return {"contents": {"kind": "markdown", "value": "\n\n---\n\n".join(parts)}}
 
     # Check keywords
     keyword_docs = {
