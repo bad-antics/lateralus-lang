@@ -535,3 +535,165 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+# --- Stdlib hover signatures ([bounty] lsp-hover-signatures) -----------
+
+from lateralus_lang.lsp_server import (
+    find_stdlib_dir,
+    load_stdlib_index,
+    lookup_stdlib,
+    parse_stdlib_source,
+)
+
+
+def _index_from(tmp_path, modules):
+    for name, source in modules.items():
+        (tmp_path / f"{name}.ltl").write_text(source)
+    return load_stdlib_index(str(tmp_path))
+
+
+class TestStdlibHover:
+    def test_parse_signature_and_docstring(self):
+        fns = parse_stdlib_source(
+            "/// Encode a string to base64.\n"
+            "/// Second line is not shown.\n"
+            "pub fn encode(data: str) -> str {\n    return data\n}\n",
+            "base64",
+        )
+        assert len(fns) == 1
+        assert fns[0].signature == "pub fn encode(data: str) -> str"
+        assert fns[0].doc == "Encode a string to base64."
+        assert fns[0].module == "base64"
+        assert fns[0].is_public
+
+    def test_parse_multiline_and_generic_signature(self):
+        fns = parse_stdlib_source(
+            "/// Publish a message.\n"
+            "pub fn publish(topic: str, qos: int,\n"
+            "               retain: bool) -> list {\n}\n"
+            "pub fn get(key: str) -> Option<str> {\n}\n",
+            "mqtt5",
+        )
+        assert fns[0].signature == (
+            "pub fn publish(topic: str, qos: int, retain: bool) -> list"
+        )
+        assert fns[1].signature == "pub fn get(key: str) -> Option<str>"
+
+    def test_parse_plain_comment_fallback_and_no_doc(self):
+        fns = parse_stdlib_source(
+            "// Compute the thing.\n"
+            "pub fn thing(x: int) -> int { return x }\n"
+            "\n"
+            "pub fn undocumented() -> int { return 1 }\n",
+            "demo",
+        )
+        assert fns[0].doc == "Compute the thing."
+        assert fns[0].signature == "pub fn thing(x: int) -> int"
+        assert fns[1].doc == ""
+
+    def test_hover_shows_signature_and_first_doc_line(self, tmp_path):
+        index = _index_from(tmp_path, {
+            "base64": "/// Encode a string to base64.\n"
+                      "pub fn encode(data: str) -> str {\n}\n",
+        })
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "let s = encode(x)")
+        hover = get_hover(doc, 0, 10, index)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert "pub fn encode(data: str) -> str" in value
+        assert "Encode a string to base64." in value
+        assert "stdlib/base64.ltl" in value
+
+    def test_hover_qualified_name_narrows_duplicates(self, tmp_path):
+        index = _index_from(tmp_path, {
+            "base64": "/// Encode to base64.\n"
+                      "pub fn encode(data: str) -> str {\n}\n",
+            "hex": "/// Encode to hex.\n"
+                   "pub fn encode(data: list) -> str {\n}\n",
+        })
+        bare = TextDocument("file:///t.ltl", "lateralus", 1, "encode(x)")
+        value = get_hover(bare, 0, 2, index)["contents"]["value"]
+        assert "2 stdlib modules" in value
+        assert "Encode to base64." in value
+        assert "Encode to hex." in value
+
+        qualified = TextDocument(
+            "file:///t.ltl", "lateralus", 1, "let s = hex.encode(x)")
+        value = get_hover(qualified, 0, 13, index)["contents"]["value"]
+        assert "pub fn encode(data: list) -> str" in value
+        assert "Encode to hex." in value
+        assert "base64" not in value
+
+        # Hovering the module part resolves the same function.
+        value = get_hover(qualified, 0, 9, index)["contents"]["value"]
+        assert "Encode to hex." in value
+
+    def test_hover_unknown_and_builtin_unchanged(self, tmp_path):
+        index = _index_from(tmp_path, {
+            "demo": "pub fn thing() -> int { return 1 }\n",
+        })
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "xyz123(1)")
+        assert get_hover(doc, 0, 3, index) is None
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "println(42)")
+        assert "println" in get_hover(doc, 0, 3, index)["contents"]["value"]
+
+    def test_public_wins_over_private_helper(self, tmp_path):
+        index = _index_from(tmp_path, {
+            "a": "fn helper(x: int) -> int { return x }\n",
+            "b": "/// Public helper.\n"
+                 "pub fn helper(x: str) -> str { return x }\n",
+        })
+        candidates = lookup_stdlib("helper", index=index)
+        assert [c.module for c in candidates] == ["b"]
+
+    def test_signature_help_stdlib(self, tmp_path):
+        index = _index_from(tmp_path, {
+            "hash": "/// FNV-1a 32-bit hash of a string.\n"
+                    "pub fn fnv1a_32(data: str) -> int {\n}\n",
+        })
+        doc = TextDocument(
+            "file:///t.ltl", "lateralus", 1, "let h = fnv1a_32(")
+        sig = get_signature_help(doc, 0, 17, index)
+        assert sig is not None
+        assert sig["signatures"][0]["label"] == (
+            "pub fn fnv1a_32(data: str) -> int"
+        )
+        assert "FNV-1a" in sig["signatures"][0]["documentation"]
+
+    def test_server_parses_stdlib_at_startup(self, tmp_path):
+        (tmp_path / "demo.ltl").write_text(
+            "/// Demo function.\npub fn demo_fn() -> int { return 1 }\n")
+        server = LateralusLSP(stdlib_dir=str(tmp_path))
+        assert "demo_fn" in server.stdlib_index
+        server.handle_message({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {
+                "uri": "file:///t.ltl", "languageId": "lateralus",
+                "version": 1, "text": "demo_fn()",
+            }},
+        })
+        resp = server.handle_message({
+            "jsonrpc": "2.0", "id": 7, "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": "file:///t.ltl"},
+                       "position": {"line": 0, "character": 2}},
+        })
+        value = resp["result"]["contents"]["value"]
+        assert "pub fn demo_fn() -> int" in value
+        assert "Demo function." in value
+
+    def test_missing_stdlib_dir_is_empty_index(self, tmp_path):
+        assert load_stdlib_index(str(tmp_path / "nope")) == {}
+
+    def test_real_stdlib_index_smoke(self):
+        # In a repo checkout the real stdlib/ is found relative to the
+        # package; outside one this is a no-op rather than a failure.
+        if find_stdlib_dir() is None:
+            return
+        index = load_stdlib_index()
+        assert len(index) > 500
+        encode = lookup_stdlib("encode", "base64", index)
+        assert encode and "fn encode" in encode[0].signature
+        fnv = lookup_stdlib("fnv1a_32", "hash", index)
+        assert fnv and fnv[0].doc.startswith("FNV-1a")
