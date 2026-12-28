@@ -167,6 +167,15 @@ class ConfigSchema:
         for section_name, section_schema in self._sections.items():
             section_data = config.get(section_name, {})
 
+            # Reject undeclared keys unless the section allows extras.
+            if not section_schema.allow_extra:
+                for extra_key in section_data:
+                    if extra_key not in section_schema.fields:
+                        errors.append(
+                            f"[{section_name}] Unknown field '{extra_key}' "
+                            f"(allow_extra=False)"
+                        )
+
             for field_name, field_schema in section_schema.fields.items():
                 if field_name not in section_data:
                     if field_schema.required:
