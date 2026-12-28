@@ -128,6 +128,35 @@ class TestUnusedImport:
         issues = [i for i in result.issues if i.rule == "unused-import"]
         assert len(issues) == 0
 
+    def test_aliased_import_used_no_flag(self):
+        """import a.b as m used via the alias m should not be flagged."""
+        src = "import stdlib.math as m\n\nfn main() {\n    println(m.sqrt(9))\n}"
+        result = self.linter.lint(src, "alias.ltl")
+        issues = [i for i in result.issues if i.rule == "unused-import"]
+        assert len(issues) == 0
+
+    def test_aliased_import_unused_flagged(self):
+        """An alias that is never referenced should still be flagged."""
+        src = "import stdlib.math as m\n\nfn main() {\n    println(42)\n}"
+        result = self.linter.lint(src, "alias.ltl")
+        issues = [i for i in result.issues if i.rule == "unused-import"]
+        assert len(issues) == 1
+        assert "stdlib.math" in issues[0].message
+
+    def test_from_import_alias_used_no_flag(self):
+        """from x import y as z used through z should not be flagged."""
+        src = "from stdlib.math import PI as pi\n\nfn main() {\n    println(pi)\n}"
+        result = self.linter.lint(src, "alias.ltl")
+        issues = [i for i in result.issues if i.rule == "unused-import"]
+        assert len(issues) == 0
+
+    def test_alias_requires_word_boundary(self):
+        """A different identifier starting with the alias must not count as a use."""
+        src = "import stdlib.math as m\n\nfn main() {\n    let m2 = 1\n    println(m2)\n}"
+        result = self.linter.lint(src, "alias.ltl")
+        issues = [i for i in result.issues if i.rule == "unused-import"]
+        assert len(issues) == 1
+
     def test_severity_is_warning(self):
         """Unused import should be a WARNING."""
         src = "import strings\n\nfn main() {\n    println(42)\n}"
