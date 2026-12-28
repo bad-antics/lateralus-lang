@@ -147,95 +147,46 @@ codegen in some contexts. Use `chr(123)`, `chr(125)`, `chr(91)`, `chr(93)`,
 
 ---
 
-## 6. CLI greeter (3 min)
+## 6. CSV reconciliation (5 min)
 
-Save as `greet.ltl`:
-
-```ltl
-fn greet(name: str, loud: bool) -> str {
-    let msg = "hello, " + name
-    if loud { return msg + "!" }
-    return msg
-}
-
-println(greet("antics", true))
-println(greet("world", false))
-```
-
-Run: `python3 -m lateralus_lang run greet.ltl` →
-
-```
-hello, antics!
-hello, world
-```
-
----
-
-## 7. CSV summariser (4 min)
-
-Lateralus has no built-in CSV module here, but splitting text is one loop. Save as
-`csv_sum.ltl`:
+Real-world CSVs often contain commas inside quoted fields (e.g., "Station, Name").
+Save as `turnstile_reconcile.ltl`:
 
 ```ltl
-let DATA = "name,score\nalice,42\nbob,17\ncarol,73\ndave,8"
+// Input: "Station,Entries,Exits"
+let DATA = "\"14th St, Union Sq\",100,200\n\"Grand Central\",500,600"
 
-fn split_lines(s: str) -> list {
-    let out = []
-    let buf = ""
+fn parse_csv_line(line: str) -> list {
+    let out = []; let buf = ""; let in_quotes = [0]
     let i = 0
-    while i < len(s) {
-        let c = slice(s, i, i + 1)
-        if c == "\n" { out = out + [buf]; buf = "" }
+    while i < len(line) {
+        let c = slice(line, i, i + 1)
+        if c == chr(34) { in_quotes[0] = 1 - in_quotes[0] }
+        else if c == "," && in_quotes[0] == 0 { out = out + [buf]; buf = "" }
         else { buf = buf + c }
         i = i + 1
     }
-    if len(buf) > 0 { out = out + [buf] }
-    return out
+    return out + [buf]
 }
 
-fn split_comma(s: str) -> list {
-    let out = []
-    let buf = ""
-    let i = 0
-    while i < len(s) {
-        let c = slice(s, i, i + 1)
-        if c == "," { out = out + [buf]; buf = "" }
-        else { buf = buf + c }
-        i = i + 1
-    }
-    out = out + [buf]
-    return out
+let lines = ["\"14th St, Union Sq\",100,200", "\"Grand Central\",500,600"]
+let mut total_entries = 0
+let i = 0
+while i < len(lines) {
+    let row = parse_csv_line(lines[i])
+    total_entries = total_entries + int(row[1])
+    i = i + 1
 }
 
-let lines = split_lines(DATA)
-let mut total = 0
-let mut n = 0
-let mut row = 1                      // skip header
-while row < len(lines) {
-    let cells = split_comma(lines[row])
-    total = total + int(cells[1])
-    n = n + 1
-    row = row + 1
-}
-
-println("rows: " + str(n))
-println("sum:  " + str(total))
-println("avg:  " + str(total / n))
+// @test: total_entries == 600
+println("Total entries: " + str(total_entries))
 ```
 
-Output:
-
-```
-rows: 4
-sum:  140
-avg:  35.0
-```
-
-You now have a generic loader for any line-oriented dataset.
+This handles quoted fields by toggling an `in_quotes` state flag, ensuring commas inside names don't trigger splits.
 
 ---
 
-## 8. A tiny parser (5 min)
+## 7. A tiny parser (5 min)
 
 Recursive-descent parsers are the hardest thing most beginners write. Lateralus
 keeps them readable by holding parser state in a list-cell.
@@ -302,7 +253,7 @@ standard library uses.
 
 ---
 
-## 9. Real search: BM25 in 60 lines (5 min)
+## 8. Real search: BM25 in 60 lines (5 min)
 
 The Wave 11 stdlib module [`stdlib/ranking.ltl`](../stdlib/ranking.ltl) ships
 BM25, TF-IDF, and cosine similarity. The end-to-end demo is
@@ -324,7 +275,7 @@ That's a real search engine in pure Lateralus, no FFI.
 
 ---
 
-## 10. Where to go next (2 min)
+## 9. Where to go next (2 min)
 
 - **[CHEATSHEET.md](../CHEATSHEET.md)** — every syntactic form on one page.
 - **[`stdlib/`](../stdlib/)** — 139 modules: crypto, parquet, search, graphs,
