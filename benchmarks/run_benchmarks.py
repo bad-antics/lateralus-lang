@@ -186,3 +186,19 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+import subprocess
+import time
+
+# Run Python benchmark
+start_time = time.time()
+subprocess.run(['python', 'benchmarks/reference/fine_calculator.py'])
+python_time = time.time() - start_time
+print(f'Python benchmark time: {python_time} seconds')
+
+# Run Lateralus benchmark
+start_time = time.time()
+subprocess.run(['lateralus', 'c', 'benchmarks/src/fine_calculator.ltl'])
+subprocess.run(['./fine_calculator'])
+lateralus_time = time.time() - start_time
+print(f'Lateralus benchmark time: {lateralus_time} seconds')
