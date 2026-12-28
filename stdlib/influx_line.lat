@@ -1,0 +1,71 @@
+--- stdlib.influx_line — InfluxDB Line Protocol Serialization and Tutorial
+---
+--- Provides exact escaping rules and typed field formatting for InfluxDB Line Protocol.
+
+module stdlib.influx_line
+
+pub struct Point {
+    measurement: string,
+    tags: Map<string, string>,
+    fields: Map<string, FieldValue>,
+    timestamp: Int?
+}
+
+pub enum FieldValue {
+    Float(Float),
+    Integer(Int),
+    Boolean(Bool),
+    String(string)
+}
+
+--- Escape measurement name or tag/field key according to InfluxDB line protocol spec.
+--- Special characters space, comma, and equals sign must be escaped with a backslash.
+pub fn escape_key(s: string): string {
+    s |> replace("\\", "\\\\")
+      |> replace(" ", "\\ ")
+      |> replace(",", "\\,")
+      |> replace("=", "\\=")
+}
+
+--- Escape tag value according to InfluxDB line protocol spec.
+pub fn escape_tag_value(s: string): string {
+    escape_key(s)
+}
+
+--- Escape string field value according to InfluxDB line protocol spec.
+--- Double quotes and backslashes must be escaped with a backslash.
+pub fn escape_string_field(s: string): string {
+    s |> replace("\\", "\\\\")
+      |> replace("\"", "\\\"")
+}
+
+--- Format a single FieldValue into its line protocol representation.
+pub fn format_field_value(val: FieldValue): string {
+    match val {
+        FieldValue.Float(f) => "{f}",
+        FieldValue.Integer(i) => "{i}i",
+        FieldValue.Boolean(b) => if b { "true" } else { "false" },
+        FieldValue.String(s) => "\"{escape_string_field(s)}\""
+    }
+}
+
+--- Serialize a Point into an InfluxDB Line Protocol string.
+pub fn serialize_point(p: Point): string {
+    let meas = escape_key(p.measurement)
+    
+    let tags_str = if p.tags.is_empty() {
+        ""
+    } else {
+        let sorted_tags = p.tags.entries() |> sort_by(|a, b| a.0 <=> b.0)
+        let formatted = sorted_tags |> map(|kv| "{escape_key(kv.0)}={escape_tag_value(kv.1)}") |> join(",")
+        "," + formatted
+    }
+
+    let sorted_fields = p.fields.entries() |> sort_by(|a, b| a.0 <=> b.0)
+    let fields_str = sorted_fields |> map(|kv| "{escape_key(kv.0)}={format_field_value(kv.1)}") |> join(",")
+
+    match p.timestamp {
+        Some(ts) => "{meas}{tags_str} {fields_str} {ts}",
+        None => "{meas}{tags_str} {fields_str}"
+    }
+}
