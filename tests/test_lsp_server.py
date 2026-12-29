@@ -535,3 +535,38 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestRenameUtf16:
+    uri = "file:///prices.ltl"
+
+    def _request(self, method, source, line, column):
+        server = LateralusLSP()
+        server.documents.open(self.uri, "lateralus", 1, source)
+        params = {
+            "textDocument": {"uri": self.uri},
+            "position": {"line": line, "character": column},
+        }
+        if method == "rename":
+            params["newName"] = "fee"
+        return server.handle_message({
+            "jsonrpc": "2.0", "id": 1,
+            "method": "textDocument/" + method, "params": params,
+        })["result"]
+
+    def test_rename_edits_use_utf16_offsets_after_emoji(self):
+        source = 'let cost = "12"\nlet row = ["🎨🎨", cost]'
+        result = self._request("rename", source, 1, 22)
+        edit = result["changes"][self.uri][1]
+        assert edit["range"] == {
+            "start": {"line": 1, "character": 19},
+            "end": {"line": 1, "character": 23},
+        }
+
+    def test_prepare_rename_uses_utf16_offsets(self):
+        result = self._request("prepareRename", 'let row = ["🎨🎨", cost]', 0, 22)
+        assert result == {
+            "range": {"start": {"line": 0, "character": 19},
+                      "end": {"line": 0, "character": 23}},
+            "placeholder": "cost",
+        }
