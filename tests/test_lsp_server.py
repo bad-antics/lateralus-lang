@@ -12,6 +12,7 @@ from lateralus_lang.lsp_server import (
     get_hover,
     get_references,
     get_signature_help,
+    load_stdlib_index,
 )
 
 
@@ -535,3 +536,46 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestStdlibHover:
+    """Hovering a stdlib function shows its signature + first docstring line."""
+
+    def test_index_is_built_from_stdlib_sources(self):
+        idx = load_stdlib_index()
+        assert len(idx) > 500, f"expected a full stdlib index, got {len(idx)}"
+        assert "diff_days" in idx
+
+    def test_entry_carries_signature_module_and_path(self):
+        entry = load_stdlib_index()["diff_days"]
+        assert entry["signature"].startswith("fn diff_days(")
+        assert "->" in entry["signature"]
+        assert entry["module"] == "stdlib.datetime"
+        assert entry["path"].startswith("stdlib/") and entry["path"].endswith(".ltl")
+
+    def test_hover_renders_signature_markdown(self):
+        doc = TextDocument(
+            "file:///test.ltl", "lateralus", 1,
+            "let a = date(2024, 12, 31)\nlet n = diff_days(a, b)",
+        )
+        hover = get_hover(doc, 1, 12)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert "```lateralus" in value
+        assert "fn diff_days(a: map, b: map) -> int" in value
+        assert "stdlib.datetime" in value
+
+    def test_docstring_line_included_when_present(self):
+        entry = load_stdlib_index()["diff_days"]
+        assert entry["doc"], "diff_days should have a leading doc comment"
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "diff_days(a, b)")
+        assert entry["doc"] in get_hover(doc, 0, 3)["contents"]["value"]
+
+    def test_unknown_identifier_still_returns_none(self):
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "zzz_definitely_not_stdlib()")
+        assert get_hover(doc, 0, 5) is None
+
+    def test_builtins_keep_precedence_over_stdlib(self):
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "println(x)")
+        value = get_hover(doc, 0, 3)["contents"]["value"]
+        assert "println" in value
