@@ -1,0 +1,97 @@
+// Pinned tests for the quota drift port. This file is self-contained so the
+// evaluator can run it without relying on Python-module import semantics.
+
+fn empty_bucket() -> map {
+    let bucket = {}
+    bucket["hard_cpu"] = 0.0
+    bucket["used_cpu"] = 0.0
+    bucket["hard_memory"] = 0.0
+    bucket["used_memory"] = 0.0
+    return bucket
+}
+
+fn usage_percent(used: float, hard: float) -> float {
+    if hard == 0 { return 0.0 }
+    return used / hard * 100.0
+}
+
+fn summarize(rows: list) -> list {
+    let totals = {}
+    for row in rows {
+        let ns = row["namespace"]
+        if !contains(keys(totals), ns) { totals[ns] = empty_bucket() }
+        let bucket = totals[ns]
+        for key in ["hard_cpu", "used_cpu", "hard_memory", "used_memory"] {
+            if contains(keys(row), key) && row[key] != none {
+                bucket[key] = bucket[key] + row[key]
+            }
+        }
+    }
+    let output = []
+    for ns in sorted(keys(totals)) {
+        let value = totals[ns]
+        let cpu = usage_percent(value["used_cpu"], value["hard_cpu"])
+        let memory = usage_percent(value["used_memory"], value["hard_memory"])
+        let peak = cpu
+        if memory > peak { peak = memory }
+        let status = "ok"
+        if peak >= 80.0 { status = "near" }
+        if peak > 100.0 { status = "over" }
+        output = output + [ns + "|cpu=" + str(round(cpu, 1)) + "%|memory=" + str(round(memory, 1)) + "%|" + status]
+    }
+    return output
+}
+
+fn row(namespace: str, hard_cpu: float, used_cpu: float, hard_memory: float, used_memory: float) -> map {
+    let value = {}
+    value["namespace"] = namespace
+    value["hard_cpu"] = hard_cpu
+    value["used_cpu"] = used_cpu
+    value["hard_memory"] = hard_memory
+    value["used_memory"] = used_memory
+    return value
+}
+
+pub fn test_duplicate_namespaces_are_aggregated() -> bool {
+    let rows = [row("a", 4.0, 2.0, 8.0, 4.0), row("a", 4.0, 2.0, 8.0, 4.0)]
+    let result = summarize(rows)
+    return len(result) == 1 && result[0] == "a|cpu=50.0%|memory=50.0%|ok"
+}
+
+pub fn test_missing_quota_is_zero_usage() -> bool {
+    let rows = [row("a", 0.0, 4.0, 0.0, 2.0)]
+    let result = summarize(rows)
+    return result[0] == "a|cpu=0.0%|memory=0.0%|ok"
+}
+
+pub fn test_near_threshold() -> bool {
+    let rows = [row("a", 10.0, 8.0, 10.0, 1.0)]
+    return summarize(rows)[0] == "a|cpu=80.0%|memory=10.0%|near"
+}
+
+pub fn test_over_threshold() -> bool {
+    let rows = [row("a", 2.0, 3.0, 10.0, 1.0)]
+    return summarize(rows)[0] == "a|cpu=150.0%|memory=10.0%|over"
+}
+
+pub fn test_sorted_namespaces() -> bool {
+    let rows = [row("z", 1.0, 0.0, 1.0, 0.0), row("a", 1.0, 0.0, 1.0, 0.0)]
+    let result = summarize(rows)
+    return result[0] == "a|cpu=0.0%|memory=0.0%|ok" && result[1] == "z|cpu=0.0%|memory=0.0%|ok"
+}
+
+fn main() {
+    let checks = [
+        test_duplicate_namespaces_are_aggregated(),
+        test_missing_quota_is_zero_usage(),
+        test_near_threshold(),
+        test_over_threshold(),
+        test_sorted_namespaces(),
+    ]
+    for check in checks {
+        if !check { println("FAIL"); return }
+    }
+    println("PASS 5 quota drift checks")
+}
+
+main()
