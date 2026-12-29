@@ -250,41 +250,36 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
 
 # --- FFT (Cooley-Tukey) -----------------------------------------------
 
-def fft(x: list[complex]) -> list[complex]:
-    """Fast Fourier Transform (radix-2 Cooley-Tukey)."""
+def _cooley_tukey(x: list[complex], inverse: bool = False) -> list[complex]:
     n = len(x)
     if n <= 1:
         return list(x)
-
     if n & (n - 1) != 0:
-        # Pad to next power of 2
         next_pow2 = 1
         while next_pow2 < n:
             next_pow2 <<= 1
-        x = list(x) + [0] * (next_pow2 - n)
+        x = list(x) + [0j] * (next_pow2 - n)
         n = next_pow2
-
-    if n == 1:
-        return list(x)
-
-    even = fft(x[0::2])
-    odd = fft(x[1::2])
-
-    result = [0] * n
+    even = _cooley_tukey(x[0::2], inverse=inverse)
+    odd = _cooley_tukey(x[1::2], inverse=inverse)
+    sign = 2j if inverse else -2j
+    scale = 0.5 if inverse else 1.0
+    result: list[complex] = [0j] * n
     for k in range(n // 2):
-        w = cmath.exp(-2j * cmath.pi * k / n) * odd[k]
-        result[k] = even[k] + w
-        result[k + n // 2] = even[k] - w
-
+        w = cmath.exp(sign * cmath.pi * k / n) * odd[k]
+        result[k] = even[k] * scale + w * scale
+        result[k + n // 2] = even[k] * scale - w * scale
     return result
 
 
+def fft(x: list[complex]) -> list[complex]:
+    """Fast Fourier Transform (radix-2 Cooley-Tukey)."""
+    return _cooley_tukey(x, inverse=False)
+
+
 def ifft(x: list[complex]) -> list[complex]:
-    """Inverse FFT."""
-    n = len(x)
-    conjugated = [z.conjugate() for z in x]
-    result = fft(conjugated)
-    return [z.conjugate() / n for z in result]
+    """Inverse FFT without intermediate overflow."""
+    return _cooley_tukey(x, inverse=True)
 
 
 def power_spectrum(x: list[float]) -> list[float]:
