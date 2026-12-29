@@ -201,6 +201,22 @@ class TestInterval:
 # -------------------------------------------------------------------------
 
 class TestDual:
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_product_preserves_subnormal_tangent(self, sign):
+        y = Dual(2.0**-500, sign * 2.0**-575)
+        assert (y * y).dot == sign * math.ulp(0.0)
+
+        def scaled_square(x):
+            z = 2.0**-500 + x * (sign * 2.0**-575)
+            return (z * z * 2.0**1000 - 1.0) * 2.0**74
+
+        assert derivative(scaled_square, 0.0) == sign
+
+    def test_tiny_product_terms_cancel(self):
+        a = Dual(2.0**-500, 2.0**-575)
+        b = Dual(2.0**-500, -2.0**-575)
+        assert (a * b).dot == 0.0
+
     def test_add(self):
         a = Dual(3, 1)
         b = Dual(4, 0)

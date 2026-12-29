@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import sys
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -550,7 +551,17 @@ class Dual:
 
     def __mul__(self, other):
         o = _as_dual(other)
-        return Dual(self.val * o.val, self.val * o.dot + self.dot * o.val)
+        left = self.val * o.dot
+        right = self.dot * o.val
+        tangent = left + right
+        # Two half-subnormal terms can round to zero separately even
+        # when their sum is representable. Round once in this rare case.
+        if (self.dot and o.dot and self.val and o.val
+                and abs(left) < sys.float_info.min
+                and abs(right) < sys.float_info.min):
+            tangent = float(Fraction(self.val) * Fraction(o.dot)
+                            + Fraction(self.dot) * Fraction(o.val))
+        return Dual(self.val * o.val, tangent)
 
     def __rmul__(self, other):
         return self.__mul__(other)
