@@ -90,6 +90,19 @@ def send_notification(method: str, params: dict):
 
 # --- Document Manager -------------------------------------------------
 
+def _index_from_utf16(text: str, column: int) -> Optional[int]:
+    """Convert a UTF-16 column to a Python index, rejecting split pairs."""
+    if column < 0:
+        return None
+    for index, char in enumerate(text):
+        if column == 0:
+            return index
+        column -= 2 if ord(char) > 0xFFFF else 1
+        if column < 0:
+            return None
+    return len(text) if column == 0 else None
+
+
 @dataclass
 class TextDocument:
     """An open text document."""
@@ -856,7 +869,17 @@ class LateralusLSP:
         uri = params["textDocument"]["uri"]
         pos = params["position"]
         doc = self.documents.get(uri)
-        result = get_definition(doc, pos["line"], pos["character"]) if doc else None
+        result = None
+        line = pos["line"]
+        if doc is not None and 0 <= line < len(doc.lines):
+            # LSP defaults to UTF-16; definition lookup uses Python indices.
+            index = _index_from_utf16(doc.lines[line], pos["character"])
+            if index is not None:
+                result = get_definition(doc, line, index)
+                if result is not None:
+                    for position in result["range"].values():
+                        prefix = doc.lines[position["line"]][:position["character"]]
+                        position["character"] = len(prefix.encode("utf-16-le", "surrogatepass")) // 2
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
     def handle_references(self, msg_id: int, params: dict) -> dict:

@@ -484,6 +484,39 @@ class TestLSPServerV2:
         assert resp["result"] is not None
         assert resp["result"]["range"]["start"]["line"] == 0
 
+    def _definition_at(self, source, line, utf16_column):
+        server = self._server_with_doc(source)
+        return server.handle_message({
+            "jsonrpc": "2.0", "id": 11,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": "file:///test.ltl"},
+                "position": {"line": line, "character": utf16_column},
+            },
+        })["result"]
+
+    def test_definition_uses_utf16_request_column(self):
+        for prefix, utf16_column in (("abc", 21), ("\u00e9" * 3, 21), ("\U0001f600" * 3, 24)):
+            source = f'let a = 11\nlet b = 22\nlet values = ["{prefix}", a, b]'
+            result = self._definition_at(source, 2, utf16_column)
+            assert result["range"]["start"]["line"] == 0, prefix
+
+    def test_definition_returns_utf16_range(self):
+        prefix = '"\U0001f600"; '
+        source = f"{prefix}let a = 11\nprintln(a)"
+        result = self._definition_at(source, 1, 8)
+        start = len(prefix.encode("utf-16-le")) // 2
+        assert result["range"] == {
+            "start": {"line": 0, "character": start},
+            "end": {"line": 0, "character": start + 1},
+        }
+
+    def test_definition_rejects_invalid_columns(self):
+        source = 'let a = 11\n["\U0001f600", a]'
+        for column in (-1, 3, 99):
+            assert self._definition_at(source, 1, column) is None
+        assert self._definition_at(source, 99, 0) is None
+
     def test_references_request(self):
         server = self._server_with_doc("let x = 42\nprintln(x)")
         resp = server.handle_message({
