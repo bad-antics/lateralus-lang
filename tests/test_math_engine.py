@@ -296,3 +296,26 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+@pytest.mark.parametrize("integrate", [trapezoidal_integrate, simpson_integrate])
+@pytest.mark.parametrize("panels", [256, 512, 1000])
+def test_subnormal_panel_width(integrate, panels):
+    width = 2.0**-1066
+    height = 2.0**990
+    assert integrate(lambda x: height, 0.0, width, panels) == width * height
+    assert integrate(lambda x: height, width, 0.0, panels) == -width * height
+
+
+@pytest.mark.parametrize("integrate", [trapezoidal_integrate, simpson_integrate])
+def test_subnormal_interior_samples(integrate):
+    width = 2.0**-1066
+    samples = []
+
+    def ramp(x):
+        samples.append(x)
+        return x / width
+
+    assert integrate(ramp, 0.0, width) == width / 2
+    assert width / 2 in samples
+    assert all(0 <= x <= width for x in samples)
