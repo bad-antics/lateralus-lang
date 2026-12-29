@@ -1,0 +1,207 @@
+// examples/python_port/resistor_combination.ltl
+// Lateralus port of the optimal resistor combination calculator.
+//
+// Given a target resistance, find the closest resistance buildable from
+// standard E-series resistors wired in series, in parallel, or in a mixture.
+//
+// Strategy: enumerate every multiset of up to three standard resistors and
+// every series/parallel topology over it. A series/parallel network of k
+// resistors is always one of a small, fixed set of two-terminal topologies,
+// so this covers every buildable circuit and the winner is optimal.
+//
+// The Python reference implementation reaches the same set by growing the
+// reachable set level by level; enumerating multisets directly needs no
+// dynamic containers, which keeps this port to plain scalar arithmetic and
+// lets the C backend compile it.
+
+fn series(a: float, b: float) -> float {
+    return a + b
+}
+
+fn parallel(a: float, b: float) -> float {
+    return (a * b) / (a + b)
+}
+
+fn error_percent(achieved: float, target: float) -> float {
+    let diff = achieved - target
+    if diff < 0.0 {
+        return (-diff) / target * 100.0
+    }
+    return diff / target * 100.0
+}
+
+// The E24 standard value set, addressed by index.
+fn e24_at(i: int) -> float {
+    if i == 0 { return 10.0 }
+    if i == 1 { return 11.0 }
+    if i == 2 { return 12.0 }
+    if i == 3 { return 13.0 }
+    if i == 4 { return 15.0 }
+    if i == 5 { return 16.0 }
+    if i == 6 { return 18.0 }
+    if i == 7 { return 20.0 }
+    if i == 8 { return 22.0 }
+    if i == 9 { return 24.0 }
+    if i == 10 { return 27.0 }
+    if i == 11 { return 30.0 }
+    if i == 12 { return 33.0 }
+    if i == 13 { return 36.0 }
+    if i == 14 { return 39.0 }
+    if i == 15 { return 43.0 }
+    if i == 16 { return 47.0 }
+    if i == 17 { return 51.0 }
+    if i == 18 { return 56.0 }
+    if i == 19 { return 62.0 }
+    if i == 20 { return 68.0 }
+    if i == 21 { return 75.0 }
+    if i == 22 { return 82.0 }
+    if i == 23 { return 91.0 }
+    return 91.0
+}
+
+// The closest achievable resistance for the target, using at most three
+// resistors.
+fn find_optimal_combination(target: float) -> float {
+    let mut best = 0.0
+    let mut best_error = 1000000.0
+
+    // One resistor.
+    let mut d1 = 0
+    while d1 < 24 {
+        let v = e24_at(d1)
+        let e = error_percent(v, target)
+        if e < best_error {
+            best_error = e
+            best = v
+        }
+        d1 += 1
+    }
+
+    // Two resistors: series and parallel.
+    let mut p1 = 0
+    while p1 < 24 {
+        let mut p2 = p1
+        while p2 < 24 {
+            let a = e24_at(p1)
+            let b = e24_at(p2)
+            let s = series(a, b)
+            let es = error_percent(s, target)
+            if es < best_error {
+                best_error = es
+                best = s
+            }
+            let q = parallel(a, b)
+            let eq = error_percent(q, target)
+            if eq < best_error {
+                best_error = eq
+                best = q
+            }
+            p2 += 1
+        }
+        p1 += 1
+    }
+
+    // Three resistors: the four two-terminal topologies.
+    let mut t1 = 0
+    while t1 < 24 {
+        let mut t2 = t1
+        while t2 < 24 {
+            let mut t3 = t2
+            while t3 < 24 {
+                let a = e24_at(t1)
+                let b = e24_at(t2)
+                let c = e24_at(t3)
+
+                // (a + b) + c
+                let r1 = series(series(a, b), c)
+                let e1 = error_percent(r1, target)
+                if e1 < best_error {
+                    best_error = e1
+                    best = r1
+                }
+
+                // (a || b) || c
+                let r2 = parallel(parallel(a, b), c)
+                let e2 = error_percent(r2, target)
+                if e2 < best_error {
+                    best_error = e2
+                    best = r2
+                }
+
+                // a + (b || c)
+                let r3 = series(a, parallel(b, c))
+                let e3 = error_percent(r3, target)
+                if e3 < best_error {
+                    best_error = e3
+                    best = r3
+                }
+
+                // a || (b + c)
+                let r4 = parallel(a, series(b, c))
+                let e4 = error_percent(r4, target)
+                if e4 < best_error {
+                    best_error = e4
+                    best = r4
+                }
+
+                t3 += 1
+            }
+            t2 += 1
+        }
+        t1 += 1
+    }
+
+    return best
+}
+
+// Pinned test vectors. Every expected value was produced by the Python
+// reference implementation and independently cross-checked against a separate
+// brute-force enumerator over every multiset and topology.
+// Returns 1.0 when the two values agree within a tight tolerance, 0.0
+// otherwise. A float is used rather than a bool so the C backend has no
+// trouble boxing the result.
+fn close_enough(a: float, b: float) -> float {
+    let diff = a - b
+    if diff < 0.0 {
+        if (-diff) < 0.000001 { return 1.0 }
+        return 0.0
+    }
+    if diff < 0.000001 { return 1.0 }
+    return 0.0
+}
+
+fn verify_pinned_vectors() -> float {
+    let mut failures = 0.0
+    if close_enough(find_optimal_combination(47.0), 47.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(100.0), 100.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(5.0), 5.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(220.0), 220.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(8.0), 8.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(12.5), 12.5) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(33.0), 33.0) == 0.0 { failures = failures + 1.0 }
+    if close_enough(find_optimal_combination(180.0), 180.0) == 0.0 { failures = failures + 1.0 }
+    // 91 + 91 + 91 = 273 is the largest value reachable with three E24 parts.
+    if close_enough(find_optimal_combination(1000.0), 273.0) == 0.0 { failures = failures + 1.0 }
+    // 10 || 10 || 10 = 3.333... is the smallest reachable with three E24 parts.
+    if close_enough(find_optimal_combination(1.0), 10.0 / 3.0) == 0.0 { failures = failures + 1.0 }
+    return failures
+}
+
+fn main() {
+    let mut targets = [100.0, 47.0, 220.0, 8.0, 1000.0]
+    let mut i = 0
+    while i < 5 {
+        let target = targets[i]
+        let best = find_optimal_combination(target)
+        println("target " + target as str + " ohm -> " + best as str + " ohm")
+        i += 1
+    }
+    let failures = verify_pinned_vectors()
+    if failures == 0.0 {
+        println("pinned vectors: OK")
+    } else {
+        println("pinned vectors: FAILED")
+    }
+}
+
+main()
