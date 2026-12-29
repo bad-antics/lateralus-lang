@@ -22,6 +22,7 @@ reference and as discoverability ("Rosetta Code in X" searches).
 | Topological Sort            | [`topological_sort.ltl`](topological_sort.ltl) | graphs, Kahn's algorithm     |
 | Huffman Coding              | [`huffman.ltl`](huffman.ltl)                | trees + greedy                   |
 | JSON Mini Parser            | [`json_mini.ltl`](json_mini.ltl)            | recursive-descent parsing        |
+| Fabric Defect Score         | [`fabric_defect_score.ltl`](fabric_defect_score.ltl) | sliding window, capping |
 
 ## Verifying
 
