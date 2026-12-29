@@ -16,6 +16,7 @@ from lateralus_lang.science import (
     Quantity,
     binomial_pmf,
     convolve,
+    downsample,
     euler_step,
     exponential_pdf,
     fft,
@@ -31,6 +32,7 @@ from lateralus_lang.science import (
     seconds,
     solve_ode,
     solve_ode_system,
+    upsample,
 )
 
 
@@ -204,6 +206,19 @@ class TestFFT:
 
 
 class TestSignalProcessing:
+    @pytest.mark.parametrize("resample", [downsample, upsample])
+    @pytest.mark.parametrize("factor", [0, -1, -2])
+    @pytest.mark.parametrize("data", [[], [10.0, 20.0, 30.0, 40.0]])
+    def test_invalid_resampling_factor(self, resample, factor, data):
+        with pytest.raises(ValueError, match="factor"):
+            resample(data, factor)
+
+    def test_positive_resampling_factor(self):
+        data = [10.0, 20.0, 30.0]
+        assert downsample(data, 1) == upsample(data, 1) == data
+        assert downsample(data, 2) == [10.0, 30.0]
+        assert upsample(data, 2) == [10.0, 0.0, 20.0, 0.0, 30.0, 0.0]
+
     def test_moving_average(self):
         data = [1, 2, 3, 4, 5]
         result = moving_average(data, 3)

@@ -324,11 +324,15 @@ def cross_correlate(x: list[float], y: list[float]) -> list[float]:
 
 def downsample(data: list[float], factor: int) -> list[float]:
     """Downsample by integer factor."""
+    if factor <= 0:
+        raise ValueError("factor must be positive")
     return data[::factor]
 
 
 def upsample(data: list[float], factor: int) -> list[float]:
     """Upsample by integer factor (zero-insert)."""
+    if factor <= 0:
+        raise ValueError("factor must be positive")
     result = []
     for v in data:
         result.append(v)
