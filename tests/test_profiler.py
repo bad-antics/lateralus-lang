@@ -202,3 +202,48 @@ class TestCompilationProfiler:
         profiler = CompilationProfiler()
         report = profiler.report()
         assert "Compilation Phase Report" in report
+
+    def test_failed_phase_is_recorded(self, monkeypatch):
+        """A failed phase is still timed and the original exception is preserved."""
+        clock = iter([0.0, 0.125, 0.125, 1.0])
+        monkeypatch.setattr(
+            "lateralus_lang.profiler.time.perf_counter", lambda: next(clock)
+        )
+        profiler = CompilationProfiler()
+        sentinel = SyntaxError("invalid")
+        caught = None
+
+        with profiler.time_phase("parse"):
+            pass
+        try:
+            with profiler.time_phase("parse"):
+                raise sentinel
+        except SyntaxError as exc:
+            caught = exc
+
+        assert caught is sentinel
+        assert profiler.phases["parse"] == [0.125, 0.875]
+        report = profiler.report()
+        assert "parse" in report
+        assert "500.00" in report
+        assert "1000.00" in report
+
+    def test_phase_timing_continues_after_failure(self, monkeypatch):
+        """Subsequent successful attempts are recorded after an exception."""
+        clock = iter([0.0, 0.125, 0.125, 1.0, 1.0, 1.25])
+        monkeypatch.setattr(
+            "lateralus_lang.profiler.time.perf_counter", lambda: next(clock)
+        )
+        profiler = CompilationProfiler()
+
+        with profiler.time_phase("parse"):
+            pass
+        try:
+            with profiler.time_phase("parse"):
+                raise SyntaxError("invalid")
+        except SyntaxError:
+            pass
+        with profiler.time_phase("parse"):
+            pass
+
+        assert profiler.phases["parse"] == [0.125, 0.875, 0.25]
