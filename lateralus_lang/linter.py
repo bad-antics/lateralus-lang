@@ -545,7 +545,7 @@ class LateralusLinter:
             uses = 0
             for src_line in source.split("\n"):
                 stripped = src_line.strip()
-                if stripped.startswith("import ") or stripped.startswith("from "):
+                if re.match(r"(?:import|from)\s+", stripped):
                     continue
                 if module in stripped:
                     uses += 1
