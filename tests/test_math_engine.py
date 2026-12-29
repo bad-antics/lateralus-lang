@@ -286,6 +286,14 @@ class TestNumericalMethods:
     def test_bisection_sqrt2(self):
         result = bisection(lambda x: x*x - 2, 1, 2)
         assert result == pytest.approx(math.sqrt(2), abs=1e-10)
+    def test_bisection_scale_independent(self):
+        # #2944 — the returned root must not depend on the output scale.
+        # scale*(x-0.25)**21 is flat near 0.25, so a residual-based stop
+        # criterion returned 0.5 for scale=1 and 0.25 for scale=8.
+        for scale in (1, 8):
+            f = lambda x: scale * (x - 0.25) ** 21
+            assert abs(bisection(f, 0.0, 1.0) - 0.25) < 1e-6
+
 
     def test_trapezoidal(self):
         # ∫₀¹ x² dx = 1/3
