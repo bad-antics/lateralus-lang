@@ -773,6 +773,23 @@ def bisection(
     return (a + b) / 2
 
 
+def _quadrature_interior_nodes(a: float, b: float, n: int) -> List[float]:
+    """Return interior quadrature nodes, raising ValueError if any collapse."""
+    h = (b - a) / n
+    nodes: List[float] = []
+    prev = a
+    for i in range(1, n):
+        x = a + i * h
+        if a != b and (x == prev or x == b):
+            raise ValueError(
+                f"Quadrature grid collapsed at interior node {i} on [{a}, {b}] "
+                f"with n={n}; use local coordinates or a coarser grid."
+            )
+        nodes.append(x)
+        prev = x
+    return nodes
+
+
 def trapezoidal_integrate(
     f: Callable[[float], float],
     a: float,
@@ -780,10 +797,11 @@ def trapezoidal_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
+    nodes = _quadrature_interior_nodes(a, b, n)
     h = (b - a) / n
     s = 0.5 * (f(a) + f(b))
-    for i in range(1, n):
-        s += f(a + i * h)
+    for x in nodes:
+        s += f(x)
     return s * h
 
 
@@ -796,12 +814,11 @@ def simpson_integrate(
     """Approximate ∫f(x)dx from a to b using Simpson's rule."""
     if n % 2 == 1:
         n += 1
+    nodes = _quadrature_interior_nodes(a, b, n)
     h = (b - a) / n
     s = f(a) + f(b)
-    for i in range(1, n, 2):
-        s += 4 * f(a + i * h)
-    for i in range(2, n, 2):
-        s += 2 * f(a + i * h)
+    for idx, x in enumerate(nodes, start=1):
+        s += (4 if idx % 2 == 1 else 2) * f(x)
     return s * h / 3
 
 
