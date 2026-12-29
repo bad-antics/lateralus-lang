@@ -43,6 +43,7 @@ Supports:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -174,6 +175,32 @@ class ConfigSchema:
                     continue
 
                 value = section_data[field_name]
+
+                # Declared type validation
+                tname = field_schema.type_name.strip()
+                type_ok = True
+                if tname == "int":
+                    type_ok = isinstance(value, int) and not isinstance(value, bool)
+                elif tname == "float":
+                    type_ok = (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and not math.isnan(float(value))
+                    )
+                elif tname == "bool":
+                    type_ok = isinstance(value, bool)
+                elif tname == "str":
+                    type_ok = isinstance(value, str)
+                elif tname == "list" or tname.startswith("list["):
+                    type_ok = isinstance(value, list)
+                elif tname == "dict":
+                    type_ok = isinstance(value, dict)
+
+                if not type_ok:
+                    errors.append(
+                        f"[{section_name}] '{field_name}' expected {tname}, got {type(value).__name__} ({value!r})"
+                    )
+                    continue
 
                 # Choices validation
                 if field_schema.choices is not None and value not in field_schema.choices:
