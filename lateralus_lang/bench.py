@@ -398,9 +398,9 @@ def bench_type_system(iterations: int = 1000) -> BenchmarkSuite:
     suite.add(run_benchmark("parse 'int?'", lambda: parse_type_annotation("int?"), iterations))
 
     # Subtype checking
-    suite.add(run_benchmark("int <: float", lambda: INT.is_subtype_of(FLOAT), iterations))
+    suite.add(run_benchmark("int <: float", lambda: FLOAT.is_assignable_from(INT), iterations))
     union = UnionType(frozenset([INT, STR]))
-    suite.add(run_benchmark("int <: int|str", lambda: INT.is_subtype_of(union), iterations))
+    suite.add(run_benchmark("int <: int|str", lambda: union.is_assignable_from(INT), iterations))
 
     # Type inference
     inferencer = TypeInferencer()
@@ -411,7 +411,7 @@ def bench_type_system(iterations: int = 1000) -> BenchmarkSuite:
     # Environment operations
     env = TypeEnvironment()
     for i in range(100):
-        env.bind(f"var_{i}", INT)
+        env.define(f"var_{i}", INT)
     suite.add(run_benchmark("env lookup (100 vars)", lambda: env.lookup("var_50"), iterations))
 
     return suite
