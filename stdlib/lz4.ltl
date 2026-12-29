@@ -26,40 +26,31 @@ fn hash4(buf: list, i: int) -> int {
     return ((v * 2654435761) >> (32 - LZ4_HASH_BITS)) & LZ4_HASH_MASK
 }
 
-fn emit_var_len(out: list, v: int) -> list {
-    while v >= 255 {
-        out = out + [255]
-        v = v - 255
-    }
-    return out + [v]
-}
-
 /// Compress a byte list to an LZ4 block (no frame header).
 pub fn compress(src: list) -> list {
     let n = len(src)
-    let out = []
+    // Worst-case block size: every byte literal, plus length-extension bytes.
+    let out = [0] * (n + idiv(n, 255) + 32)
+    let olen = 0
     let anchor = 0       // start of pending literals
     let i = 0
     if n < LZ4_MF_LIMIT + LZ4_LAST_LITS {
         // too small — whole thing as one literal run
-        let tok = 0
         let lit_len = n
         if lit_len >= 15 {
-            tok = 0xf0
-            out = out + [tok]
-            out = emit_var_len(out, lit_len - 15)
+            out[olen] = 0xf0; olen = olen + 1
+            let v = lit_len - 15
+            while v >= 255 { out[olen] = 255; olen = olen + 1; v = v - 255 }
+            out[olen] = v; olen = olen + 1
         } else {
-            tok = (lit_len << 4) & 0xff
-            out = out + [tok]
+            out[olen] = (lit_len << 4) & 0xff; olen = olen + 1
         }
         let k = 0
-        while k < n { out = out + [src[k]]; k = k + 1 }
-        return out
+        while k < n { out[olen] = src[k]; olen = olen + 1; k = k + 1 }
+        return slice(out, 0, olen)
     }
     // hash table: position of last occurrence for each 4-byte prefix
-    let htab = []
-    let h = 0
-    while h < LZ4_HASH_SIZE { htab = htab + [-1]; h = h + 1 }
+    let htab = [-1] * LZ4_HASH_SIZE
     let end_limit = n - LZ4_MF_LIMIT - LZ4_LAST_LITS
     while i <= end_limit {
         let hv = hash4(src, i)
@@ -83,16 +74,24 @@ pub fn compress(src: list) -> list {
             if t_lit > 15 { t_lit = 15 }
             let t_m = mlen_t
             if t_m > 15 { t_m = 15 }
-            let tok = ((t_lit << 4) | t_m) & 0xff
-            out = out + [tok]
-            if lit_len >= 15 { out = emit_var_len(out, lit_len - 15) }
+            out[olen] = ((t_lit << 4) | t_m) & 0xff; olen = olen + 1
+            if lit_len >= 15 {
+                let v = lit_len - 15
+                while v >= 255 { out[olen] = 255; olen = olen + 1; v = v - 255 }
+                out[olen] = v; olen = olen + 1
+            }
             // literals
             let k2 = 0
-            while k2 < lit_len { out = out + [src[anchor + k2]]; k2 = k2 + 1 }
+            while k2 < lit_len { out[olen] = src[anchor + k2]; olen = olen + 1; k2 = k2 + 1 }
             // match offset (little-endian)
             let off = i - ref_pos
-            out = out + [off & 0xff, (off >> 8) & 0xff]
-            if mlen_t >= 15 { out = emit_var_len(out, mlen_t - 15) }
+            out[olen] = off & 0xff; olen = olen + 1
+            out[olen] = (off >> 8) & 0xff; olen = olen + 1
+            if mlen_t >= 15 {
+                let v = mlen_t - 15
+                while v >= 255 { out[olen] = 255; olen = olen + 1; v = v - 255 }
+                out[olen] = v; olen = olen + 1
+            }
             i = i + mlen
             anchor = i
         } else {
@@ -101,24 +100,25 @@ pub fn compress(src: list) -> list {
     }
     // last literal run (contains the tail)
     let lit_len = n - anchor
-    let tok = 0
     if lit_len >= 15 {
-        tok = 0xf0
-        out = out + [tok]
-        out = emit_var_len(out, lit_len - 15)
+        out[olen] = 0xf0; olen = olen + 1
+        let v = lit_len - 15
+        while v >= 255 { out[olen] = 255; olen = olen + 1; v = v - 255 }
+        out[olen] = v; olen = olen + 1
     } else {
-        tok = (lit_len << 4) & 0xff
-        out = out + [tok]
+        out[olen] = (lit_len << 4) & 0xff; olen = olen + 1
     }
     let k3 = 0
-    while k3 < lit_len { out = out + [src[anchor + k3]]; k3 = k3 + 1 }
-    return out
+    while k3 < lit_len { out[olen] = src[anchor + k3]; olen = olen + 1; k3 = k3 + 1 }
+    return slice(out, 0, olen)
 }
 
 /// Decompress an LZ4 block.
 pub fn decompress(src: list) -> list {
     let n = len(src)
-    let out = []
+    let cap = n * 4 + 64
+    let out = [0] * cap
+    let olen = 0
     let i = 0
     while i < n {
         let tok = src[i]
@@ -135,10 +135,14 @@ pub fn decompress(src: list) -> list {
             }
         }
         // -- literals
+        while olen + lit_len > cap {
+            out = out + [0] * cap
+            cap = cap * 2
+        }
         let k = 0
-        while k < lit_len { out = out + [src[i + k]]; k = k + 1 }
+        while k < lit_len { out[olen] = src[i + k]; olen = olen + 1; k = k + 1 }
         i = i + lit_len
-        if i >= n { return out }
+        if i >= n { return slice(out, 0, olen) }
         // -- match offset
         let off = src[i] | (src[i + 1] << 8)
         i = i + 2
@@ -155,9 +159,12 @@ pub fn decompress(src: list) -> list {
         }
         mlen = mlen + LZ4_MINMATCH
         // -- copy from history (byte-wise to support overlap / RLE)
-        let start = len(out) - off
+        while olen + mlen > cap {
+            out = out + [0] * cap
+            cap = cap * 2
+        }
         let m = 0
-        while m < mlen { out = out + [out[start + m]]; m = m + 1 }
+        while m < mlen { out[olen] = out[olen - off]; olen = olen + 1; m = m + 1 }
     }
-    return out
+    return slice(out, 0, olen)
 }

@@ -1,0 +1,170 @@
+// ===================================================================
+// benchmarks/src/stdlib_suite.ltl  —  stdlib ingest benchmark driver
+// -------------------------------------------------------------------
+// This file is NOT run on its own. benchmarks/run_benchmarks.py
+// concatenates it with the namespaced stdlib modules
+//   xxhash, lz4, chacha20, aho_corasick, radix_sort
+// into benchmarks/build/stdlib_suite.ltl and replaces __BENCH__ with
+// the benchmark name.
+//
+// Every workload uses deterministic, language-independent inputs so
+// that the Python (reference/bench.py) and Node (reference/bench.js)
+// implementations can reproduce byte-identical inputs and outputs.
+// ===================================================================
+
+let BENCH = "__BENCH__"
+
+let FNV_OFFSET = 0xcbf29ce484222325
+let FNV_PRIME  = 0x100000001b3
+let MASK64     = 0xffffffffffffffff
+let HIT_MOD    = 1000000007
+
+// The standalone runtime does not ship char_at(); the stdlib uses it
+// for string indexing, so provide it here.
+fn char_at(s: str, i: int) -> str { return s[i] }
+
+fn fnv1a64(buf: list) -> int {
+    let h = FNV_OFFSET
+    let i = 0
+    while i < len(buf) {
+        h = ((h ^ buf[i]) * FNV_PRIME) & MASK64
+        i = i + 1
+    }
+    return h
+}
+
+fn fnv1a64_u32(xs: list) -> int {
+    let h = FNV_OFFSET
+    let i = 0
+    while i < len(xs) {
+        let v = xs[i]
+        h = ((h ^ (v & 0xff)) * FNV_PRIME) & MASK64
+        h = ((h ^ ((v >> 8) & 0xff)) * FNV_PRIME) & MASK64
+        h = ((h ^ ((v >> 16) & 0xff)) * FNV_PRIME) & MASK64
+        h = ((h ^ ((v >> 24) & 0xff)) * FNV_PRIME) & MASK64
+        i = i + 1
+    }
+    return h
+}
+
+// 1024-byte pseudo-random seed block: b[i] = (i * 31 + 7) & 0xff
+fn base_bytes() -> list {
+    let base = [0] * 1024
+    let i = 0
+    while i < 1024 {
+        base[i] = (i * 31 + 7) & 0xff
+        i = i + 1
+    }
+    return base
+}
+
+// Repeat `base` by doubling until `total` bytes are available.
+fn repeat_bytes(base: list, total: int) -> list {
+    let b = base
+    while len(b) < total { b = b + b }
+    return slice(b, 0, total)
+}
+
+// 1,000 patterns: "p0000" .. "p0999"
+fn make_patterns(n: int) -> list {
+    let out = [0] * n
+    let i = 0
+    while i < n {
+        out[i] = "p" + format_int(i, 4)
+        i = i + 1
+    }
+    return out
+}
+
+// 1024-char text chunk: 16 segments of 64 chars, each segment being
+// 59 LCG chars from a 35-letter alphabet (no 'p') followed by one
+// embedded pattern "p" + zero-padded id.  Repeating the chunk 1024x
+// yields exactly 1 MiB of text with 16 * 1024 = 16,384 pattern hits.
+fn make_text_chunk() -> str {
+    let alphabet = "abcdefghijklmnoqrstuvwxyz0123456789"
+    let n_alpha = len(alphabet)
+    let s = ""
+    let st = 12345
+    let seg = 0
+    while seg < 16 {
+        let j = 0
+        while j < 59 {
+            st = (st * 1103515245 + 12345) & 0x7fffffff
+            s = s + char_at(alphabet, st % n_alpha)
+            j = j + 1
+        }
+        let pid = (seg * 61) % 1000
+        s = s + "p" + format_int(pid, 4)
+        seg = seg + 1
+    }
+    return s
+}
+
+fn bench_xxhash64() {
+    // xxHash64 over 2 MiB
+    let buf = repeat_bytes(base_bytes(), 2097152)
+    print(to_str(xxhash_hash64(buf, 0)))
+}
+
+fn bench_lz4() {
+    // LZ4 compress + decompress round-trip of 4 MiB
+    let data = repeat_bytes(base_bytes(), 4194304)
+    let packed = lz4_compress(data)
+    let back = lz4_decompress(packed)
+    print("clen=" + to_str(len(packed))
+          + " dlen=" + to_str(len(back))
+          + " fnv_c=" + to_str(fnv1a64(packed))
+          + " fnv_d=" + to_str(fnv1a64(back)))
+}
+
+fn bench_chacha20() {
+    // ChaCha20 encrypt 1 MiB (RFC 8439, counter starts at 1)
+    let key = repeat_bytes([1, 2, 3, 4, 5, 6, 7, 8], 32)
+    let nonce = repeat_bytes([9, 10, 11, 12], 12)
+    let data = repeat_bytes(base_bytes(), 1048576)
+    let ct = chacha20_xor(key, nonce, 1, data)
+    print("len=" + to_str(len(ct)) + " fnv=" + to_str(fnv1a64(ct)))
+}
+
+fn bench_aho_corasick() {
+    // Aho-Corasick: 1,000 patterns searched in 1 MiB of text
+    let pats = make_patterns(1000)
+    let auto = aho_corasick_build(pats)
+    let text = make_text_chunk()
+    while len(text) < 1048576 { text = text + text }
+    let hits = aho_corasick_find_all(auto, text)
+    let acc = 0
+    let i = 0
+    while i < len(hits) {
+        acc = (acc * 131 + hits[i][0]) % HIT_MOD
+        acc = (acc * 131 + hits[i][1]) % HIT_MOD
+        i = i + 1
+    }
+    print("hits=" + to_str(len(hits)) + " hash=" + to_str(acc))
+}
+
+fn bench_radix_sort_u32() {
+    // LSD radix sort of 100,000 u32 keys (LCG-generated)
+    let n = 100000
+    let xs = [0] * n
+    let x = 12345
+    let i = 0
+    while i < n {
+        x = (x * 1103515245 + 12345) & 0xffffffff
+        xs[i] = x
+        i = i + 1
+    }
+    let ordered = radix_sort_radix_sort_u32(xs)
+    print("n=" + to_str(len(ordered))
+          + " fnv=" + to_str(fnv1a64_u32(ordered))
+          + " min=" + to_str(ordered[0])
+          + " max=" + to_str(ordered[n - 1]))
+}
+
+fn main() {
+    if BENCH == "xxhash64" { bench_xxhash64() }
+    if BENCH == "lz4" { bench_lz4() }
+    if BENCH == "chacha20" { bench_chacha20() }
+    if BENCH == "aho_corasick" { bench_aho_corasick() }
+    if BENCH == "radix_sort_u32" { bench_radix_sort_u32() }
+}

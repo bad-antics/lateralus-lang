@@ -1,14 +1,17 @@
 # Lateralus Benchmarks
 
 Cross-language micro-benchmarks comparing Lateralus against CPython and
-Node.js on five canonical workloads.
+Node.js on five canonical workloads, plus a **stdlib ingest** suite that
+exercises the real-workload codec / hash / crypto / search / sort modules.
 
 ## Structure
 
     benchmarks/
-      src/              Lateralus source (.ltl) — one per benchmark
+      src/              Lateralus source (.ltl) — one per classic benchmark,
+                        plus stdlib_suite.ltl (driver for the stdlib suite)
       reference/        Python + JavaScript reference implementations
-      results/          results.json + results.md (generated)
+      results/          results.json + results.md (classic suite, generated)
+                        stdlib_results.md (stdlib suite, committed)
       run_benchmarks.py Harness
 
 Each benchmark is implemented **three times** with the same algorithm,
@@ -16,6 +19,8 @@ same constants, and same expected output. The harness verifies that all
 three backends produce byte-identical output before recording timings.
 
 ## Benchmarks
+
+Classic suite (`--suite classic`):
 
 | Name         | Workload                                   | Output  |
 |--------------|--------------------------------------------|---------|
@@ -25,12 +30,43 @@ three backends produce byte-identical output before recording timings.
 | binary_trees | Allocate & traverse a depth-12 binary tree | 8191    |
 | nbody        | 5-body gravitational sim, 5000 steps       | ≈ −14073.19 |
 
+Stdlib ingest suite (`--suite stdlib`):
+
+| Name           | Workload                                        | stdlib modules |
+|----------------|-------------------------------------------------|----------------|
+| xxhash64       | xxHash64 over 2 MiB                             | `stdlib/xxhash.ltl` |
+| lz4            | LZ4 compress + decompress round-trip of 4 MiB   | `stdlib/lz4.ltl` |
+| chacha20       | ChaCha20 encrypt 1 MiB                          | `stdlib/chacha20.ltl` |
+| aho_corasick   | search 1,000 patterns in 1 MiB of text          | `stdlib/aho_corasick.ltl` |
+| radix_sort_u32 | LSD radix sort of 100,000 u32 keys              | `stdlib/radix_sort.ltl` |
+
+The stdlib benchmarks use the real modules from `stdlib/`: the harness
+concatenates `xxhash`, `lz4`, `chacha20`, `aho_corasick` and `radix_sort`
+into one combined source file (`benchmarks/build/stdlib_suite.ltl`),
+namespacing each module's top-level definitions as `<module>_<fn>` (the
+same convention as `tests/stdlib_spiral_wave_*.ltl`) so private helpers
+such as `read_u32_le` do not collide. The driver in
+`benchmarks/src/stdlib_suite.ltl` generates deterministic inputs and
+prints one result line per benchmark; `reference/bench.py` and
+`reference/bench.js` implement the same workloads in pure Python / JS.
+The C99 backend is skipped for this suite because these modules are
+list/dict/str based and outside the typed C codegen's subset.
+
 ## Running
 
+    # both suites (default --suite all)
     python3 benchmarks/run_benchmarks.py --iters 5 --warmup 2
 
-Output is written to `benchmarks/results/results.json` and
-`benchmarks/results/results.md`.
+    # only the stdlib ingest suite
+    python3 benchmarks/run_benchmarks.py --suite stdlib --iters 5 --warmup 2
+
+    # a single benchmark
+    python3 benchmarks/run_benchmarks.py --suite stdlib --filter lz4
+
+Output is written to `benchmarks/results/results.json` +
+`benchmarks/results/results.md` (classic) and
+`benchmarks/results/stdlib_results.json` +
+`benchmarks/results/stdlib_results.md` (stdlib).
 
 ## Methodology & Caveats
 
@@ -70,4 +106,6 @@ closing the remaining gap is:
 4. **LLVM backend** — direct SSA, register allocation, full opt pipeline
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
-See [`results/results.md`](./results/results.md) for the latest table.
+See [`results/results.md`](./results/results.md) for the latest classic table
+and [`results/stdlib_results.md`](./results/stdlib_results.md) for the stdlib
+ingest suite (xxhash64 / lz4 / chacha20 / aho_corasick / radix_sort_u32).
