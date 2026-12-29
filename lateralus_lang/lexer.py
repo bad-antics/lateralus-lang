@@ -381,12 +381,7 @@ class Lexer:
             return
 
         # Numbers
-        if ch.isdigit() or (ch == "-" and self._peek().isdigit()
-                            and not self._tokens
-                            or ch == "0" and self._peek() in "xXbB"):
-            self._read_number(line, col)
-            return
-        if ch.isdigit():
+        if ch.isdecimal() or (ch == "-" and self._peek().isdecimal() and not self._tokens):
             self._read_number(line, col)
             return
 
@@ -501,19 +496,21 @@ class Lexer:
             self._emit(TK.INT, int(raw[2:], 2), line, col)
             return
         is_float = False
-        while self._cur().isdigit() or self._cur() == "_":
+        while self._cur().isdecimal() or self._cur() == "_":
             self._advance()
-        if self._cur() == "." and self._peek().isdigit():
+        if self._cur() == "." and self._peek().isdecimal():
             is_float = True
             self._advance()
-            while self._cur().isdigit() or self._cur() == "_":
+            while self._cur().isdecimal() or self._cur() == "_":
                 self._advance()
         if self._cur() in "eE":
             is_float = True
             self._advance()
             if self._cur() in "+-":
                 self._advance()
-            while self._cur().isdigit():
+            if not self._cur().isdecimal():
+                raise LexError("Expected a decimal exponent", self._file, self._line, self._col)
+            while self._cur().isdecimal():
                 self._advance()
         raw = self._src[start:self._pos].replace("_", "")
         if is_float:
