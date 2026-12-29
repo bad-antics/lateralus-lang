@@ -109,6 +109,18 @@ class TestLinter:
     def setup_method(self):
         self.linter = LateralusLinter()
 
+    def test_deep_nesting_counts_tabs_as_four_spaces(self):
+        for unit in ("    ", "\t"):
+            source = "\n".join(unit * n + "println(1)" for n in range(1, 8))
+            issues = self.linter.lint(source).issues
+            levels = [(i.line, i.severity) for i in issues if i.rule == "deep-nesting"]
+            assert levels == [(5, Severity.INFO), (6, Severity.INFO), (7, Severity.WARNING)]
+
+    def test_mixed_indentation_ignores_tabs_in_body(self):
+        source = '  \t' + ' ' * 13 + 'println("a\tb")'
+        assert not any(i.rule == "deep-nesting" for i in self.linter.lint(source).issues)
+        assert any(i.rule == "deep-nesting" for i in self.linter.lint(" " + source).issues)
+
     def test_unused_variable(self):
         result = self.linter.lint("let unused = 42\nprintln(1)")
         unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
