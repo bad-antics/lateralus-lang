@@ -1,0 +1,130 @@
+// ===================================================================
+// examples/stdlib_calendar.ltl
+// -------------------------------------------------------------------
+// Runnable reference implementation of the Calendar lane documented in
+// stdlib/calendar.ltl: Gregorian leap years, month names/lengths,
+// day-of-week, ISO 8601 week dates, and day arithmetic.
+//
+// Companion to docs/blog/stdlib-calendar-tutorial.ltlml and
+// tests/stdlib_calendar_vector.ltl ($25 recurring stdlib tutorial bounty).
+//
+// Run: lateralus run examples/stdlib_calendar.ltl
+// ===================================================================
+
+// ── Gregorian rules ────────────────────────────────────────────────
+
+fn isLeapYear(year: int) -> bool {
+    // Divisible by 400 → leap; otherwise divisible by 100 → common;
+    // otherwise divisible by 4 → leap.
+    if year % 400 == 0 { return true }
+    if year % 100 == 0 { return false }
+    return year % 4 == 0
+}
+
+fn daysInMonth(year: int, month: int) -> int {
+    let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if month == 2 && isLeapYear(year) { return 29 }
+    return lengths[month - 1]
+}
+
+fn getMonthName(month: int) -> str {
+    let names = ["January", "February", "March", "April", "May", "June",
+                 "July", "August", "September", "October", "November", "December"]
+    return names[month - 1]
+}
+
+// ── Serial day numbers (Howard Hinnant's civil ↔ days algorithms) ──
+// Day 0 is 1970-01-01 (the Unix epoch). Works for proleptic Gregorian
+// dates, including negative day numbers before 1970.
+
+fn daysFromCivil(year: int, month: int, day: int) -> int {
+    let y = year
+    if month <= 2 { y = y - 1 }
+    let era = idiv(y, 400)
+    let yoe = y - era * 400                       // [0, 399]
+    let mp = month - 3
+    if month <= 2 { mp = mp + 12 }                 // Mar=0 .. Feb=11
+    let doy = idiv(153 * mp + 2, 5) + day - 1      // [0, 365]
+    let doe = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civilFromDays(z: int) -> list {
+    let z2 = z + 719468
+    let era = idiv(z2, 146097)
+    let doe = z2 - era * 146097                    // [0, 146096]
+    let yoe = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp = idiv(5 * doy + 2, 153)                // [0, 11]
+    let d = doy - idiv(153 * mp + 2, 5) + 1
+    let m = mp + 3
+    if m > 12 { m = m - 12; y = y + 1 }
+    return [y, m, d]
+}
+
+fn dateArithmetic(year: int, month: int, day: int, delta: int) -> list {
+    return civilFromDays(daysFromCivil(year, month, day) + delta)
+}
+
+// ── Weekday and ISO 8601 week dates ────────────────────────────────
+
+let WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday", "Sunday"]
+
+fn dayOfWeek(year: int, month: int, day: int) -> int {
+    // 0 = Monday .. 6 = Sunday; 1970-01-01 was a Thursday (index 3).
+    return imod(daysFromCivil(year, month, day) + 3, 7)
+}
+
+fn dayName(year: int, month: int, day: int) -> str {
+    return WEEKDAYS[dayOfWeek(year, month, day)]
+}
+
+fn getFirstDayOfWeek(year: int) -> str {
+    return dayName(year, 1, 1)
+}
+
+fn isoWeek(year: int, month: int, day: int) -> list {
+    // ISO week 1 is the week containing the first Thursday of the year,
+    // equivalently the week containing January 4.
+    let dow = dayOfWeek(year, month, day)
+    let thursday = dateArithmetic(year, month, day, 3 - dow)
+    let iso_year = thursday[0]
+    let week1_monday = daysFromCivil(iso_year, 1, 4) - dayOfWeek(iso_year, 1, 4)
+    let thursday_days = daysFromCivil(thursday[0], thursday[1], thursday[2])
+    let week = idiv(thursday_days - week1_monday, 7) + 1
+    return [iso_year, week]
+}
+
+fn nextWeekday(year: int, month: int, day: int) -> list {
+    let d = dateArithmetic(year, month, day, 1)
+    let dow = dayOfWeek(d[0], d[1], d[2])
+    if dow < 5 { return d }
+    return dateArithmetic(d[0], d[1], d[2], 7 - dow)
+}
+
+// ── Demo ───────────────────────────────────────────────────────────
+
+fn main() {
+    println("Calendar — stdlib/calendar.ltl reference implementation")
+    println("")
+
+    let dates = [[2000, 2, 29], [1900, 2, 28], [2021, 1, 1], [2024, 12, 30]]
+    let i = 0
+    while i < len(dates) {
+        let y = dates[i][0]
+        let m = dates[i][1]
+        let d = dates[i][2]
+        let wk = isoWeek(y, m, d)
+        println("{getMonthName(m)} {d}, {y} = {dayName(y, m, d)}, "
+                + "ISO {wk[0]}-W{wk[1]}, leap={isLeapYear(y)}")
+        i = i + 1
+    }
+
+    println("")
+    println("2024-02-28 + 2 days  = " + str(dateArithmetic(2024, 2, 28, 2)))
+    println("Next weekday after 2024-12-27 = " + str(nextWeekday(2024, 12, 27)))
+    println("First day of 2026 = " + getFirstDayOfWeek(2026))
+    println("Days in Feb 2024 = " + str(daysInMonth(2024, 2)))
+}

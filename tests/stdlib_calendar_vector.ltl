@@ -1,0 +1,186 @@
+// ===================================================================
+// tests/stdlib_calendar_vector.ltl
+// -------------------------------------------------------------------
+// Pinned test vectors for the Calendar stdlib lane documented in
+// stdlib/calendar.ltl and demonstrated in examples/stdlib_calendar.ltl.
+//
+// Vectors are pinned to the proleptic Gregorian calendar (ISO 8601):
+// leap-year century rule, month lengths, weekday indices (0=Mon),
+// ISO 8601 week-year/week numbers, and serial-day arithmetic.
+//
+// Run: lateralus run tests/stdlib_calendar_vector.ltl
+// ===================================================================
+
+let tally = {}
+tally["pass"] = 0
+tally["fail"] = 0
+
+fn check(name: str, cond: bool) {
+    if cond {
+        tally["pass"] = tally["pass"] + 1
+        print("  ok   " + name)
+    } else {
+        tally["fail"] = tally["fail"] + 1
+        print("  FAIL " + name)
+    }
+}
+
+// ── Implementation under test ─────────────────────────────────────
+
+fn isLeapYear(year: int) -> bool {
+    if year % 400 == 0 { return true }
+    if year % 100 == 0 { return false }
+    return year % 4 == 0
+}
+
+fn daysInMonth(year: int, month: int) -> int {
+    let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if month == 2 && isLeapYear(year) { return 29 }
+    return lengths[month - 1]
+}
+
+fn getMonthName(month: int) -> str {
+    let names = ["January", "February", "March", "April", "May", "June",
+                 "July", "August", "September", "October", "November", "December"]
+    return names[month - 1]
+}
+
+fn daysFromCivil(year: int, month: int, day: int) -> int {
+    let y = year
+    if month <= 2 { y = y - 1 }
+    let era = idiv(y, 400)
+    let yoe = y - era * 400
+    let mp = month - 3
+    if month <= 2 { mp = mp + 12 }
+    let doy = idiv(153 * mp + 2, 5) + day - 1
+    let doe = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn civilFromDays(z: int) -> list {
+    let z2 = z + 719468
+    let era = idiv(z2, 146097)
+    let doe = z2 - era * 146097
+    let yoe = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp = idiv(5 * doy + 2, 153)
+    let d = doy - idiv(153 * mp + 2, 5) + 1
+    let m = mp + 3
+    if m > 12 { m = m - 12; y = y + 1 }
+    return [y, m, d]
+}
+
+fn dateArithmetic(year: int, month: int, day: int, delta: int) -> list {
+    return civilFromDays(daysFromCivil(year, month, day) + delta)
+}
+
+let WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday", "Sunday"]
+
+fn dayOfWeek(year: int, month: int, day: int) -> int {
+    return imod(daysFromCivil(year, month, day) + 3, 7)
+}
+
+fn dayName(year: int, month: int, day: int) -> str {
+    return WEEKDAYS[dayOfWeek(year, month, day)]
+}
+
+fn getFirstDayOfWeek(year: int) -> str {
+    return dayName(year, 1, 1)
+}
+
+fn isoWeek(year: int, month: int, day: int) -> list {
+    let dow = dayOfWeek(year, month, day)
+    let thursday = dateArithmetic(year, month, day, 3 - dow)
+    let iso_year = thursday[0]
+    let week1_monday = daysFromCivil(iso_year, 1, 4) - dayOfWeek(iso_year, 1, 4)
+    let thursday_days = daysFromCivil(thursday[0], thursday[1], thursday[2])
+    let week = idiv(thursday_days - week1_monday, 7) + 1
+    return [iso_year, week]
+}
+
+fn nextWeekday(year: int, month: int, day: int) -> list {
+    let d = dateArithmetic(year, month, day, 1)
+    let dow = dayOfWeek(d[0], d[1], d[2])
+    if dow < 5 { return d }
+    return dateArithmetic(d[0], d[1], d[2], 7 - dow)
+}
+
+// ── Pinned vector 1: Gregorian leap years ──────────────────────────
+// Century years are leap only when divisible by 400.
+fn test_leap_years() {
+    print("-- leap years --")
+    check("1600 leap", isLeapYear(1600) == true)
+    check("1700 common", isLeapYear(1700) == false)
+    check("1800 common", isLeapYear(1800) == false)
+    check("1900 common", isLeapYear(1900) == false)
+    check("2000 leap", isLeapYear(2000) == true)
+    check("2023 common", isLeapYear(2023) == false)
+    check("2024 leap", isLeapYear(2024) == true)
+    check("2100 common", isLeapYear(2100) == false)
+    check("2400 leap", isLeapYear(2400) == true)
+}
+
+// ── Pinned vector 2: month lengths and names ───────────────────────
+fn test_months() {
+    print("-- months --")
+    check("Jan 2024 = 31", daysInMonth(2024, 1) == 31)
+    check("Feb 1900 = 28", daysInMonth(1900, 2) == 28)
+    check("Feb 2000 = 29", daysInMonth(2000, 2) == 29)
+    check("Feb 2023 = 28", daysInMonth(2023, 2) == 28)
+    check("Feb 2024 = 29", daysInMonth(2024, 2) == 29)
+    check("Apr 2024 = 30", daysInMonth(2024, 4) == 30)
+    check("Dec 2024 = 31", daysInMonth(2024, 12) == 31)
+    check("month 1 = January", getMonthName(1) == "January")
+    check("month 12 = December", getMonthName(12) == "December")
+}
+
+// ── Pinned vector 3: weekday indices (0 = Monday) ──────────────────
+fn test_weekdays() {
+    print("-- weekdays --")
+    check("1969-12-31 = 2 (Wed)", dayOfWeek(1969, 12, 31) == 2)
+    check("1970-01-01 = 3 (Thu)", dayOfWeek(1970, 1, 1) == 3)
+    check("2000-02-29 = 1 (Tue)", dayOfWeek(2000, 2, 29) == 1)
+    check("2021-01-01 = 4 (Fri)", dayOfWeek(2021, 1, 1) == 4)
+    check("2024-01-01 = 0 (Mon)", dayOfWeek(2024, 1, 1) == 0)
+    check("2026-12-22 = 1 (Tue)", dayOfWeek(2026, 12, 22) == 1)
+    check("dayName 2024-01-01", dayName(2024, 1, 1) == "Monday")
+    check("first day 2026", getFirstDayOfWeek(2026) == "Thursday")
+}
+
+// ── Pinned vector 4: ISO 8601 week dates ───────────────────────────
+// Note that early January / late December can belong to another ISO year.
+fn test_iso_weeks() {
+    print("-- ISO 8601 weeks --")
+    check("1970-01-01 -> 1970-W01", isoWeek(1970, 1, 1) == [1970, 1])
+    check("2019-12-30 -> 2020-W01", isoWeek(2019, 12, 30) == [2020, 1])
+    check("2020-12-31 -> 2020-W53", isoWeek(2020, 12, 31) == [2020, 53])
+    check("2021-01-01 -> 2020-W53", isoWeek(2021, 1, 1) == [2020, 53])
+    check("2021-01-04 -> 2021-W01", isoWeek(2021, 1, 4) == [2021, 1])
+    check("2024-12-30 -> 2025-W01", isoWeek(2024, 12, 30) == [2025, 1])
+}
+
+// ── Pinned vector 5: date arithmetic ───────────────────────────────
+fn test_date_arithmetic() {
+    print("-- date arithmetic --")
+    check("epoch round-trip", civilFromDays(daysFromCivil(1970, 1, 1)) == [1970, 1, 1])
+    check("2024-02-28 + 1", dateArithmetic(2024, 2, 28, 1) == [2024, 2, 29])
+    check("2024-02-28 + 2", dateArithmetic(2024, 2, 28, 2) == [2024, 3, 1])
+    check("2023-12-31 + 1", dateArithmetic(2023, 12, 31, 1) == [2024, 1, 1])
+    check("2024-01-01 - 1", dateArithmetic(2024, 1, 1, -1) == [2023, 12, 31])
+    check("2024-01-01 + 365", dateArithmetic(2024, 1, 1, 365) == [2024, 12, 31])
+    check("2024-01-01 + 366", dateArithmetic(2024, 1, 1, 366) == [2025, 1, 1])
+    check("next weekday Fri->Mon", nextWeekday(2024, 12, 27) == [2024, 12, 30])
+    check("next weekday Mon->Tue", nextWeekday(2024, 1, 1) == [2024, 1, 2])
+}
+
+test_leap_years()
+test_months()
+test_weekdays()
+test_iso_weeks()
+test_date_arithmetic()
+
+print("")
+print("PASS " + str(tally["pass"]) + "  FAIL " + str(tally["fail"]))
+assert_eq(tally["fail"], 0, "stdlib_calendar_vector: pinned vectors failed")
