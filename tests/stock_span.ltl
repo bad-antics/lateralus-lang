@@ -1,0 +1,87 @@
+// ===================================================================
+// tests/stock_span.ltl
+// -------------------------------------------------------------------
+// The jump-walk spans() against the brute-force walk the reference
+// implementation uses, over fixed cases and 3,280 deterministic
+// pseudo-random sequences up to 64 days long.
+// ===================================================================
+
+fn slow(prices: list) -> list {
+    let mut out = []
+    for i in range(0, len(prices)) {
+        let mut width = 1
+        let mut j = i - 1
+        while j >= 0 and prices[j] <= prices[i] {
+            width = width + 1
+            j = j - 1
+        }
+        out = push(out, width)
+    }
+    return out
+}
+
+fn fast(prices: list) -> list {
+    let mut out = []
+    for i in range(0, len(prices)) {
+        let p = prices[i]
+        let mut width = 1
+        let mut j = i - 1
+        while j >= 0 and prices[j] <= p {
+            width = width + out[j]
+            j = j - out[j]
+        }
+        out = push(out, width)
+    }
+    return out
+}
+
+// A deterministic source (LCG), so a failure is reproducible from the seed.
+fn random_sequence(seed: int, length: int) -> list {
+    let mut s = seed
+    let mut out = []
+    for _ in range(0, length) {
+        s = (s * 1103515245 + 12345) % 2147483648
+        out = push(out, s % 1000)
+    }
+    return out
+}
+
+@test
+fn test_single_day() {
+    assert_eq(fast([7]), [1])
+    assert_eq(fast([]), [])
+}
+
+@test
+fn test_flat_run_counts_the_whole_run() {
+    assert_eq(fast([5, 5, 5]), [1, 2, 3])
+    assert_eq(slow([5, 5, 5]), [1, 2, 3])
+}
+
+@test
+fn test_equal_price_behind_a_dip() {
+    // The dip is skipped by the jump; the equal day behind it still counts.
+    assert_eq(fast([9, 1, 9]), [1, 1, 3])
+}
+
+@test
+fn test_rising_and_falling() {
+    assert_eq(fast([1, 2, 3, 4]), [1, 2, 3, 4])
+    assert_eq(fast([4, 3, 2, 1]), [1, 1, 1, 1])
+}
+
+@test
+fn test_matches_the_reference_shape() {
+    assert_eq(fast([10, 4, 5, 90, 120, 80]), [1, 1, 2, 4, 5, 1])
+}
+
+@test
+fn test_random_sequences_match_the_brute_force_walk() {
+    let mut seed = 12345
+    for n in range(0, 3280) {
+        let length = n % 64
+        let prices = random_sequence(seed, length)
+        assert_eq(fast(prices), slow(prices), "sequence " + str(n))
+        seed = seed + 7919
+    }
+}
