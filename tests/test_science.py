@@ -257,6 +257,27 @@ class TestDistributions:
         total = sum(binomial_pmf(k, 10, 0.3) for k in range(11))
         assert abs(total - 1.0) < 1e-10
 
+    def test_binomial_pmf_no_underflow_in_tail(self):
+        # P(X=359) and P(X=360) for n=1024, p=1/8 are ~5e-77 / ~1.4e-77;
+        # computing p**k and (1-p)**(n-k) separately underflows to 0.
+        n = 1024
+        for k, expected in (
+            (358, 2.049296169659858e-76),
+            (359, 5.431083362488919e-77),
+            (360, 1.4332025539901314e-77),
+        ):
+            got = binomial_pmf(k, n, 1 / 8)
+            assert got > 0
+            assert abs(got - expected) / expected < 1e-12
+
+    def test_binomial_pmf_edge_cases(self):
+        assert binomial_pmf(0, 10, 0.0) == 1.0
+        assert binomial_pmf(3, 10, 0.0) == 0.0
+        assert binomial_pmf(10, 10, 1.0) == 1.0
+        assert binomial_pmf(3, 10, 1.0) == 0.0
+        assert binomial_pmf(-1, 10, 0.5) == 0.0
+        assert binomial_pmf(11, 10, 0.5) == 0.0
+
 
 class TestInterpolation:
     def test_lagrange_exact(self):
