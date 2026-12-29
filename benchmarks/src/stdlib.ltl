@@ -1,0 +1,93 @@
+// ===================================================================
+// benchmarks/src/stdlib.ltl
+// -------------------------------------------------------------------
+// The five stdlib micro-benchmarks of the "second chapter" set:
+// xxhash64, lz4 round-trip, chacha20, aho-corasick, radix sort.
+//
+// Sizes are fixed and identical in benchmarks/reference/bench.py and
+// bench.js. Lines are printed in this order, one per benchmark:
+//
+//   xxh    <hash of the 2 MB buffer>
+//   lz4    <compressed bytes>:<decompressed length>:<byte sum>
+//   chacha <byte sum of the ciphertext>:<first 8 bytes>
+//   aho    <match count>
+//   radix  <first>:<middle>:<last>
+//
+// No `import` lines: the harness concatenates the five stdlib modules into
+// the build file (--stdlib), so everything is one compilation unit.
+// ===================================================================
+
+fn repeat_to(block: list, bytes_wanted: int) -> list {
+    let out = []
+    while len(out) < bytes_wanted {
+        out = out + block
+    }
+    return out
+}
+
+fn byte_sum(xs: list) -> int {
+    let total = 0
+    for x in xs { total = total + x }
+    return total
+}
+
+fn block_of(size: int, step: int) -> list {
+    let out = []
+    for i in range(0, size) { out = push(out, (i * step) % 256) }
+    return out
+}
+
+fn bench_xxhash() {
+    let buf = repeat_to(block_of(65536, 7), 2097152)
+    let h = hash64(buf, 0)
+    println(str(h))
+}
+
+fn bench_lz4() {
+    let data = repeat_to(block_of(65536, 3), 4194304)
+    let packed = compress(data)
+    let back = decompress(packed)
+    println(str(len(packed)) + ":" + str(len(back)) + ":" + str(byte_sum(back) % 1000003))
+}
+
+fn bench_chacha20() {
+    let key = block_of(32, 11)
+    let nonce = block_of(12, 5)
+    let data = repeat_to(block_of(65536, 13), 1048576)
+    let cipher = xor(key, nonce, 1, data)
+    let head = []
+    for i in range(0, 8) { head = push(head, cipher[i]) }
+    println(str(byte_sum(cipher) % 1000003) + ":" + str(byte_sum(head)))
+}
+
+fn bench_aho() {
+    let patterns = []
+    for i in range(0, 1000) {
+        patterns = push(patterns, "pat" + str(i) + "tern")
+    }
+    let word = "zebra pat17tern quokka pat999tern gnu "
+    let mut acc = ""
+    for _ in range(0, 32768) { acc = acc + word }
+    let auto = build(patterns)
+    let hits = find_all(auto, acc)
+    println(str(len(hits)))
+}
+
+fn bench_radix() {
+    let keys = []
+    let mut x = 12345
+    for _ in range(0, 100000) {
+        x = (x * 1103515245 + 12345) % 4294967296
+        keys = push(keys, x)
+    }
+    let sorted = radix_sort_u32(keys)
+    println(str(sorted[0]) + ":" + str(sorted[50000]) + ":" + str(sorted[99999]))
+}
+
+fn main() {
+    bench_xxhash()
+    bench_lz4()
+    bench_chacha20()
+    bench_aho()
+    bench_radix()
+}

@@ -35,6 +35,7 @@ ErrorBridge for integration with the Lateralus error_engine.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import time
 from dataclasses import dataclass, field
@@ -356,7 +357,7 @@ class Compiler:
         try:
             proc = _sp.run(
                 [_sys.executable, tmp_path],
-                timeout=60,
+                timeout=float(os.environ.get("LATERALUS_RUN_TIMEOUT", "60")),
             )
             result.exit_code = proc.returncode
             if proc.returncode != 0:
