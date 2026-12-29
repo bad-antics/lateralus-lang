@@ -150,6 +150,45 @@ class TestLateralusProfiler:
         elapsed = profiler.end_timing()
         assert elapsed == 0.0
 
+    def test_profile_file_reuse_starts_from_clean_stats(self, tmp_path, monkeypatch):
+        """Regression test: reusing one profiler must not carry call counts over."""
+        import sys
+        from types import SimpleNamespace
+
+        def tokenize():
+            pass
+
+        def parse():
+            pass
+
+        class StubCompiler:
+            def run(self, source, target):
+                {"A": tokenize, "B": parse}[source]()
+
+        stub = SimpleNamespace(Compiler=StubCompiler, Target=SimpleNamespace(PYTHON="py"))
+        monkeypatch.setitem(sys.modules, "lateralus_lang.compiler", stub)
+
+        a = tmp_path / "a.ltl"
+        b = tmp_path / "b.ltl"
+        a.write_text("A")
+        b.write_text("B")
+
+        def measure(prof, path):
+            rows = prof.profile_file(str(path)).function_stats
+            return {
+                s["name"].split()[0]: s["calls"]
+                for s in rows
+                if s["name"].startswith(("tokenize ", "parse "))
+            }
+
+        shared = LateralusProfiler()
+        assert measure(shared, a) == {"tokenize": 1}
+
+        reused_b = measure(shared, b)
+        fresh_b = measure(LateralusProfiler(), b)
+
+        assert reused_b == fresh_b == {"parse": 1}
+
 
 # ─── CompilationProfiler Tests ──────────────────────────────────────────
 
