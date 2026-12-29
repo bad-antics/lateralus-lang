@@ -320,6 +320,7 @@ def main(argv=None) -> int:
         if not result.ok:
             for e in result.errors:
                 print(e.render() if hasattr(e, "render") else str(e), file=sys.stderr)
+        _print_warnings(result)
         return result.exit_code
 
     elif ns.cmd == "build":
@@ -383,6 +384,7 @@ def main(argv=None) -> int:
     elif ns.cmd == "check":
         result = c.compile_file(ns.file, target=Target.CHECK)
         _print_errors(result)
+        _print_warnings(result)
         if result.ok:
             print(f"✓ {ns.file}: OK")
         return 0 if result.ok else 1
@@ -466,7 +468,11 @@ def main(argv=None) -> int:
             _print_errors(result)
             return 1
         # Inject a test-runner tail into the generated Python
-        runner = """
+        # A raw string: the runner is Python source that is written to a
+        # file and executed, so its escapes must survive this literal
+        # intact.  As an ordinary string "\n" would become a real
+        # newline and split the f-strings below across lines.
+        runner = r"""
 import time as _test_time
 _passed = _failed = 0
 for _fn in _LATERALUS_TESTS:
@@ -474,19 +480,20 @@ for _fn in _LATERALUS_TESTS:
     try:
         _fn()
         _ms = (_test_time.perf_counter() - _t0) * 1000
-        print(f"  \033[92m✓\033[0m  {_fn.__name__}  ({_ms:.2f}ms)")
+        print(f"  \033[92mOK\033[0m  {_fn.__name__}  ({_ms:.2f}ms)")
         _passed += 1
     except Exception as _e:
         _ms = (_test_time.perf_counter() - _t0) * 1000
-        print(f"  \033[91m✗\033[0m  {_fn.__name__}  ({_ms:.2f}ms)  →  {_e}")
+        print(f"  \033[91mFAIL\033[0m  {_fn.__name__}  ({_ms:.2f}ms)  ->  {_e}")
         _failed += 1
 print(f"\n  {_passed} passed  {_failed} failed")
 """
-        py_src = result.code + "\n" + runner
+        py_src = (result.python_src or "") + "\n" + runner
         import pathlib
         import subprocess
         import tempfile
-        tmp = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w")
+        tmp = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w",
+                                          encoding="utf-8")
         tmp.write(py_src); tmp.close()
         ret = subprocess.run([sys.executable, tmp.name]).returncode
         pathlib.Path(tmp.name).unlink(missing_ok=True)
@@ -876,6 +883,13 @@ print(f"\n  {_passed} passed  {_failed} failed")
 def _print_errors(result):
     for e in result.errors:
         msg = e.render() if hasattr(e, "render") else str(e)
+        print(msg, file=sys.stderr)
+
+
+def _print_warnings(result):
+    """Report compiler warnings (e.g. a stdlib module that was skipped)."""
+    for w in getattr(result, "warnings", []) or []:
+        msg = w.render() if hasattr(w, "render") else str(w)
         print(msg, file=sys.stderr)
 
 

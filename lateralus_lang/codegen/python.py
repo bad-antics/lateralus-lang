@@ -23,7 +23,7 @@ standalone (add __main__ guard and import shims for the ltl stdlib).
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from ..ast_nodes import (
     AssignStmt,
@@ -105,6 +105,7 @@ from ..ast_nodes import (
     TypePattern,
     UnaryOp,
     UnquoteExpr,
+    UnsafeBlock,
     WhereClause,
     WhileStmt,
     WildcardPattern,
@@ -161,6 +162,9 @@ class PythonTranspiler(ASTVisitor):
         self._use_match = use_match_stmt
         self._lambda_counter = 0
         self._hoisted_lambdas: list[str] = []
+        # Top-level `let` names — module-level variables that a function
+        # may assign to.  Filled in by visit_Program.
+        self._module_globals: Set[str] = set()
 
     def transpile(self, program: Program) -> str:
         # Pre-scan: collect impl blocks keyed by type name so they can be
@@ -219,6 +223,8 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    @staticmethod"
         self._w += "    def read_file(path): return open(path).read()"
         self._w += "    @staticmethod"
+        self._w += "    def read_file_bytes(path): return list(open(path,'rb').read())"
+        self._w += "    @staticmethod"
         self._w += "    def write_file(path, data): open(path, 'w').write(data)"
         self._w += "_io = _IoModule()"
         self._w += "_math = __import__('math')"
@@ -271,6 +277,33 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def str_contains(s, sub): return sub in s"
         self._w += "def str_starts_with(s, p):return s.startswith(p)"
         self._w += "def str_ends_with(s, p):  return s.endswith(p)"
+        # ── stdlib-module compatibility helpers ────────────────────────────
+        # The .ltl modules under stdlib/ call these names, but the
+        # interpreter's preamble only exposed the str_*-prefixed spellings
+        # (and not these at all).  Without them the modules raise NameError
+        # and every file that uses them — examples/spiral_speedway.ltl,
+        # tests/stdlib_spiral_wave_7.ltl — fails to run.
+        #   bytes_of  — used by 20 modules (xxhash, cbor, argon2, jwt, …)
+        #   char_at   — used by 23 modules (aho_corasick, graphql, levenshtein, …)
+        #   split / index_of / starts_with / ends_with / trim / replace
+        #              — the unprefixed spellings of the str_* helpers.
+        self._w += "def bytes_of(s):         return [ord(c) & 255 for c in s]"
+        self._w += "def char_at(s, i):       return s[i:i+1]"
+        self._w += "def read_file_bytes(path): return list(open(path, 'rb').read())"
+        self._w += "def split(s, sep):       return s.split(sep)"
+        self._w += "def index_of(s, sub):    return s.find(sub)"
+        self._w += "def starts_with(s, p):  return s.startswith(p)"
+        self._w += "def ends_with(s, p):    return s.endswith(p)"
+        self._w += "def trim(s):            return s.strip()"
+        self._w += "def replace(s, a, b):   return s.replace(a, b)"
+        self._w += "def try_int(s, default=None):"
+        self._w += "    try:    return int(s)"
+        self._w += "    except (TypeError, ValueError): return default"
+        # range() in the .ltl sources is Python-style: range(n) or range(a, b).
+        self._w += "def range(*a):"
+        self._w += "    if len(a) == 1: return list(_builtins.range(a[0]))"
+        self._w += "    if len(a) == 2: return list(_builtins.range(a[0], a[1]))"
+        self._w += "    return list(_builtins.range(*a))"
         self._w += "def pad_left(s, n, c=' '): return str(s).rjust(n, c)"
         self._w += "def pad_right(s, n, c=' '):return str(s).ljust(n, c)"
         self._w += "def pad_center(s, n, c=' '):return str(s).center(n, c)"
@@ -308,6 +341,9 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def enumerate_list(lst):  return [[i, v] for i, v in _builtins.enumerate(lst)]"
         self._w += "def foldl(lst, init, fn): return _functools.reduce(fn, lst, init)"
         self._w += "def repeat_str(s, n):     return s * n"
+        # `repeat(s, n)` is the spelling used by examples/spiral_speedway.ltl
+        # and by stdlib/fmt.ltl; repeat_str is the same function.
+        self._w += "repeat = repeat_str"
         self._w += "def count(lst, pred=None): return sum(1 for x in lst if (pred(x) if pred else True))"
         self._w += "def take(lst, n):          return lst[:n]"
         self._w += "def drop(lst, n):          return lst[n:]"
@@ -832,7 +868,15 @@ class PythonTranspiler(ASTVisitor):
         for imp in node.imports:
             imp.accept(self)
         has_main = False
+        # Top-level `let mut` names are module-level variables in
+        # Lateralus: a function may assign to them and the assignment is
+        # visible everywhere.  Python needs an explicit `global`
+        # declaration inside the function for that, otherwise the name
+        # becomes a local and the assignment raises UnboundLocalError.
+        self._module_globals: Set[str] = set()
         for stmt in node.body:
+            if isinstance(stmt, LetDecl):
+                self._module_globals.add(stmt.name)
             # Flush any hoisted block-lambdas before the statement that uses them
             self._flush_hoisted_lambdas()
             stmt.accept(self)
@@ -855,6 +899,47 @@ class PythonTranspiler(ASTVisitor):
             for line in fn_code.split("\n"):
                 self._w += line
             self._w += ""
+
+    def _assigned_module_globals(self, body) -> Set[str]:
+        """Module-level variables this function body assigns to.
+
+        A Lateralus function may assign to a top-level `let` variable; in
+        Python that needs a `global` declaration, otherwise the name is
+        treated as local and the read raises UnboundLocalError.
+        """
+        import dataclasses
+
+        globals_ = getattr(self, "_module_globals", set())
+        if not globals_:
+            return set()
+
+        found: Set[str] = set()
+
+        def visit(node) -> None:
+            if node is None or not dataclasses.is_dataclass(node):
+                return
+            if isinstance(node, AssignStmt):
+                target = node.target
+                if isinstance(target, Ident) and target.name in globals_:
+                    found.add(target.name)
+            for f in dataclasses.fields(node):
+                child = getattr(node, f.name, None)
+                if child is None:
+                    continue
+                if isinstance(child, list):
+                    for c in child:
+                        if dataclasses.is_dataclass(c):
+                            visit(c)
+                        elif isinstance(c, tuple):
+                            for cc in c:
+                                if dataclasses.is_dataclass(cc):
+                                    visit(cc)
+                elif dataclasses.is_dataclass(child):
+                    visit(child)
+
+        if body is not None:
+            visit(body)
+        return found
 
     def visit_ImportStmt(self, node: ImportStmt):
         alias = node.alias or node.path.replace(".", "_")
@@ -925,8 +1010,14 @@ class PythonTranspiler(ASTVisitor):
         params = self._render_params(node.params)
         kw = "async def" if node.is_async else "def"
         self._w += f"{kw} {node.name}({params}):"
+        # Declare the module-level variables this function assigns to, so
+        # the assignment updates the shared variable instead of raising
+        # UnboundLocalError.
+        assigned = self._assigned_module_globals(node.body)
         if node.body and node.body.stmts:
             with self._w.indent():
+                if assigned:
+                    self._w += f"global {', '.join(sorted(assigned))}"
                 self._emit_fn_body(node.body)
         else:
             with self._w.indent():
@@ -1081,6 +1172,20 @@ class PythonTranspiler(ASTVisitor):
         for stmt in node.stmts:
             stmt.accept(self)
 
+    def _emit_block(self, node: Optional[BlockStmt]):
+        """Emit a block, making sure it is never syntactically empty.
+
+        An empty `if`/`while`/`for` body is valid Lateralus (a block may
+        contain only comments) but not valid Python, so an empty block
+        becomes `pass`.
+        """
+        stmts = list(node.stmts) if node is not None else []
+        with self._w.indent():
+            if not stmts:
+                self._w += "pass"
+            else:
+                node.accept(self)
+
     def visit_ExprStmt(self, node: ExprStmt):
         code = self._expr(node.expr)
         self._flush_hoisted_lambdas()
@@ -1093,16 +1198,13 @@ class PythonTranspiler(ASTVisitor):
 
     def visit_IfStmt(self, node: IfStmt):
         self._w += f"if {self._expr(node.condition)}:"
-        with self._w.indent():
-            node.then_block.accept(self)
+        self._emit_block(node.then_block)
         for ec, eb in node.elif_arms:
             self._w += f"elif {self._expr(ec)}:"
-            with self._w.indent():
-                eb.accept(self)
+            self._emit_block(eb)
         if node.else_block:
             self._w += "else:"
-            with self._w.indent():
-                node.else_block.accept(self)
+            self._emit_block(node.else_block)
 
     def visit_MatchStmt(self, node: MatchStmt):
         if self._use_match:
@@ -1138,18 +1240,25 @@ class PythonTranspiler(ASTVisitor):
 
     def visit_WhileStmt(self, node: WhileStmt):
         self._w += f"while {self._expr(node.condition)}:"
-        with self._w.indent():
-            node.body.accept(self)
+        self._emit_block(node.body)
+
+    def visit_UnsafeBlock(self, node: UnsafeBlock):
+        """unsafe { ... } — unchecked block allowing raw pointer ops.
+
+        `unsafe` is a compile-time safety marker, not a runtime
+        construct: the block's statements are emitted unchanged.  (The
+        memory-safety checks it suppresses are enforced by the analyzer,
+        not by the generated code.)
+        """
+        self._emit_block(node.body)
 
     def visit_LoopStmt(self, node: LoopStmt):
         self._w += "while True:"
-        with self._w.indent():
-            node.body.accept(self)
+        self._emit_block(node.body)
 
     def visit_ForStmt(self, node: ForStmt):
         self._w += f"for {node.var} in {self._expr(node.iter)}:"
-        with self._w.indent():
-            node.body.accept(self)
+        self._emit_block(node.body)
 
     def visit_TryStmt(self, node: TryStmt):
         # Map common Lateralus error type names to Python exception types
@@ -1167,15 +1276,13 @@ class PythonTranspiler(ASTVisitor):
             "AssertionError": "AssertionError",
         }
         self._w += "try:"
-        with self._w.indent():
-            node.body.accept(self)
+        self._emit_block(node.body)
         for clause in node.recoveries:
             py_exc = _exc_map.get(clause.error_type, clause.error_type or "Exception") \
                      if clause.error_type else "Exception"
             exc_decl = f"{py_exc} as {clause.binding}" if clause.binding else py_exc
             self._w += f"except {exc_decl}:"
-            with self._w.indent():
-                clause.body.accept(self)
+            self._emit_block(clause.body)
         if node.ensure:
             self._w += "finally:"
             with self._w.indent():
