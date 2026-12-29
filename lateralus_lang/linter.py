@@ -501,11 +501,16 @@ class LateralusLinter:
         # Count lines until matching closing brace
         brace_count = 0
         fn_lines = 0
+        saw_open_brace = False
         for j in range(lineno - 1, len(all_lines)):
             l = all_lines[j]
-            brace_count += l.count("{") - l.count("}")
+            opens = l.count("{")
+            closes = l.count("}")
+            if opens:
+                saw_open_brace = True
+            brace_count += opens - closes
             fn_lines += 1
-            if brace_count <= 0 and fn_lines > 1:
+            if saw_open_brace and brace_count <= 0:
                 break
 
         if fn_lines > 50:
