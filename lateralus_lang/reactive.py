@@ -100,8 +100,12 @@ class Signal(Generic[T]):
             self._value = value
             observers = list(self._observers)
             subscribers = list(self._subscribers.values())
+        # Invalidate every branch before an effect can read through another one.
+        pending: set[Computed | Effect] = set()
         for obs in observers:
-            obs._invalidate()
+            obs._invalidate(pending)
+        if pending:
+            _effect_scheduler.schedule(pending)
         for cb in subscribers:
             cb(value)
 
@@ -142,19 +146,20 @@ class Computed(Generic[T]):
         self._name = name or f"computed_{id(self)}"
         self._value: Optional[T] = None
         self._valid: bool = False
+        self._retry_on_change = False
         self._observers: weakref.WeakSet["Computed"] = weakref.WeakSet()
         self._lock = threading.Lock()
 
-    def _invalidate(self) -> None:
-        observers = []
+    def _invalidate(self, pending: set[Computed | Effect]) -> None:
         with self._lock:
-            if self._valid:
-                self._valid = False
-                observers = list(self._observers)
+            if not self._valid and not self._retry_on_change:
+                return
+            self._valid = False
+            self._retry_on_change = False
+            observers = list(self._observers)
+        pending.add(self)
         for obs in observers:
-            obs._invalidate()
-        # Also run effects if any
-        _effect_scheduler.schedule(self)
+            obs._invalidate(pending)
 
     def get(self) -> T:
         """Return the current (possibly recomputed) value."""
@@ -191,15 +196,16 @@ class Computed(Generic[T]):
 # Effect — reactive side effect
 # ---------------------------------------------------------------------------
 
-class _EffectScheduler:
-    """Batches and runs effects."""
+class _EffectScheduler(threading.local):
+    """Keep pending effects local to the thread performing the write."""
 
     def __init__(self) -> None:
-        self._pending: set[Any] = set()
+        self._pending: set[Computed | Effect] = set()
+        self._flushing: list[set[Effect]] = []
         self._batching: bool = False
 
-    def schedule(self, computation: Any) -> None:
-        self._pending.add(computation)
+    def schedule(self, pending: set[Computed | Effect]) -> None:
+        self._pending.update(pending)
         if not self._batching:
             self._flush()
 
@@ -211,10 +217,32 @@ class _EffectScheduler:
         self._flush()
 
     def _flush(self) -> None:
-        while self._pending:
-            comp = self._pending.pop()
-            if isinstance(comp, Effect):
-                comp._run()
+        pending, self._pending = self._pending, set()
+        effects = {item for item in pending if isinstance(item, Effect)}
+        # A nested write runs its own effects now, including any still waiting
+        # in an outer flush. Leave unrelated effects to their original caller.
+        for outer in self._flushing:
+            outer.difference_update(effects)
+        self._flushing.append(effects)
+        first_error = None
+        try:
+            while effects:
+                effect = effects.pop()
+                try:
+                    effect._run()
+                except Exception as exc:
+                    if first_error is None:
+                        first_error = exc
+        finally:
+            self._flushing.pop()
+        if first_error is not None:
+            # An effect can fail before reading any of its invalidated inputs.
+            # Wake it on the next write without restoring stale cached values.
+            for item in pending:
+                if isinstance(item, Computed):
+                    with item._lock:
+                        item._retry_on_change = not item._valid
+            raise first_error
 
 
 _effect_scheduler = _EffectScheduler()
@@ -246,9 +274,9 @@ class Effect:
         finally:
             _ctx.pop()
 
-    def _invalidate(self) -> None:
+    def _invalidate(self, pending: set[Computed | Effect]) -> None:
         if self._active:
-            _effect_scheduler.schedule(self)
+            pending.add(self)
 
     def dispose(self) -> None:
         """Stop this effect from re-running."""
