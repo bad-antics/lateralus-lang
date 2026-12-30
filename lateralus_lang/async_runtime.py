@@ -527,10 +527,14 @@ class CancellationToken:
     def on_cancel(self, callback: Callable):
         """Register a callback invoked when cancellation fires."""
         with self._lock:
-            if self._cancelled:
-                callback(self._reason)
-            else:
+            if not self._cancelled:
                 self._callbacks.append(callback)
+                return
+            reason = self._reason
+        # Invoke late callbacks outside the lock so a callback that re-enters
+        # the token (e.g. calls cancel() or registers another callback) cannot
+        # deadlock; the normal cancel path already calls callbacks unlocked.
+        callback(reason)
 
     def check(self):
         """Raise ``CancelledError`` if the token has been cancelled."""

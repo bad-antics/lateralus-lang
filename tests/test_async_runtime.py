@@ -238,3 +238,44 @@ class TestAsyncPipelineExecutor:
         pipe.add_stage(lambda s: s + "!")
         result = pipe.execute_sync(42)
         assert result == "42!"
+
+
+class TestCancellationToken:
+    def test_on_cancel_fired_immediately_after_cancel(self):
+        from lateralus_lang.async_runtime import CancellationToken
+
+        token = CancellationToken()
+        token.cancel("shutdown")
+        seen = []
+        token.on_cancel(seen.append)
+        assert seen == ["shutdown"]
+
+    def test_on_cancel_reentrant_cancel_does_not_deadlock(self):
+        """Regression for #3344: invoking a late callback while holding the
+        lock deadlocked if the callback re-entered the token."""
+        from lateralus_lang.async_runtime import CancellationToken
+
+        token = CancellationToken()
+        token.cancel("shutdown")
+        seen = []
+
+        def callback(reason):
+            token.cancel("ignored")
+            seen.append(reason)
+
+        worker = threading.Thread(target=token.on_cancel, args=(callback,), daemon=True)
+        worker.start()
+        worker.join(timeout=1)
+        assert not worker.is_alive()
+        assert seen == ["shutdown"]
+        assert token.reason == "shutdown"
+
+    def test_on_cancel_registers_callback_before_cancel(self):
+        from lateralus_lang.async_runtime import CancellationToken
+
+        token = CancellationToken()
+        seen = []
+        token.on_cancel(seen.append)
+        assert seen == []
+        token.cancel("done")
+        assert seen == ["done"]
