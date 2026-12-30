@@ -1,0 +1,109 @@
+// Pinned tutorial vectors for semantic-version ordering and bumps.
+
+let STATE = {}
+STATE["pass"] = 0
+STATE["fail"] = 0
+
+fn check(name: str, cond: bool) {
+    if cond {
+        STATE["pass"] = STATE["pass"] + 1
+        println("ok " + name)
+    } else {
+        STATE["fail"] = STATE["fail"] + 1
+        println("FAIL " + name)
+    }
+}
+
+fn strip_leading_v(s: str) -> str {
+    if len(s) > 0 && (s[0] == "v" || s[0] == "V") { return slice(s, 1, len(s)) }
+    return s
+}
+
+fn find_char(s: str, target: str) -> int {
+    let i = 0
+    while i < len(s) {
+        if s[i] == target { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn parse_nonnegative(s: str) -> int {
+    let n = 0
+    let i = 0
+    while i < len(s) {
+        if s[i] < "0" || s[i] > "9" { return -1 }
+        n = n * 10 + ord(s[i]) - 48
+        i = i + 1
+    }
+    return n
+}
+
+fn parse_core(s: str) -> list {
+    let nums = []
+    let start = 0
+    let i = 0
+    while i <= len(s) {
+        if i == len(s) || s[i] == "." {
+            nums = nums + [parse_nonnegative(slice(s, start, i))]
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return nums
+}
+
+fn parse_semver(version: str) -> list {
+    let s = strip_leading_v(version)
+    let build = ""
+    let plus = find_char(s, "+")
+    if plus >= 0 {
+        build = slice(s, plus + 1, len(s))
+        s = slice(s, 0, plus)
+    }
+    let pre = ""
+    let dash = find_char(s, "-")
+    if dash >= 0 {
+        pre = slice(s, dash + 1, len(s))
+        s = slice(s, 0, dash)
+    }
+    let nums = parse_core(s)
+    return [nums[0], nums[1], nums[2], pre, build]
+}
+
+fn compare_semver(a: list, b: list) -> int {
+    let i = 0
+    while i < 3 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+        i = i + 1
+    }
+    if len(a[3]) == 0 && len(b[3]) == 0 { return 0 }
+    if len(a[3]) == 0 { return 1 }
+    if len(b[3]) == 0 { return -1 }
+    if a[3] < b[3] { return -1 }
+    if a[3] > b[3] { return 1 }
+    return 0
+}
+
+fn bump_patch(v: list) -> list {
+    return [v[0], v[1], v[2] + 1, "", ""]
+}
+
+fn main() {
+    let release = parse_semver("v2.4.0+build.18")
+    check("leading v and core", release[0] == 2 && release[1] == 4 && release[2] == 0)
+    check("build metadata separated", release[3] == "" && release[4] == "build.18")
+    check("ignored build equality", compare_semver(release, parse_semver("2.4.0")) == 0)
+    check("release above prerelease", compare_semver(parse_semver("2.4.0-beta.2"), release) == -1)
+    check("module compares prerelease strings lexicographically", compare_semver(parse_semver("2.4.0-beta.2"), parse_semver("2.4.0-beta.10")) == 1)
+    check("different identifiers", compare_semver(parse_semver("2.4.0-alpha"), parse_semver("2.4.0-beta")) == -1)
+    check("patch wins before prerelease", compare_semver(parse_semver("2.4.0-beta"), parse_semver("2.3.9")) == 1)
+    check("equal stable versions", compare_semver(parse_semver("1.0.0"), parse_semver("1.0.0")) == 0)
+    check("patch bump resets labels", bump_patch(parse_semver("2.4.0-beta.7+old")) == [2, 4, 1, "", ""])
+    check("parsed full form round trip", parse_semver("2.4.0-beta.2+build.18")[3] == "beta.2")
+    println("pass=" + str(STATE["pass"]) + " fail=" + str(STATE["fail"]))
+    if STATE["fail"] > 0 { exit(1) }
+}
+
+main()
