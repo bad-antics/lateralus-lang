@@ -373,17 +373,29 @@ class Observable(Generic[T]):
 
     def buffer(self, size: int) -> "Observable[list[T]]":
         """Collect items into fixed-size buffers."""
+        if size <= 0:
+            raise ValueError("buffer size must be positive")
+
         def subscribe(observer: "Observer[list[T]]") -> None:
             buf: list[T] = []
+
             def on_next(val: T) -> None:
                 buf.append(val)
                 if len(buf) >= size:
-                    observer.on_next(list(buf))
+                    # Snapshot and clear before notifying downstream so a
+                    # re-entrant emit()/complete() from the observer sees a
+                    # fresh buffer instead of the already-delivered items.
+                    batch = list(buf)
                     buf.clear()
+                    observer.on_next(batch)
+
             def on_complete() -> None:
                 if buf:
-                    observer.on_next(list(buf))
+                    batch = list(buf)
+                    buf.clear()
+                    observer.on_next(batch)
                 observer.on_complete()
+
             self.subscribe(on_next=on_next, on_error=observer.on_error, on_complete=on_complete)
         return Observable(subscribe)
 

@@ -222,6 +222,39 @@ class TestObservable:
         obs.subscribe(lambda v: result.append(v))
         assert result == [[1, 2], [3, 4], [5, 6]]
 
+    def test_buffer_reentrant_emit_does_not_duplicate_batch(self):
+        """Regression for #3349: re-entrant emit from the batch observer must
+        not resend items already delivered (stale buffer)."""
+        s = Subject()
+        result = []
+
+        def receive(batch):
+            result.append(batch)
+            if len(result) == 1:
+                s.emit(30)
+
+        s.as_observable().buffer(2).subscribe(receive)
+        s.emit(1)
+        s.emit(2)
+        s.emit(3)
+        s.complete()
+        assert result == [[1, 2], [30, 3]]
+
+    def test_buffer_reentrant_complete_does_not_flush_duplicate(self):
+        """Regression for #3349: re-entrant complete() must not flush the
+        just-delivered buffer a second time."""
+        s = Subject()
+        result = []
+
+        def receive(batch):
+            result.append(batch)
+            s.complete()
+
+        s.as_observable().buffer(2).subscribe(receive)
+        s.emit(1)
+        s.emit(2)
+        assert result == [[1, 2]]
+
     def test_sum_operator(self):
         total = Observable.of(10, 20, 30).sum()
         assert total == 60
