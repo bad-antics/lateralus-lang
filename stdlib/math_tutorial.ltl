@@ -1,0 +1,54 @@
+--- stdlib/math_tutorial.ltl
+--- Tutorial: Locating a robot by distance along a path with repeated waypoints.
+--- 
+--- Problem: When tracking robot movement, sensors may record the exact same position 
+--- multiple times during a stop (e.g., (3,4) -> (3,4)). This creates a zero-length segment 
+--- that can cause division-by-zero errors when calculating proportional interpolation.
+--- Solution: Use `hypot` and `lerp` to accumulate segment lengths and interpolate only 
+--- within non-zero segments.
+
+import stdlib.math as math;
+
+fn locate_robot(path: List[(Float, Float)], target_distance: Float) -> (Float, Float) {
+    let mut accumulated_distance = 0.0;
+    let mut i = 0;
+    
+    while i < path.len() - 1 {
+        let p1 = path[i];
+        let p2 = path[i + 1];
+        let seg_len = math.hypot(p2.0 - p1.0, p2.1 - p1.1);
+        
+        if accumulated_distance + seg_len >= target_distance {
+            if seg_len == 0.0 {
+                return p1;
+            }
+            let remaining = target_distance - accumulated_distance;
+            let t = remaining / seg_len;
+            return (math.lerp(p1.0, p2.0, t), math.lerp(p1.1, p2.1, t));
+        }
+        
+        accumulated_distance = accumulated_distance + seg_len;
+        i = i + 1;
+    }
+    
+    return path[path.len() - 1];
+}
+
+test "robot path interpolation with repeated waypoints" {
+    let path = [(0.0, 0.0), (3.0, 4.0), (3.0, 4.0), (0.0, 8.0)];
+    
+    -- At 5.0 m, should be at (3,4) exactly after the first segment
+    let pos_5 = locate_robot(path, 5.0);
+    assert(pos_5.0 == 3.0);
+    assert(pos_5.1 == 4.0);
+    
+    -- At 7.5 m, should cross the zero-length segment and interpolate on the second active segment
+    let pos_7_5 = locate_robot(path, 7.5);
+    assert(pos_7_5.0 == 1.5);
+    assert(pos_7_5.1 == 6.0);
+    
+    -- At 10.0 m, should reach the end (0,8)
+    let pos_10 = locate_robot(path, 10.0);
+    assert(pos_10.0 == 0.0);
+    assert(pos_10.1 == 8.0);
+}
