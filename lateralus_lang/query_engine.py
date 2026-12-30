@@ -388,6 +388,13 @@ class Query:
 # Join execution
 # ---------------------------------------------------------------------------
 
+def _join_key(record: Record, field: str) -> Any:
+    """Prefer existing literal keys, falling back to nested dot notation."""
+    if field in record or "." not in field:
+        return record.get(field)
+    return _get_field(record, field)
+
+
 def _apply_join(left: Collection, clause) -> Collection:
     if isinstance(clause, LambdaJoinClause):
         result = []
@@ -404,14 +411,14 @@ def _apply_join(left: Collection, clause) -> Collection:
 
     right_idx: dict[Any, list[Record]] = {}
     for r in right:
-        k = r.get(clause.on_right)
+        k = _join_key(r, clause.on_right)
         right_idx.setdefault(k, []).append(r)
 
     result = []
     matched_right: set[int] = set()
 
     for l in left:
-        lk = l.get(clause.on_left)
+        lk = _join_key(l, clause.on_left)
         matches = right_idx.get(lk, [])
         if matches:
             for r in matches:

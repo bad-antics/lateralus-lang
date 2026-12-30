@@ -234,6 +234,13 @@ class TestJoins:
         # At least some results
         assert len(result) >= 1
 
+    def test_nested_keys_join(self):
+        users = [{"user": {"id": 1}}, {"user": {"id": 2}}]
+        orders = [{"order": {"owner": 2}}, {"order": {"owner": 1}}]
+        rows = Query().from_(users).join(orders, "user.id", "order.owner").execute()
+        pairs = [(r["user"]["id"], r["order"]["owner"]) for r in rows]
+        assert pairs == [(1, 1), (2, 2)]
+
 
 # ---------------------------------------------------------------------------
 # Pagination
