@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arrow IPC framing in Lateralus</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+  </nav>
+  <main>
+    <h1>Arrow IPC framing with stdlib.arrow_ipc</h1>
+    <p><code>stdlib/arrow_ipc.ltl</code> implements the wire-visible part of an Apache Arrow IPC stream: a four-byte continuation marker, a little-endian metadata length, aligned metadata, and an aligned body. It does not interpret FlatBuffers; the metadata remains an opaque byte list supplied by the caller.</p>
+
+    <h2>The four-byte units</h2>
+    <pre><code>enc_u32_le(0xffffffff) == [255, 255, 255, 255]
+enc_u32_le(8)          == [8, 0, 0, 0]</code></pre>
+    <p>The first value is Arrow's continuation marker. The second is the metadata length. Reading it back uses the inverse shifts in <code>parse_frame_header</code>.</p>
+
+    <h2>Alignment before concatenation</h2>
+    <p><code>frame_message</code> pads metadata and body independently to eight bytes before concatenating them. For metadata <code>[1]</code> and body <code>[7, 8]</code>, the exact stream is:</p>
+    <pre><code>[255, 255, 255, 255, 8, 0, 0, 0,
+ 1, 0, 0, 0, 0, 0, 0, 0,
+ 7, 8, 0, 0, 0, 0, 0, 0]</code></pre>
+    <p>Keep the two aligned parts separate in your head even though the function returns one list: the metadata length is <code>8</code>, not the total length <code>16</code>.</p>
+
+    <h2>End of stream</h2>
+    <pre><code>end_of_stream() == [255, 255, 255, 255, 0, 0, 0, 0]</code></pre>
+    <p>A zero metadata length after another continuation marker is the end-of-stream sentinel.</p>
+
+    <h2>Run the pinned example</h2>
+    <pre><code>python3 -m lateralus_lang check examples/arrow_ipc_tutorial.ltl
+PYTHONPATH=. python3 -m lateralus_lang run examples/arrow_ipc_tutorial.ltl
+python3 -m lateralus_lang run tests/stdlib_arrow_ipc_tutorial.ltl</code></pre>
+    <p>The example prints the pinned frame above. The test also pins the end-of-stream marker and verifies the parsed metadata length and header size.</p>
+
+    <h2>Version caveat</h2>
+    <p>With Lateralus 3.2.0, <code>import stdlib.arrow_ipc</code> passes <code>check</code>, but the generated Python preamble does not bind the module symbol at runtime. The tutorial example therefore repeats the small framing helpers locally rather than claiming an import path that currently fails. This disclosure is intentional; it makes the example runnable without hiding the issue.</p>
+  </main>
+</body>
+</html>
