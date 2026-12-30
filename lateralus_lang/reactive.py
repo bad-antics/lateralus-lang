@@ -74,7 +74,7 @@ class Signal(Generic[T]):
         self._value: T = initial
         self._name: str = name or f"signal_{id(self)}"
         self._observers: weakref.WeakSet["Computed"] = weakref.WeakSet()
-        self._subscribers: dict[int, Callable] = {}
+        self._subscribers: dict[object, Callable] = {}
         self._lock = threading.Lock()
 
     def get(self) -> T:
@@ -111,10 +111,16 @@ class Signal(Generic[T]):
 
     def subscribe(self, callback: Callable[[T], None]) -> Callable[[], None]:
         """Subscribe to value changes. Returns a dispose callable."""
-        key = id(callback)
-        self._subscribers[key] = callback
+        # Each registration gets its own key. Keying on ``id(callback)`` made
+        # two registrations of the same callable share one slot: the second
+        # overwrote the first, and calling the first disposer a second time
+        # silently removed the still-active later subscription.
+        key = object()
+        with self._lock:
+            self._subscribers[key] = callback
         def dispose() -> None:
-            self._subscribers.pop(key, None)
+            with self._lock:
+                self._subscribers.pop(key, None)
         return dispose
 
     def __repr__(self) -> str:
