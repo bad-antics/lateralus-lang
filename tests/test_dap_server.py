@@ -295,6 +295,71 @@ class TestBreakpoints:
         assert resp["body"]["breakpoints"] == []
         assert server.breakpoints[ltl_file] == []
 
+    def test_set_breakpoints_replaces_previous_lines(self, server, capture, ltl_file):
+        # Moving a breakpoint must stop the old line from triggering.
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=10, arguments={
+            "source": {"path": ltl_file},
+            "breakpoints": [{"line": 2}],
+        }))
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=11, arguments={
+            "source": {"path": ltl_file},
+            "breakpoints": [{"line": 4}],
+        }))
+
+        dbg = server.debugger
+        assert dbg is not None
+        assert [(bp.file, bp.line) for bp in dbg.breakpoints] == [(ltl_file, 4)]
+
+        dbg.do_continue()
+        dbg.on_line(ltl_file, 2, {})
+        assert dbg.paused is False
+        dbg.do_continue()
+        dbg.on_line(ltl_file, 4, {})
+        assert dbg.paused is True
+
+    def test_clearing_breakpoints_keeps_other_sources(self, server, capture, ltl_file, tmp_path):
+        other = str(tmp_path / "other.ltl")
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=12, arguments={
+            "source": {"path": other},
+            "breakpoints": [{"line": 9}],
+        }))
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=13, arguments={
+            "source": {"path": ltl_file},
+            "breakpoints": [{"line": 2}, {"line": 4}],
+        }))
+
+        # Clear only ltl_file; the other source's breakpoint must survive.
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=14, arguments={
+            "source": {"path": ltl_file},
+            "breakpoints": [],
+        }))
+
+        dbg = server.debugger
+        assert dbg is not None
+        assert [(bp.file, bp.line) for bp in dbg.breakpoints] == [(other, 9)]
+
+        for line in (2, 4):
+            dbg.do_continue()
+            dbg.on_line(ltl_file, line, {})
+            assert dbg.paused is False
+        dbg.do_continue()
+        dbg.on_line(other, 9, {})
+        assert dbg.paused is True
+
+    def test_repeated_set_breakpoints_does_not_duplicate(self, server, capture, ltl_file):
+        args = {
+            "source": {"path": ltl_file},
+            "breakpoints": [{"line": 2}, {"line": 7}],
+        }
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=15, arguments=args))
+        server.handle_set_breakpoints(_make_request("setBreakpoints", seq=16, arguments=args))
+
+        dbg = server.debugger
+        assert dbg is not None
+        assert [(bp.file, bp.line) for bp in dbg.breakpoints] == [
+            (ltl_file, 2), (ltl_file, 7),
+        ]
+
 
 # -----------------------------------------------------------------------------
 # Threads

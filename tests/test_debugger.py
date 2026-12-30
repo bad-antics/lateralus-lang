@@ -130,6 +130,19 @@ class TestDebugger:
         self.debugger.clear_breakpoints()
         assert len(self.debugger.breakpoints) == 0
 
+    def test_remove_breakpoints_for_file(self):
+        self.debugger.add_breakpoint("a.ltl", 1)
+        self.debugger.add_breakpoint("a.ltl", 5)
+        self.debugger.add_breakpoint("b.ltl", 9)
+        removed = self.debugger.remove_breakpoints_for_file("a.ltl")
+        assert removed == 2
+        assert [(bp.file, bp.line) for bp in self.debugger.breakpoints] == [("b.ltl", 9)]
+
+    def test_remove_breakpoints_for_missing_file(self):
+        self.debugger.add_breakpoint("b.ltl", 9)
+        assert self.debugger.remove_breakpoints_for_file("a.ltl") == 0
+        assert len(self.debugger.breakpoints) == 1
+
     def test_add_watch(self):
         self.debugger.add_watch("x + 1")
         assert len(self.debugger.watches) == 1

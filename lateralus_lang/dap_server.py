@@ -198,6 +198,11 @@ class DAPServer:
         verified_breakpoints = []
         self.breakpoints[source_path] = []
 
+        # DAP setBreakpoints replaces every breakpoint for the named source,
+        # so drop any breakpoints previously registered for this file.
+        if self.debugger:
+            self.debugger.remove_breakpoints_for_file(source_path)
+
         for bp_spec in breakpoint_specs:
             line = bp_spec.get("line", 0)
             condition = bp_spec.get("condition")

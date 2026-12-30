@@ -131,6 +131,15 @@ class LateralusDebugger:
         """Remove all breakpoints."""
         self.breakpoints.clear()
 
+    def remove_breakpoints_for_file(self, file: str) -> int:
+        """Remove all breakpoints for a single file.
+
+        Returns the number of breakpoints removed.
+        """
+        before = len(self.breakpoints)
+        self.breakpoints = [bp for bp in self.breakpoints if bp.file != file]
+        return before - len(self.breakpoints)
+
     # --- Watch Expressions -----------------------------------------
 
     def add_watch(self, expression: str) -> WatchExpression:
