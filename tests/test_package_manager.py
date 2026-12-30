@@ -2,6 +2,8 @@
 Tests for the LATERALUS package manager.
 """
 
+import sys
+
 from lateralus_lang.package_manager import (
     MANIFEST_FILE,
     Dependency,
@@ -10,6 +12,7 @@ from lateralus_lang.package_manager import (
     LockFile,
     ProjectManifest,
     SemVer,
+    parse_toml,
     scaffold_project,
 )
 
@@ -202,3 +205,92 @@ class TestDependencyResolver:
         resolver = DependencyResolver(tmp_path)
         resolver.install(lock)
         assert (tmp_path / "ltl_modules").exists()
+
+
+class TestManifestRoundTrip:
+    """to_toml() must keep settings that _from_data() loads (#3256)."""
+
+    SOURCE = (
+        '[package]\n'
+        'name = "demo"\n'
+        'version = "0.1.0"\n'
+        '\n'
+        '[workspace]\n'
+        'members = ["packages/*"]\n'
+        '\n'
+        '[workspace.shared-dependencies]\n'
+        'math = "^1.2.0"\n'
+        '\n'
+        '[targets.c]\n'
+        'opt-level = 2\n'
+        '\n'
+        '[profile.custom]\n'
+        'target = "c"\n'
+    )
+
+    def test_save_keeps_workspace_shared_deps_targets_and_profile_target(self, tmp_path):
+        path = tmp_path / MANIFEST_FILE
+        path.write_text(self.SOURCE, encoding="utf-8")
+        manifest = ProjectManifest.from_file(path)
+        manifest.dependencies["example"] = Dependency("example", "1.0.0")
+        manifest.save(path)
+
+        raw = parse_toml(path.read_text(encoding="utf-8"))
+        assert raw["dependencies"]["example"] == "1.0.0"
+        assert raw["workspace"]["shared-dependencies"] == {"math": "^1.2.0"}
+        assert raw["targets"] == {"c": {"opt-level": 2}}
+        assert raw["profile"]["custom"]["target"] == "c"
+
+        reloaded = ProjectManifest.from_file(path)
+        assert reloaded.workspace.shared_dependencies == {"math": "^1.2.0"}
+        assert reloaded.targets == {"c": {"opt-level": 2}}
+        assert reloaded.profiles["custom"].target == "c"
+
+    def test_unchanged_default_profiles_are_not_emitted(self):
+        text = ProjectManifest(name="plain").to_toml()
+        assert "[profile.debug]" not in text
+        assert "[profile.release]" not in text
+        assert "[profile.bench]" not in text
+
+    def test_default_profile_target_override_survives(self, tmp_path):
+        path = tmp_path / MANIFEST_FILE
+        path.write_text(
+            '[package]\nname = "demo"\n\n[profile.release]\ntarget = "c"\n',
+            encoding="utf-8",
+        )
+        manifest = ProjectManifest.from_file(path)
+        manifest.save(path)
+
+        assert "[profile.release]" in path.read_text(encoding="utf-8")
+        assert ProjectManifest.from_file(path).profiles["release"].target == "c"
+
+    def test_profile_extra_flags_survive(self, tmp_path):
+        path = tmp_path / MANIFEST_FILE
+        path.write_text(
+            '[package]\nname = "demo"\n\n'
+            '[profile.custom]\ntarget = "c"\n\n'
+            '[profile.custom.extra-flags]\ncc = "-O3"\n',
+            encoding="utf-8",
+        )
+        manifest = ProjectManifest.from_file(path)
+        manifest.save(path)
+
+        reloaded = ProjectManifest.from_file(path)
+        assert reloaded.profiles["custom"].extra_flags == {"cc": "-O3"}
+
+    def test_cli_add_preserves_unrelated_settings(self, tmp_path, monkeypatch):
+        from lateralus_lang import package_manager
+
+        path = tmp_path / MANIFEST_FILE
+        path.write_text(self.SOURCE, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            sys, "argv", ["ltlpkg", "add", "example", "--version", "1.0.0"]
+        )
+        package_manager.main()
+
+        reloaded = ProjectManifest.from_file(path)
+        assert reloaded.dependencies["example"].version == "1.0.0"
+        assert reloaded.workspace.shared_dependencies == {"math": "^1.2.0"}
+        assert reloaded.targets == {"c": {"opt-level": 2}}
+        assert reloaded.profiles["custom"].target == "c"

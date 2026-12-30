@@ -619,7 +619,11 @@ class ProjectManifest:
                 default = DEFAULT_PROFILES[name]
                 if (prof.opt_level == default.opt_level and
                     prof.debug == default.debug and
-                    prof.strip == default.strip):
+                    prof.strip == default.strip and
+                    prof.lto == default.lto and
+                    prof.features == default.features and
+                    prof.target == default.target and
+                    prof.extra_flags == default.extra_flags):
                     continue
             lines.append(f"\n[profile.{name}]")
             lines.append(f"opt-level = {prof.opt_level}")
@@ -630,6 +634,12 @@ class ProjectManifest:
             if prof.features:
                 feats = ", ".join(f'"{f}"' for f in prof.features)
                 lines.append(f"features = [{feats}]")
+            if prof.target != "python":
+                lines.append(f'target = "{prof.target}"')
+            if prof.extra_flags:
+                lines.append(f"\n[profile.{name}.extra-flags]")
+                for flag, value in prof.extra_flags.items():
+                    lines.append(f"{flag} = {_toml_value(value)}")
 
         # Workspace
         if self.workspace:
@@ -639,6 +649,16 @@ class ProjectManifest:
             if self.workspace.exclude:
                 excl = ", ".join(f'"{e}"' for e in self.workspace.exclude)
                 lines.append(f"exclude = [{excl}]")
+            if self.workspace.shared_dependencies:
+                lines.append("\n[workspace.shared-dependencies]")
+                for name, spec in self.workspace.shared_dependencies.items():
+                    lines.append(f"{name} = {_toml_value(spec)}")
+
+        # Targets
+        for target_name, target_config in self.targets.items():
+            lines.append(f"\n[targets.{target_name}]")
+            for key, value in target_config.items():
+                lines.append(f"{key} = {_toml_value(value)}")
 
         # Cfg
         if self.cfg_features:
