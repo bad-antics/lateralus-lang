@@ -2,7 +2,7 @@
 
 How much water must a lossless reservoir hold to meet constant daily demand when a year repeats? Surplus can spill. The starting level can be chosen for steady operation. Return -1 if annual demand exceeds supply.
 
-The Python reference scans two copies of a year. The Lateralus port streams it once in O(n) time and O(1) extra space. For each day, add demand minus inflow. The largest interval sum is the storage needed to bridge the worst dry spell. Track the best linear interval by resetting negative running sums to zero. A spell crossing the boundary joins the best prefix and suffix. If they overlap, their sum is the overlap plus the nonpositive annual total, so it cannot beat the best linear interval.
+The Python reference scans two copies of a year. The Lateralus port streams it once in O(n) time and O(1) extra space. For each day, add demand minus inflow. The largest interval sum is the storage needed to bridge the worst dry spell. Track the best linear interval by subtracting the lowest balance seen so far from the current balance. A spell crossing the boundary joins the best prefix and suffix. If they overlap, their sum is the overlap plus the nonpositive annual total, so it cannot beat the best linear interval.
 
 For example, [0, 3] at demand 1 needs one unit carried into day one. For [1, 8, 2, 1] at demand 3 the last two days and first day need five units together.
 
