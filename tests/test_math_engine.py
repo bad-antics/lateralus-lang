@@ -229,6 +229,13 @@ class TestDual:
             return x * x * x
         assert derivative(f, 2.0) == pytest.approx(12.0)
 
+    @pytest.mark.parametrize("scale", [1.0, 1e200, 1e-200])
+    def test_derivative_division_by_constant(self, scale):
+        assert derivative(lambda x: x / scale, scale) == pytest.approx(1.0 / scale)
+        result = Dual(scale, 1.0) / scale
+        assert result.val == pytest.approx(1.0)
+        assert result.dot == pytest.approx(1.0 / scale)
+
     def test_dual_sin(self):
         # d/dx(sin(x)) = cos(x)
         x = Dual(0.0, 1.0)
