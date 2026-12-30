@@ -1,0 +1,105 @@
+// examples/airflow_targets.ltl — compare measured airflow with design targets
+//
+// Each outlet has a design airflow and a measured airflow. A reading is
+// accepted when it is within tolerance_pct of its target. Readings outside
+// the band are counted as low or high, and their shortfall / excess is
+// accumulated separately. All values are integers (m3/h) so the C backend
+// is deterministic across platforms.
+//
+// Run:  lateralus run examples/airflow_targets.ltl
+// Build: lateralus c examples/airflow_targets.ltl -o airflow_targets.c
+//        gcc -std=c99 -O2 airflow_targets.c -o airflow_targets
+
+import io
+
+// Return -1 for a low reading, 0 when in tolerance, +1 for a high reading.
+fn check_outlet(target: int, reading: int, tolerance_pct: int) -> int {
+    let diff = reading - target
+    let absdiff = diff
+    if absdiff < 0 { absdiff = -absdiff }
+    let limit = target * tolerance_pct / 100
+    if absdiff <= limit { return 0 }
+    if diff < 0 { return -1 }
+    return 1
+}
+
+// Summarize four readings against one target. `want` selects the result:
+// 0 = low count, 1 = high count, 2 = total shortfall, 3 = total excess.
+fn summarize(target: int, r1: int, r2: int, r3: int, r4: int,
+             tolerance_pct: int, want: int) -> int {
+    let mut low_count = 0
+    let mut high_count = 0
+    let mut shortfall = 0
+    let mut excess = 0
+    let readings = [r1, r2, r3, r4]
+    let mut i = 0
+    while i < 4 {
+        let r = readings[i]
+        let s = check_outlet(target, r, tolerance_pct)
+        if s < 0 {
+            low_count = low_count + 1
+            shortfall = shortfall + (target - r)
+        }
+        if s > 0 {
+            high_count = high_count + 1
+            excess = excess + (r - target)
+        }
+        i = i + 1
+    }
+    if want == 0 { return low_count }
+    if want == 1 { return high_count }
+    if want == 2 { return shortfall }
+    return excess
+}
+
+// Deterministic 100,000-reading workload used by the benchmark.
+fn bench_readings() -> int {
+    let mut x = 12345
+    let mut low = 0
+    let mut high = 0
+    let mut shortfall = 0
+    let mut excess = 0
+    let mut i = 0
+    while i < 100000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let reading = 300 + x % 201
+        let s = check_outlet(400, reading, 10)
+        if s < 0 {
+            low = low + 1
+            shortfall = shortfall + (400 - reading)
+        }
+        if s > 0 {
+            high = high + 1
+            excess = excess + (reading - 400)
+        }
+        i = i + 1
+    }
+    io.println(str(low))
+    io.println(str(high))
+    io.println(str(shortfall))
+    io.println(str(excess))
+    return low
+}
+
+fn main() {
+    // Issue example: 360 and 440 pass (+/-10% of 400), while 359 and 441
+    // are exceptions. The total is balanced but both outlets are flagged.
+    io.println("low")
+    io.println(str(summarize(400, 360, 440, 359, 441, 10, 0)))
+    io.println("high")
+    io.println(str(summarize(400, 360, 440, 359, 441, 10, 1)))
+    io.println("shortfall")
+    io.println(str(summarize(400, 360, 440, 359, 441, 10, 2)))
+    io.println("excess")
+    io.println(str(summarize(400, 360, 440, 359, 441, 10, 3)))
+
+    // A balanced reading where all four outlets are within tolerance.
+    io.println("balanced")
+    io.println(str(summarize(400, 360, 440, 400, 390, 10, 0)))
+
+    // Same deterministic workload as the Python reference benchmark.
+    io.println("bench:")
+    bench_readings()
+}
+
+main()
