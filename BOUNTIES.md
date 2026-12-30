@@ -1,6 +1,6 @@
 # Lateralus Bounties
 
-> First-come, first-merged. One bounty per person per quarter. Payment via
+> First-come, first-merged. One bounty per person per quarter (applies to awarded/paid bounties). Payment via
 > GitHub Sponsors, Ko-Fi, or BTC/LN — contributor's choice.
 
 Bounties are paid from the project's sponsor revenue. They exist to get
