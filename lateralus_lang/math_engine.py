@@ -779,12 +779,13 @@ def trapezoidal_integrate(
     b: float,
     n: int = 1000,
 ) -> float:
-    """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
+    """Approximate ∫f(x)dx from a to b using the trapezoidal rule without endpoint overflow."""
     h = (b - a) / n
-    s = 0.5 * (f(a) + f(b))
+    half_h = 0.5 * h
+    s = half_h * f(a) + half_h * f(b)
     for i in range(1, n):
-        s += f(a + i * h)
-    return s * h
+        s += h * f(a + i * h)
+    return s
 
 
 def simpson_integrate(
@@ -793,16 +794,18 @@ def simpson_integrate(
     b: float,
     n: int = 1000,
 ) -> float:
-    """Approximate ∫f(x)dx from a to b using Simpson's rule."""
+    """Approximate ∫f(x)dx from a to b using Simpson's rule without coefficient overflow."""
     if n % 2 == 1:
         n += 1
     h = (b - a) / n
-    s = f(a) + f(b)
+    # Scale by exact power-of-two (0.25) before multiplying weights so binary64 never overflows on 4*f(x).
+    qh = 0.25 * h
+    s = qh * f(a) + qh * f(b)
     for i in range(1, n, 2):
-        s += 4 * f(a + i * h)
+        s += 4.0 * (qh * f(a + i * h))
     for i in range(2, n, 2):
-        s += 2 * f(a + i * h)
-    return s * h / 3
+        s += 2.0 * (qh * f(a + i * h))
+    return (4.0 * s) / 3.0
 
 
 # -----------------------------------------------------------------------------
