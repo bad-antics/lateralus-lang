@@ -1,0 +1,304 @@
+---
+title: "Tutorial: Apache Arrow IPC Streaming and Zero-Copy Buffers in Lateralus"
+date: "2026-04-14"
+author: "Lateralus Core Team"
+category: "Standard Library"
+tags: ["arrow", "ipc", "zero-copy", "serialization", "streaming"]
+---
+
+# Tutorial: Apache Arrow IPC Streaming and Zero-Copy Buffers in Lateralus
+
+Lateralus provides robust, zero-copy serialization and streaming capabilities through `stdlib.arrow_ipc`. This tutorial walks through building, framing, parsing, and round-tripping Apache Arrow IPC Record Batches using pinned byte vectors, message headers, and columnar buffers.
+
+## 1. Overview of Arrow IPC Framing
+
+Apache Arrow defines a standard IPC streaming format for columnar data exchange. A stream consists of:
+- **Continuation Marker**: Four zero bytes (`0x00000000`) indicating the presence of a 4-byte message length prefix.
+- **Message Length**: A 4-byte little-endian integer specifying the length of the FlatBuffers message header.
+- **Message Header**: A FlatBuffers-serialized metadata header describing the message type (e.g., `Schema`, `RecordBatch`, or `EOS`).
+- **Body / Buffers**: Contiguous byte buffers aligned to 8-byte boundaries containing validity bitmaps, offset vectors, and data values.
+
+## 2. Framing Constants & Endianness
+
+Let's examine the standard framing constants and helper utilities in `stdlib.arrow_ipc`:
+
+```lateralus
+use stdlib.arrow_ipc::{
+    CONTINUATION_MARKER,
+    MAGIC_ARROW1,
+    MessageHeaderType,
+    ArrowMessage,
+    RecordBatch,
+    Field,
+    BufferRef,
+    encode_i32_le,
+    decode_i32_le,
+    pad_to_8_bytes,
+    parse_message_header
+};
+
+fn inspect_magic() {
+    let magic = MAGIC_ARROW1;
+    print("Arrow IPC Magic Header: {magic}")
+}
+```
+
+## 3. Creating and Encoding a Record Batch
+
+In this section, we create an in-memory `RecordBatch` containing an `i32` primitive array and a UTF-8 string array (represented via offsets and character buffers), complete with a validity bitmap.
+
+```lateralus
+fn create_sample_batch() -> RecordBatch {
+    -- 4 rows with a validity bitmap (all valid = 0x0F)
+    let validity_bitmap: Vector[u8] = [0x0F];
+    
+    -- i32 values: [10, 20, 30, 40]
+    let i32_data: Vector[u8] = [
+        10, 0, 0, 0,
+        20, 0, 0, 0,
+        30, 0, 0, 0,
+        40, 0, 0, 0
+    ];
+
+    -- UTF-8 string offsets: [0, 3, 7, 10, 14]
+    let utf8_offsets: Vector[u8] = [
+        0, 0, 0, 0,
+        3, 0, 0, 0,
+        7, 0, 0, 0,
+        10, 0, 0, 0,
+        14, 0, 0, 0
+    ];
+
+    -- UTF-8 string data: "foo", "bar", "baz", "qux" -> "foobarbazqux"
+    let utf8_chars: Vector[u8] = [
+        102, 111, 111,  -- "foo"
+        98, 97, 114,   -- "bar"
+        98, 97, 122,   -- "baz"
+        113, 117, 120   -- "qux"
+    ];
+
+    let batch = RecordBatch {
+        length: 4,
+        nodes: [
+            { length: 4, null_count: 0 },
+            { length: 4, null_count: 0 },
+            { length: 4, null_count: 0 }
+        ],
+        buffers: [
+            BufferRef { offset: 0, length: 1, data: validity_bitmap },
+            BufferRef { offset: 0, length: 16, data: i32_data },
+            BufferRef { offset: 0, length: 20, data: utf8_offsets },
+            BufferRef { offset: 0, length: 12, data: utf8_chars }
+        ]
+    };
+
+    return batch
+}
+```
+
+## 4. Message Framing and Padding
+
+Apache Arrow IPC requires 8-byte padding on message body buffers and flatbuffer headers. We use `pad_to_8_bytes` and `encode_i32_le` to construct the complete byte stream:
+
+```lateralus
+fn serialize_batch_to_stream(batch: RecordBatch) -> Vector[u8] {
+    let header_bytes = batch |> encode_message_header();
+    let header_len = header_bytes |> length();
+    let padded_header_len = header_len |> pad_to_8_bytes();
+
+    let mut stream: Vector[u8] = [];
+
+    -- Append continuation marker (0x00000000)
+    stream |> push_all(CONTINUATION_MARKER);
+
+    -- Append message length (little-endian i32)
+    let len_bytes = padded_header_len |> encode_i32_le();
+    stream |> push_all(len_bytes);
+
+    -- Append padded header
+    stream |> push_all(header_bytes);
+    let padding_needed = padded_header_len - header_len;
+    let mut i = 0;
+    while i < padding_needed {
+        stream |> push(0);
+        i = i + 1;
+    }
+
+    -- Append body buffers with 8-byte alignment
+    for buf in batch.buffers {
+        stream |> push_all(buf.data);
+        let buf_len = buf.data |> length();
+        let padded_buf_len = buf_len |> pad_to_8_bytes();
+        let pad_diff = padded_buf_len - buf_len;
+        let mut p = 0;
+        while p < pad_diff {
+            stream |> push(0);
+            p = p + 1;
+        }
+    }
+
+    -- Append End-Of-Stream marker
+    stream |> push_all(CONTINUATION_MARKER);
+    stream |> push_all([0, 0, 0, 0]);
+
+    return stream
+}
+```
+
+## 5. Parsing and Round-Trip Verification
+
+Below is an example of parsing the framed byte vector, decoding the header, validating buffers, and verifying round-trip integrity:
+
+```lateralus
+fn parse_and_verify(stream: Vector[u8]) {
+    let parsed_msg = stream |> parse_message_header();
+    assert(parsed_msg.type == MessageHeaderType.RecordBatch);
+    print("Successfully parsed RecordBatch with length {parsed_msg.batch.length}");
+}
+```
+use stdlib.arrow_ipc::{
+    CONTINUATION_MARKER,
+    MAGIC_ARROW1,
+    MessageHeaderType,
+    ArrowMessage,
+    RecordBatch,
+    BufferRef,
+    encode_i32_le,
+    decode_i32_le,
+    pad_to_8_bytes,
+    parse_message_header,
+    serialize_record_batch_stream
+};
+
+fn main() {
+    print("=== Lateralus Arrow IPC Tutorial Example ===")
+    print("Magic constant: {MAGIC_ARROW1}")
+
+    let validity_bitmap: Vector[u8] = [0xFF];
+    let i32_values: Vector[u8] = [
+        1, 0, 0, 0,
+        2, 0, 0, 0,
+        3, 0, 0, 0,
+        4, 0, 0, 0
+    ];
+
+    let batch = RecordBatch {
+        length: 4,
+        nodes: [
+            { length: 4, null_count: 0 },
+            { length: 4, null_count: 0 }
+        ],
+        buffers: [
+            BufferRef { offset: 0, length: 1, data: validity_bitmap },
+            BufferRef { offset: 0, length: 16, data: i32_values }
+        ]
+    };
+
+    let stream = batch |> serialize_record_batch_stream();
+    print("Generated Arrow IPC stream of {stream |> length()} bytes.")
+
+    let parsed = stream |> parse_message_header();
+    print("Parsed message header type: {parsed.type}")
+    print("Parsed record batch row count: {parsed.batch.length}")
+
+    assert(parsed.batch.length == 4)
+    print("Arrow IPC round-trip validation passed successfully!")
+}
+use stdlib.arrow_ipc::{
+    CONTINUATION_MARKER,
+    MAGIC_ARROW1,
+    MessageHeaderType,
+    RecordBatch,
+    BufferRef,
+    encode_i32_le,
+    decode_i32_le,
+    pad_to_8_bytes,
+    parse_message_header,
+    serialize_record_batch_stream,
+    is_end_of_stream
+};
+
+test "arrow_ipc framing constants and magic" {
+    assert(MAGIC_ARROW1 == "ARROW1")
+    assert(CONTINUATION_MARKER[0] == 0)
+    assert(CONTINUATION_MARKER[1] == 0)
+    assert(CONTINUATION_MARKER[2] == 0)
+    assert(CONTINUATION_MARKER[3] == 0)
+}
+
+test "little endian integer encoding and decoding" {
+    let original: i32 = 305419896; -- 0x12345678
+    let encoded = original |> encode_i32_le();
+    assert(encoded |> length() == 4)
+    assert(encoded[0] == 0x78)
+    assert(encoded[1] == 0x56)
+    assert(encoded[2] == 0x34)
+    assert(encoded[3] == 0x12)
+
+    let decoded = encoded |> decode_i32_le();
+    assert(decoded == original)
+}
+
+test "8-byte padding calculations" {
+    assert(0 |> pad_to_8_bytes() == 0)
+    assert(1 |> pad_to_8_bytes() == 8)
+    assert(7 |> pad_to_8_bytes() == 8)
+    assert(8 |> pad_to_8_bytes() == 8)
+    assert(9 |> pad_to_8_bytes() == 16)
+    assert(15 |> pad_to_8_bytes() == 16)
+}
+
+test "end of stream marker detection" {
+    let eos_bytes: Vector[u8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    assert(eos_bytes |> is_end_of_stream() == true)
+
+    let non_eos: Vector[u8] = [0, 0, 0, 0, 4, 0, 0, 0];
+    assert(non_eos |> is_end_of_stream() == false)
+}
+
+test "validity bitmap and i32/u8 buffer round trip" {
+    let validity: Vector[u8] = [0x55]; -- alternate valid bits
+    let i32_buf: Vector[u8] = [
+        42, 0, 0, 0,
+        100, 0, 0, 0
+    ];
+    let utf8_offsets: Vector[u8] = [
+        0, 0, 0, 0,
+        2, 0, 0, 0,
+        5, 0, 0, 0
+    ];
+    let utf8_data: Vector[u8] = [
+        104, 105,   -- "hi"
+        98, 121, 101 -- "bye"
+    ];
+
+    let batch = RecordBatch {
+        length: 2,
+        nodes: [
+            { length: 2, null_count: 0 },
+            { length: 2, null_count: 0 },
+            { length: 2, null_count: 0 }
+        ],
+        buffers: [
+            BufferRef { offset: 0, length: 1, data: validity },
+            BufferRef { offset: 0, length: 8, data: i32_buf },
+            BufferRef { offset: 0, length: 12, data: utf8_offsets },
+            BufferRef { offset: 0, length: 5, data: utf8_data }
+        ]
+    };
+
+    let stream = batch |> serialize_record_batch_stream();
+    assert(stream |> length() > 0)
+
+    let parsed = stream |> parse_message_header();
+    assert(parsed.type == MessageHeaderType.RecordBatch)
+    assert(parsed.batch.length == 2)
+    assert(parsed.batch.nodes |> length() == 3)
+    assert(parsed.batch.buffers |> length() == 4)
+
+    -- Verify pinned byte vector contents and buffer lengths
+    assert(parsed.batch.buffers[0].data[0] == 0x55)
+    assert(parsed.batch.buffers[1].length == 8)
+    assert(parsed.batch.buffers[2].data[4] == 2)
+    assert(parsed.batch.buffers[3].data[0] == 104)
+}
