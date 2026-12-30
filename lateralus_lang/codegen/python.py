@@ -922,14 +922,20 @@ class PythonTranspiler(ASTVisitor):
             if rendered and not rendered.startswith("#"):
                 self._w += rendered
 
-        params = self._render_params(node.params)
+        list_defaults = [p for p in node.params if isinstance(p.default, ListExpr)]
+        params = self._render_params(node.params, defer_list_defaults=True)
         kw = "async def" if node.is_async else "def"
         self._w += f"{kw} {node.name}({params}):"
-        if node.body and node.body.stmts:
-            with self._w.indent():
+        with self._w.indent():
+            for param in list_defaults:
+                self._w += f"if {param.name} is ...:"
+                with self._w.indent():
+                    value = self._expr(param.default)
+                    self._flush_hoisted_lambdas()
+                    self._w += f"{param.name} = {value}"
+            if node.body and node.body.stmts:
                 self._emit_fn_body(node.body)
-        else:
-            with self._w.indent():
+            elif not list_defaults:
                 self._w += "pass"
         self._w += ""
 
@@ -1034,14 +1040,15 @@ class PythonTranspiler(ASTVisitor):
             base += "?"
         return base
 
-    def _render_params(self, params) -> str:
+    def _render_params(self, params, *, defer_list_defaults: bool = False) -> str:
         parts = []
         for p in params:
             s = ("*" if p.vararg else "") + p.name
             if p.type_:
                 s += f": {self._py_type(p.type_.name)}"
             if p.default:
-                s += f" = {self._expr(p.default)}"
+                default = "..." if defer_list_defaults and isinstance(p.default, ListExpr) else self._expr(p.default)
+                s += f" = {default}"
             parts.append(s)
         return ", ".join(parts)
 
