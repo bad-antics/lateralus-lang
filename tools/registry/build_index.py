@@ -15,9 +15,10 @@ import hashlib
 import io
 import json
 import tarfile
-import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
+
+import tomllib
 
 
 def utcnow_iso():

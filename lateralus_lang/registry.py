@@ -299,7 +299,7 @@ def publish_package(project_dir: Path, registry: Registry,
     (same version already there with the same digest), or "dry-run".
     Raises RegistryError on a version conflict or any IO failure.
     """
-    from .package_manager import ProjectManifest, MANIFEST_FILE
+    from .package_manager import MANIFEST_FILE, ProjectManifest
 
     manifest_path = project_dir / MANIFEST_FILE
     if not manifest_path.is_file():
@@ -397,7 +397,10 @@ def add_package(project_dir: Path, name: str, spec: str = "*",
     is written to the manifest or lock on failure.
     """
     from .package_manager import (
-        Dependency, ProjectManifest, _find_manifest, LOCK_FILE, MANIFEST_FILE,
+        LOCK_FILE,
+        MANIFEST_FILE,
+        Dependency,
+        ProjectManifest,
     )
 
     manifest_path = project_dir / MANIFEST_FILE
