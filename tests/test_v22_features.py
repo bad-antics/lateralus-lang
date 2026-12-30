@@ -101,6 +101,45 @@ class TestUnreachableCode:
         assert len(issues) >= 1
         assert issues[0].severity == Severity.WARNING
 
+    def test_code_after_return_in_pub_fn(self):
+        """`pub fn` is a function boundary too — dead code must still be flagged."""
+        src = "pub fn value() -> int {\n    return 1\n    return 2\n}"
+        for strict in (False, True):
+            linter = LateralusLinter(strict=strict)
+            result = linter.lint(src, "test.ltl")
+            issues = [i for i in result.issues if i.rule == "unreachable-code"]
+            assert [i.line for i in issues] == [3]
+
+    def test_code_after_return_in_async_fn(self):
+        """`async fn` and `pub async fn` are function boundaries too."""
+        for prefix in ("async ", "pub async "):
+            src = prefix + "fn fetch() -> int {\n    return 1\n    return 2\n}"
+            result = self.linter.lint(src, "test.ltl")
+            issues = [i for i in result.issues if i.rule == "unreachable-code"]
+            assert [i.line for i in issues] == [3], prefix
+
+    def test_pub_fn_without_dead_code_no_flag(self):
+        """The control case: a public function with no dead code stays clean."""
+        src = "pub fn value() -> int {\n    return 1\n}"
+        result = self.linter.lint(src, "test.ltl")
+        issues = [i for i in result.issues if i.rule == "unreachable-code"]
+        assert len(issues) == 0
+
+    def test_pub_fn_boundary_does_not_leak_into_next_function(self):
+        """A public function's return must not mark the next function as unreachable."""
+        src = (
+            "pub fn first() -> int {\n"
+            "    return 1\n"
+            "}\n"
+            "fn second() -> int {\n"
+            "    return 2\n"
+            "    return 3\n"
+            "}"
+        )
+        result = self.linter.lint(src, "test.ltl")
+        issues = [i for i in result.issues if i.rule == "unreachable-code"]
+        assert [i.line for i in issues] == [6]
+
 
 # =======================================================================
 # LINTER: Duplicate Import Detection
