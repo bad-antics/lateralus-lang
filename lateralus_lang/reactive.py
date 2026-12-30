@@ -196,7 +196,11 @@ class _EffectScheduler:
 
     def __init__(self) -> None:
         self._pending: set[Any] = set()
-        self._batching: bool = False
+        self._batch_depth: int = 0
+
+    @property
+    def _batching(self) -> bool:
+        return self._batch_depth > 0
 
     def schedule(self, computation: Any) -> None:
         self._pending.add(computation)
@@ -204,11 +208,13 @@ class _EffectScheduler:
             self._flush()
 
     def begin_batch(self) -> None:
-        self._batching = True
+        self._batch_depth += 1
 
     def end_batch(self) -> None:
-        self._batching = False
-        self._flush()
+        if self._batch_depth > 0:
+            self._batch_depth -= 1
+        if self._batch_depth == 0:
+            self._flush()
 
     def _flush(self) -> None:
         while self._pending:
