@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import json as json_mod
+import math
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -39,7 +40,14 @@ class BenchmarkResult:
             "std_dev_ms": round(self.std_dev * 1000, 6),
             "min_ms": round(self.min_time * 1000, 6),
             "max_ms": round(self.max_time * 1000, 6),
-            "ops_per_sec": round(self.ops_per_sec, 1),
+            # A zero-length measurement (both timer reads on the same tick)
+            # yields an infinite rate; emit JSON null instead of the bare
+            # non-JSON token Infinity so strict JSON parsers accept the report.
+            "ops_per_sec": (
+                round(self.ops_per_sec, 1)
+                if math.isfinite(self.ops_per_sec)
+                else None
+            ),
         }
 
     def __str__(self) -> str:
