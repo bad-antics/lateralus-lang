@@ -16,7 +16,8 @@ from __future__ import annotations
 import struct
 from typing import Dict, List, Tuple
 
-from ..ir import BasicBlock, IRFunction, IRInstr, IRModule, IROp
+from ..ast_nodes import Program
+from ..ir import BasicBlock, IRFunction, IRInstr, IRModule, IROp, analyze
 from ..vm.assembler import Bytecode
 from ..vm.opcodes import Op
 
@@ -310,6 +311,13 @@ class BytecodeGenerator:
 # Convenience
 # -----------------------------------------------------------------------------
 
-def generate_bytecode(module: IRModule) -> Bytecode:
-    """Generate LTasm Bytecode from an IRModule."""
+def generate_bytecode(module: IRModule | Program) -> Bytecode:
+    """Generate LTasm bytecode from lowered IR or a parsed program."""
+    if isinstance(module, Program):
+        module, diagnostics = analyze(module, module.source_file)
+        errors = [diagnostic for diagnostic in diagnostics if diagnostic.level == "error"]
+        if errors:
+            raise BytecodeGenError(f"Cannot generate bytecode: {errors[0]}")
+    if not isinstance(module, IRModule):
+        raise BytecodeGenError(f"Expected IRModule or Program, got {type(module).__name__}")
     return BytecodeGenerator().generate(module)
