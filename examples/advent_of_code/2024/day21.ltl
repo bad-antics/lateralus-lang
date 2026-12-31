@@ -77,44 +77,90 @@ fn keypad_dist(from_ch: str, to_ch: str, is_numeric: bool) -> int {
 
 // Length of shortest sequence of directional keypad presses to type `code`
 // on a numeric keypad, with `num_dir_keypads` layers of directional remotes
-fn code_length(code: str, num_dir_keypads: int) -> int {
-    // For each adjacent pair in code (starting from A), compute cost
-    // Cost = shortest path on the bottom-most keypad, expanded through layers
-    // With memoization on (from, to, depth)
-    let memo = {}
-    let total = 0
-    let prev = "A"
-    let i = 0
-    while i < len(code) {
-        let ch = slice(code, i, i + 1)
-        total = total + path_cost(prev, ch, num_dir_keypads, memo)
-        prev = ch
-        i = i + 1
+fn numeric_arrow_seq(from_ch: str, to_ch: str) -> str {
+    let start = numeric_pos(from_ch)
+    let goal = numeric_pos(to_ch)
+    let dr = [-1, 0, 1, 0]
+    let dc = [0, 1, 0, -1]
+    let move_ch = ["^", ">", "v", "<"]
+    let visited = {}
+    let queue = [[start[0], start[1], ""]]
+    visited[str(start[0]) + "," + str(start[1])] = 1
+    let qi = 0
+    while qi < len(queue) {
+        let e = queue[qi]
+        qi = qi + 1
+        let r = e[0]
+        let c = e[1]
+        let seq = e[2]
+        if r == goal[0] && c == goal[1] { return seq + "A" }
+        let d = 0
+        while d < 4 {
+            let nr = r + dr[d]
+            let nc = c + dc[d]
+            if nr >= 0 && nr < 4 && nc >= 0 && nc < 3 {
+                if nr == 3 && nc == 0 { d = d + 1; continue }
+                let key = str(nr) + "," + str(nc)
+                if !contains(visited, key) {
+                    visited[key] = 1
+                    queue = queue + [[nr, nc, seq + move_ch[d]]]
+                }
+            }
+            d = d + 1
+        }
     }
-    return total
+    return "A"
 }
 
-fn path_cost(from_ch: str, to_ch: str, depth: int, memo: dict) -> int {
-    let key = from_ch + "," + to_ch + "," + str(depth)
+fn dir_arrow_seq(from_ch: str, to_ch: str) -> str {
+    let start = dir_pos(from_ch)
+    let goal = dir_pos(to_ch)
+    let dr = [-1, 0, 1, 0]
+    let dc = [0, 1, 0, -1]
+    let move_ch = ["^", ">", "v", "<"]
+    let visited = {}
+    let queue = [[start[0], start[1], ""]]
+    visited[str(start[0]) + "," + str(start[1])] = 1
+    let qi = 0
+    while qi < len(queue) {
+        let e = queue[qi]
+        qi = qi + 1
+        let r = e[0]
+        let c = e[1]
+        let seq = e[2]
+        if r == goal[0] && c == goal[1] { return seq + "A" }
+        let d = 0
+        while d < 4 {
+            let nr = r + dr[d]
+            let nc = c + dc[d]
+            if nr >= 0 && nr < 2 && nc >= 0 && nc < 3 {
+                if nr == 0 && nc == 0 { d = d + 1; continue }
+                let key = str(nr) + "," + str(nc)
+                if !contains(visited, key) {
+                    visited[key] = 1
+                    queue = queue + [[nr, nc, seq + move_ch[d]]]
+                }
+            }
+            d = d + 1
+        }
+    }
+    return "A"
+}
+
+fn path_cost_dir(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "D," + x + "," + y + "," + str(depth)
     if contains(memo, key) { return memo[key] }
     let result = 0
     if depth == 0 {
-        // bottom layer: numeric keypad, just move and press A
-        result = keypad_dist(from_ch, to_ch, true) + 1
+        result = keypad_dist(x, y, false) + 1
     } else {
-        // directional keypad: need to press the sequence of dir moves + A
-        // The sequence of dir moves is the shortest path on directional keypad
-        // from from_ch to to_ch, then press A
-        // But we need to expand each dir move through the remaining depth-1 layers
-        // Get the shortest path as a sequence of directional moves
-        let seq = shortest_dir_seq(from_ch, to_ch)
-        // seq includes the final "A" press
+        let seq = dir_arrow_seq(x, y)
         let prev = "A"
         let i = 0
         let total = 0
         while i < len(seq) {
             let ch = slice(seq, i, i + 1)
-            total = total + path_cost(prev, ch, depth - 1, memo)
+            total = total + path_cost_dir(prev, ch, depth - 1, memo)
             prev = ch
             i = i + 1
         }
@@ -124,45 +170,180 @@ fn path_cost(from_ch: str, to_ch: str, depth: int, memo: dict) -> int {
     return result
 }
 
-fn shortest_dir_seq(from_ch: str, to_ch: str) -> str {
-    // BFS on directional keypad, return the sequence of button presses
-    // including final "A". Multiple shortest paths; return one.
-    let start = dir_pos(from_ch)
-    let goal = dir_pos(to_ch)
-    let h = 2
-    let w = 3
-    let gap_r = 0
-    let gap_c = 0
+fn path_cost_num(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "N," + x + "," + y + "," + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let result = 0
+    if depth == 0 {
+        result = keypad_dist(x, y, true) + 1
+    } else {
+        let seq = numeric_arrow_seq(x, y)
+        let prev = "A"
+        let i = 0
+        let total = 0
+        while i < len(seq) {
+            let ch = slice(seq, i, i + 1)
+            total = total + path_cost_dir(prev, ch, depth - 1, memo)
+            prev = ch
+            i = i + 1
+        }
+        result = total
+    }
+    memo[key] = result
+    return result
+}
+
+fn all_shortest_paths(from_ch: str, to_ch: str, is_numeric: bool, acc: list, dist: dict, cur: list, moves: str) -> list {
+    let r = cur[0]
+    let c = cur[1]
+    if r == dist["gr"] && c == dist["gc"] {
+        acc = acc + [moves]
+        return acc
+    }
     let dr = [-1, 0, 1, 0]
     let dc = [0, 1, 0, -1]
     let move_ch = ["^", ">", "v", "<"]
-    let visited = {}
-    let queue = [str(start[0]) + "," + str(start[1]) + "," + ""]
-    let qi = 0
-    while qi < len(queue) {
-        let entry = queue[qi]
-        qi = qi + 1
-        let parts = str_split(entry, ",")
-        let r = int(parts[0])
-        let c = int(parts[1])
-        let seq = slice(entry, len(parts[0]) + 1 + len(parts[1]) + 2, len(entry))
-        if r == goal[0] && c == goal[1] { return seq + "A" }
-        let d = 0
-        while d < 4 {
-            let nr = r + dr[d]
-            let nc = c + dc[d]
-            if nr >= 0 && nr < h && nc >= 0 && nc < w {
-                if nr == gap_r && nc == gap_c { d = d + 1; continue }
-                let key = str(nr) + "," + str(nc)
-                if !contains(visited, key) {
-                    visited[key] = 1
-                    queue = queue + [str(nr) + "," + str(nc) + "," + seq + move_ch[d]]
+    let curkey = str(r) + "," + str(c)
+    let d = 0
+    while d < 4 {
+        let nr = r + dr[d]
+        let nc = c + dc[d]
+        let key = str(nr) + "," + str(nc)
+        if nr >= 0 && nr < dist["h"] && nc >= 0 && nc < dist["w"] {
+            let is_gap = (is_numeric && nr == 3 && nc == 0) || (!is_numeric && nr == 0 && nc == 0)
+            if !is_gap {
+                if contains(dist, key) == true {
+                    if dist[key] == dist[curkey] - 1 {
+                        acc = all_shortest_paths(from_ch, to_ch, is_numeric, acc, dist, [nr, nc], moves + move_ch[d])
+                    }
                 }
             }
-            d = d + 1
+        }
+        d = d + 1
+    }
+    return acc
+}
+
+fn shortest_paths(from_ch: str, to_ch: str, is_numeric: bool) -> list {
+    let start = is_numeric ? numeric_pos(from_ch) : dir_pos(from_ch)
+    let goal = is_numeric ? numeric_pos(to_ch) : dir_pos(to_ch)
+    let h = is_numeric ? 4 : 2
+    let w = 3
+    let gr = goal[0]
+    let gc = goal[1]
+    // flat dict: "r,c" -> distance from goal
+    let dist = {}
+    dist["h"] = h
+    dist["w"] = w
+    dist["gr"] = gr
+    dist["gc"] = gc
+    let queue = [[gr, gc]]
+    dist[str(gr) + "," + str(gc)] = 0
+    let qi = 0
+    while qi < len(queue) {
+        let e = queue[qi]
+        qi = qi + 1
+        let r = e[0]
+        let c = e[1]
+        let curkey = str(r) + "," + str(c)
+        let dr = [-1, 0, 1, 0]
+        let dc = [0, 1, 0, -1]
+        let d2 = 0
+        while d2 < 4 {
+            let nr = r + dr[d2]
+            let nc = c + dc[d2]
+            let key = str(nr) + "," + str(nc)
+            if nr >= 0 && nr < h && nc >= 0 && nc < w {
+                let is_gap = (is_numeric && nr == 3 && nc == 0) || (!is_numeric && nr == 0 && nc == 0)
+                if !is_gap {
+                    if contains(dist, key) == false {
+                        dist[key] = dist[curkey] + 1
+                        queue = queue + [[nr, nc]]
+                    }
+                }
+            }
+            d2 = d2 + 1
         }
     }
-    return "A" // fallback
+    return all_shortest_paths(from_ch, to_ch, is_numeric, [], dist, start, "")
+}
+
+fn cost_dir(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "D," + x + "," + y + "," + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let result = 0
+    if depth == 0 {
+        let paths = shortest_paths(x, y, false)
+        result = len(paths[0]) + 1
+    } else {
+        let paths = shortest_paths(x, y, false)
+        let best = 0
+        let pi = 0
+        let first = true
+        while pi < len(paths) {
+            let seq = paths[pi] + "A"
+            let total = 0
+            let prev = "A"
+            let ci = 0
+            while ci < len(seq) {
+                let ch = slice(seq, ci, ci + 1)
+                total = total + cost_dir(prev, ch, depth - 1, memo)
+                prev = ch
+                ci = ci + 1
+            }
+            if first { best = total; first = false } else if total < best { best = total }
+            pi = pi + 1
+        }
+        result = best
+    }
+    memo[key] = result
+    return result
+}
+
+fn cost_num(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "N," + x + "," + y + "," + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let result = 0
+    if depth == 0 {
+        let paths = shortest_paths(x, y, true)
+        result = len(paths[0]) + 1
+    } else {
+        let paths = shortest_paths(x, y, true)
+        let best = 0
+        let pi = 0
+        let first = true
+        while pi < len(paths) {
+            let seq = paths[pi] + "A"
+            let total = 0
+            let prev = "A"
+            let ci = 0
+            while ci < len(seq) {
+                let ch = slice(seq, ci, ci + 1)
+                total = total + cost_dir(prev, ch, depth - 1, memo)
+                prev = ch
+                ci = ci + 1
+            }
+            if first { best = total; first = false } else if total < best { best = total }
+            pi = pi + 1
+        }
+        result = best
+    }
+    memo[key] = result
+    return result
+}
+
+fn code_length(code: str, num_dir_keypads: int) -> int {
+    let memo = {}
+    let total = 0
+    let prev = "A"
+    let i = 0
+    while i < len(code) {
+        let ch = slice(code, i, i + 1)
+        total = total + cost_num(prev, ch, num_dir_keypads, memo)
+        prev = ch
+        i = i + 1
+    }
+    return total
 }
 
 fn part1(text: str) -> int {
@@ -172,7 +353,7 @@ fn part1(text: str) -> int {
     while i < len(codes) {
         let code = str_trim(codes[i])
         if len(code) == 0 { i = i + 1; continue }
-        let len_val = code_length(code, 3)
+        let len_val = code_length(code, 2)
         let num = int(slice(code, 0, len(code) - 1))
         total = total + len_val * num
         i = i + 1
