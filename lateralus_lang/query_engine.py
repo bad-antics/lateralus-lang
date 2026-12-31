@@ -376,7 +376,8 @@ class Query:
                 if agg_field == "*":
                     vals = list(range(len(group_rows)))
                 elif callable(agg_field):
-                    vals = [agg_field(r) for r in group_rows]
+                    selected = (agg_field(r) for r in group_rows)
+                    vals = [value for value in selected if value is not None]
                 else:
                     vals = [r.get(agg_field) for r in group_rows if r.get(agg_field) is not None]
                 out[alias] = fn(vals)
