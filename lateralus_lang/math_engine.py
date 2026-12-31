@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import operator
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal, getcontext
+from decimal import Decimal, getcontext
 from fractions import Fraction
 from typing import (
     Any,
@@ -38,10 +38,6 @@ from typing import (
 # -----------------------------------------------------------------------------
 # Precision control
 # -----------------------------------------------------------------------------
-
-# Default 50 significant digits — can be raised at runtime
-getcontext().prec = 50
-getcontext().rounding = ROUND_HALF_UP
 
 # Symbolic constants at full precision
 PI  = Decimal("3.14159265358979323846264338327950288419716939937510")
