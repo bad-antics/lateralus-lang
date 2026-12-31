@@ -71,3 +71,45 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Fleet replacement benchmark
+
+Run this benchmark separately from the five workloads above. From the repository
+root, with Python 3.10+ and a C compiler available as `gcc`, run
+
+```sh
+python3 -m benchmarks.run_fleet
+python3 -m pytest tests/test_fleet_benchmark.py -q
+```
+
+The first command builds [the port](src/fleet.ltl) with the existing
+`lateralus c` backend and `gcc -O2`, then compares it with the
+[Python reference](reference/fleet.py). It alternates the order of the two
+processes, discards two warmup pairs and reports the ratio of the medians
+over eleven pairs. Wall time includes startup, computation and output capture.
+Compilation and comparisons are untimed. Every pair must match byte for byte.
+The second command requires pytest and uses `cc` for the native check.
+
+Each of 16,384 synthetic vehicles has an initial age from 0 to 12, a horizon
+of 0 to 30 years, a price in hundreds of dollars and a wear coefficient.
+Vehicles are independent. The current vehicle is already owned. Each year
+either keep it or sell it and buy a new one before paying that year's service
+cost of `500 + wear * age ** 2` dollars. At age 12 a trade is mandatory
+if any years remain. Sell the last vehicle at the horizon. Resale percentages
+are indexed by age. All prices are fixed and there is no discounting.
+
+The optimizer works backwards from the final sale. Keeping the vehicle
+uses next year's cost at age + 1. Trading uses next year's cost at age 1.
+Saving the age-one result first lets the algorithm update all ages in place
+in ascending order. Ties favor keeping the vehicle. Runtime is linear in the
+horizon with fixed storage for 13 ages.
+
+Output alternates net dollars and the replacement schedule as a bit mask.
+A negative cost means resale proceeds exceed expenses. Bit zero is the first
+year. For example, vehicle 13 (zero-based) starts new, has a 13-year horizon,
+a $28,700 purchase price and a wear coefficient of 95. Its output is 30952
+and 544. The schedule replaces it after 5 and 9 years, since 544 = 2^5 + 2^9.
+
+The tests enumerate all keep/trade sequences for the 4,761 cases with up to
+eight years, check a tie and mandatory retirement, and compare every cost
+and schedule across Python, interpreted Lateralus and native C99.
