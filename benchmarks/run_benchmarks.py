@@ -94,6 +94,13 @@ def main() -> int:
     ap.add_argument("--json", default=str(RESULTS / "results.json"))
     args = ap.parse_args()
 
+    # Validate before touching the report files: zero/negative sample counts
+    # used to overwrite valid reports with a failed run and still exit 0.
+    if args.iters < 1:
+        ap.error("--iters must be at least 1")
+    if args.warmup < 0:
+        ap.error("--warmup must be non-negative")
+
     RESULTS.mkdir(parents=True, exist_ok=True)
     selected = args.filter.split(",") if args.filter else BENCHMARKS
     backends = args.backends.split(",")
