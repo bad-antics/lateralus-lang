@@ -183,6 +183,14 @@ def rk4_step(f: Callable, t: float, y: float, h: float) -> float:
     return y + (h/6) * (k1 + 2*k2 + 2*k3 + k4)
 
 
+def _ode_step_size(t0: float, t1: float, n_steps: int) -> float:
+    h = (t1 - t0) / n_steps
+    # Opposite-sign finite endpoints can overflow t1 - t0 before division.
+    if math.isinf(h) and math.isfinite(t0) and math.isfinite(t1):
+        h = t1 / n_steps - t0 / n_steps
+    return h
+
+
 def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
               n_steps: int = 100, method: str = "rk4") -> tuple[list[float], list[float]]:
     """
@@ -199,7 +207,7 @@ def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
         (t_values, y_values)
     """
     t0, t1 = t_span
-    h = (t1 - t0) / n_steps
+    h = _ode_step_size(t0, t1, n_steps)
 
     ts = [t0]
     ys = [y0]
@@ -224,7 +232,7 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
     y0: list of initial conditions
     """
     t0, t1 = t_span
-    h = (t1 - t0) / n_steps
+    h = _ode_step_size(t0, t1, n_steps)
     dim = len(y0)
 
     ts = [t0]

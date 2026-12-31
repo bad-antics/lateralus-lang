@@ -164,6 +164,78 @@ class TestODESolvers:
         assert len(ys) == 51
 
 
+class TestODEStepOverflow:
+    def test_reported_example_euler_and_rk4(self):
+        T, slope = 2.0**1023, 2.0**-1022
+        expected_ts = [-T, -T / 2, 0.0, T / 2, T]
+        for method in ("euler", "rk4"):
+            ts, ys = solve_ode(lambda t, y: slope, 0.0, (-T, T), 4, method)
+            assert ts == expected_ts
+            assert ys[-1] == 4.0
+
+    def test_reported_example_system(self):
+        T, slope = 2.0**1023, 2.0**-1022
+        expected_ts = [-T, -T / 2, 0.0, T / 2, T]
+        ts, ys = solve_ode_system(lambda t, y: [slope], [0.0], (-T, T), 4)
+        assert ts == expected_ts
+        assert ys[-1] == [4.0]
+
+    @pytest.mark.parametrize("solver", ["euler", "rk4", "system"])
+    @pytest.mark.parametrize("half_span", [2.0**1023, 1.0], ids=["large", "ordinary"])
+    @pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+    def test_all_direction_span_solver_combinations(self, solver, half_span, reverse):
+        t0, t1 = (half_span, -half_span) if reverse else (-half_span, half_span)
+        slope = 2.0 / half_span
+        n_steps = 4
+        if solver == "system":
+            ts, ys = solve_ode_system(lambda t, y: [slope], [0.0], (t0, t1), n_steps)
+            final_y = ys[-1]
+            expected_y = [-4.0 if reverse else 4.0]
+        else:
+            ts, ys = solve_ode(lambda t, y: slope, 0.0, (t0, t1), n_steps, solver)
+            final_y = ys[-1]
+            expected_y = -4.0 if reverse else 4.0
+        assert ts[1] == (half_span / 2 if reverse else -half_span / 2)
+        assert ts[-1] == t1
+        assert final_y == expected_y
+
+    @pytest.mark.parametrize("solver", ["euler", "rk4", "system"])
+    def test_finite_step_keeps_original_formula(self, solver):
+        t0, t1, n_steps = 0.1, 0.3, 3
+        h_orig = (t1 - t0) / n_steps
+        assert h_orig != t1 / n_steps - t0 / n_steps
+        expected_ts = [t0]
+        t = t0
+        for _ in range(n_steps):
+            t += h_orig
+            expected_ts.append(t)
+        if solver == "system":
+            ts, _ = solve_ode_system(lambda t, y: [0.0], [0.0], (t0, t1), n_steps)
+        else:
+            ts, _ = solve_ode(lambda t, y: 0.0, 0.0, (t0, t1), n_steps, solver)
+        assert ts == expected_ts
+
+    def test_zero_steps_still_raises(self):
+        for method in ("euler", "rk4"):
+            with pytest.raises(ZeroDivisionError):
+                solve_ode(lambda t, y: 0.0, 0.0, (0.0, 1.0), 0, method)
+        with pytest.raises(ZeroDivisionError):
+            solve_ode_system(lambda t, y: [0.0], [0.0], (0.0, 1.0), 0)
+
+    def test_non_finite_endpoints_unchanged(self):
+        ts, ys = solve_ode(lambda t, y: 1.0, 0.0, (0.0, math.inf), 2, "euler")
+        assert ts[1] == math.inf
+        assert ys[-1] == math.inf
+        ts, ys = solve_ode_system(lambda t, y: [1.0], [0.0], (0.0, math.inf), 2)
+        assert ts[1] == math.inf
+        assert ys[-1] == [math.inf]
+
+    def test_unrepresentable_step_stays_infinite(self):
+        ts, ys = solve_ode(lambda t, y: 1.0, 0.0, (-1.7e308, 1.7e308), 1, "euler")
+        assert math.isinf(ts[1])
+        assert math.isinf(ys[-1])
+
+
 class TestFFT:
     def test_identity(self):
         signal = [1, 0, 0, 0]
