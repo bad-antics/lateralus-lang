@@ -29,6 +29,7 @@ Supported constructs
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -378,9 +379,7 @@ class JavaScriptTranspiler:
 
         if isinstance(node, Literal):
             if node.kind in ("string", "str"):
-                # Use JSON-style quoting for JS strings
-                escaped = str(node.value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-                return f'"{escaped}"'
+                return json.dumps(str(node.value), ensure_ascii=False)
             if node.kind == "bool":
                 return "true" if node.value else "false"
             if node.kind in ("none", "null"):
