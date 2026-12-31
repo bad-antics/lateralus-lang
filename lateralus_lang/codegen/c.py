@@ -691,7 +691,11 @@ class CTranspiler(ASTVisitor):
                 if "ltl_string_t*" in (lt, rt): return "ltl_string_t*"
                 if "double" in (lt, rt):         return "double"
                 if lt == "int64_t" and rt == "int64_t": return "int64_t"
-            if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "not"):
+            # Boolean operators yield a C bool. Both the keywords (`and`/`or`/`not`)
+            # and the token forms (`&&`/`||`) can appear in the AST, so accept
+            # both — otherwise a bool `a && b` was inferred as ltl_value_t and
+            # got wrapped in ltl_unbox_bool(...) in condition position (#3458).
+            if op in ("==", "!=", "<", ">", "<=", ">=", "and", "or", "not", "&&", "||"):
                 return "bool"
         if isinstance(node, CastExpr):
             tname = getattr(node.target, "name", None) if node.target else None
