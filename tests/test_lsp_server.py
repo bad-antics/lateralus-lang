@@ -99,6 +99,13 @@ class TestCompletions:
         labels = [i["label"] for i in items]
         assert "println" in labels
 
+    def test_completion_uses_only_the_prefix_before_the_cursor(self):
+        for text in ("pri", "priSuffix"):
+            doc = TextDocument("file:///test.ltl", "lateralus", 1, text)
+            labels = {item["label"] for item in get_completions(doc, 0, 3)}
+            assert {"print", "println"} <= labels
+            assert "fn" not in labels
+
     def test_type_completion_after_colon(self):
         doc = TextDocument("file:///test.ltl", "lateralus", 1, "let x: i")
         items = get_completions(doc, 0, 8)

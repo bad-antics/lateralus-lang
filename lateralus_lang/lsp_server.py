@@ -351,7 +351,9 @@ def collect_diagnostics(doc: TextDocument) -> list[dict]:
 def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     """Get completion items at position."""
     items = []
-    prefix = doc.get_word_at(line, character).lower()
+    before_cursor = doc.get_line(line)[:max(0, character)]
+    identifier = re.search(r"\w+$", before_cursor)
+    prefix = identifier.group().lower() if identifier else ""
 
     # Keyword completions
     for kw in LATERALUS_KEYWORDS:
@@ -384,8 +386,6 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
             })
 
     # Type completions (if after colon)
-    line_text = doc.get_line(line)
-    before_cursor = line_text[:character]
     if re.search(r":\s*\w*$", before_cursor):
         for t in LATERALUS_TYPES:
             if t.startswith(prefix) or not prefix:
