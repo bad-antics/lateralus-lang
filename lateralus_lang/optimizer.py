@@ -363,15 +363,18 @@ def apply_algebraic_simplification(
     if op in ("<<", ">>") and right == 0:
         return ("identity", left)
 
-    # Boolean with constants
-    if op == "and" and right is False:
-        return ("const", False)
-    if op == "and" and right is True:
-        return ("identity", left)
-    if op == "or" and right is True:
-        return ("const", True)
-    if op == "or" and right is False:
-        return ("identity", left)
+    # Boolean with constants. These identities only hold when the other
+    # operand is known to be a Boolean: Python/Lateralus `and`/`or` return
+    # an operand, so `"ok" or True` is `"ok"`, not `True`.
+    if type(left) is bool:
+        if op == "and" and right is False:
+            return ("const", False)
+        if op == "and" and right is True:
+            return ("identity", left)
+        if op == "or" and right is True:
+            return ("const", True)
+        if op == "or" and right is False:
+            return ("identity", left)
 
     return None
 
