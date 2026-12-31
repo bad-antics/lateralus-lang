@@ -233,11 +233,19 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
     t = t0
     y = list(y0)
 
+    def derivative(stage, time, state):
+        values = list(f(time, state))
+        if len(values) != dim:
+            raise ValueError(
+                f"RK4 stage {stage}: expected {dim} derivatives, got {len(values)}"
+            )
+        return values
+
     for _ in range(n_steps):
-        k1 = f(t, y)
-        k2 = f(t + h/2, [y[i] + h*k1[i]/2 for i in range(dim)])
-        k3 = f(t + h/2, [y[i] + h*k2[i]/2 for i in range(dim)])
-        k4 = f(t + h, [y[i] + h*k3[i] for i in range(dim)])
+        k1 = derivative(1, t, y)
+        k2 = derivative(2, t + h/2, [y[i] + h*k1[i]/2 for i in range(dim)])
+        k3 = derivative(3, t + h/2, [y[i] + h*k2[i]/2 for i in range(dim)])
+        k4 = derivative(4, t + h, [y[i] + h*k3[i] for i in range(dim)])
 
         y = [y[i] + (h/6) * (k1[i] + 2*k2[i] + 2*k3[i] + k4[i]) for i in range(dim)]
         t += h
