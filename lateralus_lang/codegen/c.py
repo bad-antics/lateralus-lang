@@ -706,8 +706,16 @@ class CTranspiler(ASTVisitor):
                 if nm in ("ltl_int_to_str", "ltl_float_to_str",
                           "ltl_bool_to_str", "ltl_str_new", "ltl_str_concat"):
                     return "ltl_string_t*"
-                # Math builtins return double (sqrt, pow, sin, cos, log, etc.)
+                # Math builtins: floor, ceil and trunc give an integer
+                # back, abs keeps the type of its argument, and the rest
+                # give a float.
                 if node.callee.name in self._IO_MATH:
+                    if node.callee.name in ("floor", "ceil", "trunc", "round"):
+                        return "int64_t"
+                    if node.callee.name == "abs" and node.args:
+                        at = self._infer_ctype_from_expr(node.args[0])
+                        if at == "int64_t":
+                            return "int64_t"
                     return "double"
                 # Look up fn return type
                 if nm in self._fn_return_types:
@@ -1299,6 +1307,13 @@ class CTranspiler(ASTVisitor):
                 return f"ltl_value_to_str({arg})"
         func = self._visit_expr(node.callee)
         args = ", ".join(self._visit_expr(a) for a in node.args)
+        # A math builtin called without the module goes through the same
+        # mapping as math.<fn>(...), so that abs(x) is the floating point
+        # one and does not truncate a double argument.
+        if isinstance(node.callee, Ident) and node.callee.name in self._IO_MATH:
+            cfn = self._IO_MATH[node.callee.name]
+            margs = ", ".join(self._visit_expr(a) for a in node.args)
+            return f"{cfn}({margs})"
         return f"{func}({args})"
 
     def _expr_IndexExpr(self, node: IndexExpr) -> str:

@@ -746,3 +746,42 @@ class TestTypeAlias:
         c_src = check_c("type Score = int")
         assert "typedef" in c_src
         assert "Score" in c_src
+
+
+class TestMathBuiltins:
+    """A math builtin called without the module behaves like the module call.
+
+    The mapping table maps `abs` to `fabs`, but only the module call went
+    through it, so a bare `abs(x)` became C's integer `abs` and a double
+    argument was truncated.
+    """
+
+    def test_a_bare_abs_goes_through_the_mapping(self):
+        c_src = check_c("fn main() { println(str(abs(-5.5))) }")
+        assert "fabs(" in c_src
+        assert "abs((-5.5))" not in c_src
+
+    def test_a_bare_floor_gives_an_integer(self):
+        c_src = check_c("fn main() { println(str(floor(3.7))) }")
+        assert "ltl_int_to_str" in c_src
+        assert "ltl_float_to_str" not in c_src
+
+    def test_a_bare_sqrt_still_gives_a_float(self):
+        c_src = check_c("fn main() { println(str(sqrt(16.0))) }")
+        assert "ltl_float_to_str" in c_src
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs a C compiler")
+    def test_abs_of_a_float_keeps_its_fraction(self, tmp_path):
+        c_src = check_c("fn main() { println(str(abs(-5.5))) }")
+        work = tmp_path
+        work.mkdir(parents=True, exist_ok=True)
+        src_file = work / "a.c"
+        exe = work / "a.bin"
+        src_file.write_text(c_src)
+        cc = subprocess.run(
+            [shutil.which("gcc"), "-O1", "-std=c99", "-o", str(exe), str(src_file)],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert cc.returncode == 0, cc.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.stdout.strip() == "5.5"
