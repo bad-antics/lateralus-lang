@@ -234,6 +234,41 @@ class TestJoins:
         # At least some results
         assert len(result) >= 1
 
+    def test_left_join_preserves_all_nullable_columns(self):
+        orders = [{"order_id": 8}]
+        shipments = [{"ref": 1}, {"ref": 2, "tracking": "demo"}]
+
+        for side in (shipments, shipments[::-1]):
+            result = (
+                Query()
+                .from_(orders)
+                .left_join(side, "order_id", "ref")
+                .where(lambda row: row["tracking"] is None)
+                .execute()
+            )
+            assert result == [{"order_id": 8, "ref": None, "tracking": None}]
+
+    def test_right_join_preserves_all_nullable_columns(self):
+        users = [
+            {"name": "Alice"},
+            {"name": "Bob", "locale": "en"},
+        ]
+        profiles = [
+            {"user": "Alice"},
+            {"user": "Bob"},
+            {"user": "Carol"},
+        ]
+
+        for side in (users, users[::-1]):
+            result = (
+                Query()
+                .from_(side)
+                .join(profiles, "name", "user", kind="right")
+                .where(lambda row: row["user"] == "Carol")
+                .execute()
+            )
+            assert result == [{"name": None, "locale": None, "user": "Carol"}]
+
 
 # ---------------------------------------------------------------------------
 # Pagination
