@@ -222,6 +222,26 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    def write_file(path, data): open(path, 'w').write(data)"
         self._w += "_io = _IoModule()"
         self._w += "_math = __import__('math')"
+        self._w += "class _DateTimeModule:"
+        self._w += "    @staticmethod"
+        self._w += "    def is_leap_year(year): return year % 400 == 0 or (year % 4 == 0 and year % 100 != 0)"
+        self._w += "    @staticmethod"
+        self._w += "    def days_in_month(year, month):"
+        self._w += "        days = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]"
+        self._w += "        return 29 if month == 2 and _datetime.is_leap_year(year) else days[month]"
+        self._w += "    @staticmethod"
+        self._w += "    def date(year, month, day):"
+        self._w += "        if month < 1 or month > 12: raise ValueError('month must be 1..12')"
+        self._w += "        if day < 1 or day > _datetime.days_in_month(year, month): raise ValueError('day out of range for given month')"
+        self._w += "        return {'year': year, 'month': month, 'day': day, 'hour': 0, 'minute': 0, 'second': 0, 'ms': 0}"
+        self._w += "    @staticmethod"
+        self._w += "    def add_days(dt, n):"
+        self._w += "        import datetime as _py_datetime"
+        self._w += "        value = _py_datetime.date(dt['year'], dt['month'], dt['day']) + _py_datetime.timedelta(days=n)"
+        self._w += "        result = dict(dt); result.update({'year': value.year, 'month': value.month, 'day': value.day}); return result"
+        self._w += "    @staticmethod"
+        self._w += "    def format_date(dt): return f\"{dt['year']:04d}-{dt['month']:02d}-{dt['day']:02d}\""
+        self._w += "_datetime = _DateTimeModule()"
         self._w += "sqrt = _math.sqrt"
         self._w += "sin = _math.sin"
         self._w += "cos = _math.cos"
@@ -873,6 +893,7 @@ class PythonTranspiler(ASTVisitor):
             "stdlib.time":      "_time",
             "random":           "__import__('random')",
             "stdlib.random":    "__import__('random')",
+            "stdlib.datetime":  "_datetime",
             "polyglot":         "lateralus.polyglot",
             # Lateralus package stdlib modules
             "science":          "lateralus_lang.science",
