@@ -441,7 +441,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def mat_transpose(m): return m.T"
         self._w += "def mat_shape(m): return [m.rows, m.cols]"
         self._w += "def mat_trace(m): return sum(m.data[i][i] for i in range(min(m.rows,m.cols)))"
-        self._w += "def mat_norm(m): return (sum(v*v for r in m.data for v in r))**0.5"
+        self._w += "def mat_norm(m): return _math.hypot(*(v for r in m.data for v in r))"
         self._w += "def mat_row(m,i): return m.data[i]"
         self._w += "def mat_col(m,j): return [m.data[i][j] for i in range(m.rows)]"
         self._w += "def mat_to_list(m): return [list(r) for r in m.data]"
