@@ -246,8 +246,9 @@ def _parse_list_literal(s: str) -> list:
     items: list = []
     for raw_item in _split_list_items(inner):
         item = raw_item.strip()
-        if item.startswith('"') or item.startswith("'"):
-            items.append(item.strip('"\''))
+        if (item.startswith('"') and item.endswith('"')) or \
+           (item.startswith("'") and item.endswith("'")):
+            items.append(_unescape_string(item[1:-1]))
         elif item.lower() in ("true", "yes"):
             items.append(True)
         elif item.lower() in ("false", "no"):
@@ -275,10 +276,15 @@ def _split_list_items(s: str) -> list[str]:
     str_char = ""
     buf: list[str] = []
 
+    escaped = False
     for c in s:
         if in_str:
             buf.append(c)
-            if c == str_char:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == str_char:
                 in_str = False
         elif c in ('"', "'"):
             in_str = True
@@ -327,7 +333,7 @@ def _parse_value(raw: str, type_hint: Optional[str] = None) -> Any:
     # Single/double quoted strings
     if (raw.startswith('"') and raw.endswith('"')) or \
        (raw.startswith("'") and raw.endswith("'")):
-        return raw[1:-1]
+        return _unescape_string(raw[1:-1])
 
     # Lists
     if raw.startswith("["):
@@ -455,13 +461,48 @@ class LtlCfgParser:
             return {}
 
 
+def _unescape_string(value: str) -> str:
+    """Decode the escapes emitted by ``dump_config``."""
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        c = value[i]
+        if c == "\\" and i + 1 < len(value):
+            nxt = value[i + 1]
+            mapping = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
+            if nxt in mapping:
+                out.append(mapping[nxt])
+                i += 2
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _quote_string(value: str) -> str:
+    """Quote a string so that parse_config round-trips it exactly."""
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
 def _strip_comment(line: str) -> str:
-    """Remove inline comment, being careful about strings."""
+    """Remove inline comment, being careful about strings and escapes."""
     in_str = False
     str_char = ""
+    escaped = False
     for i, c in enumerate(line):
         if in_str:
-            if c == str_char:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == str_char:
                 in_str = False
         elif c in ('"', "'"):
             in_str = True
@@ -573,6 +614,11 @@ def dump_config(config: Union[Config, dict], include_types: bool = True) -> str:
             continue
         lines.append(f"[{section}]")
         for key, value in fields.items():
+            if not isinstance(key, str) or not re.match(r"^\w+$", key):
+                raise ConfigError(
+                    f"dump_config cannot represent key {key!r}: keys must contain "
+                    "only letters, digits and underscores (no '=' or spaces)"
+                )
             if isinstance(value, bool):
                 v = "true" if value else "false"
                 t = ": bool" if include_types else ""
@@ -583,11 +629,13 @@ def dump_config(config: Union[Config, dict], include_types: bool = True) -> str:
                 v = str(value)
                 t = ": float" if include_types else ""
             elif isinstance(value, list):
-                items = ", ".join(repr(i) if isinstance(i, str) else str(i) for i in value)
+                items = ", ".join(
+                    _quote_string(i) if isinstance(i, str) else str(i) for i in value
+                )
                 v = f"[{items}]"
                 t = ": list" if include_types else ""
             elif isinstance(value, str):
-                v = f'"{value}"'
+                v = _quote_string(value)
                 t = ": str" if include_types else ""
             else:
                 v = str(value)
