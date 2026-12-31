@@ -234,6 +234,17 @@ class TestDistributions:
     def test_normal_pdf_symmetric(self):
         assert abs(normal_pdf(1) - normal_pdf(-1)) < 1e-15
 
+    def test_normal_pdf_large_sigma_no_premature_overflow(self):
+        # normal_pdf(0, sigma=1e308) has a representable nonzero value
+        # (~3.989422804014326e-309). The old expression multiplied
+        # sigma * sqrt(2*pi) first, overflowing the denominator to inf and
+        # returning 0.0.
+        val = normal_pdf(0.0, mu=0.0, sigma=1e308)
+        assert val > 0.0
+        assert abs(val - 3.989422804014326e-309) / 3.989422804014326e-309 < 1e-12
+        # Ordinary sigmas are unchanged by the reordering.
+        assert normal_pdf(0.0, mu=0.0, sigma=2.0) == 1.0 / 2.0 / math.sqrt(2 * math.pi)
+
     def test_normal_cdf_half(self):
         assert abs(normal_cdf(0) - 0.5) < 1e-10
 
