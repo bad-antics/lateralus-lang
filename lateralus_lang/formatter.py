@@ -321,7 +321,15 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
             fromfile=str(path),
             tofile=str(path),
         )
-        sys.stdout.writelines(d)
+        diff_text = "".join(line.replace("\r\n", "\n") for line in d)
+        # On Windows, writing a text diff through sys.stdout can translate LF to
+        # CRLF and produce a patch that Git cannot apply to an LF file.
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is None:
+            sys.stdout.write(diff_text)
+        else:
+            buffer.write(diff_text.encode("utf-8"))
+            buffer.flush()
         return False
 
     path.write_text(formatted)

@@ -1,7 +1,10 @@
 """
 Tests for the LATERALUS formatter and linter.
 """
-from lateralus_lang.formatter import FormatConfig, LateralusFormatter
+import io
+import sys
+
+from lateralus_lang.formatter import FormatConfig, LateralusFormatter, format_file
 from lateralus_lang.linter import LateralusLinter, Severity
 
 
@@ -37,6 +40,24 @@ class TestFormatter:
     def test_empty_source(self):
         result = self.fmt.format("")
         assert result == "\n"
+
+    def test_diff_output_is_lf_only(self, tmp_path, monkeypatch):
+        path = tmp_path / "note.ltl"
+        path.write_bytes(b"// note   \n")
+        buffer = io.BytesIO()
+        stdout = io.TextIOWrapper(buffer, newline=None)
+        monkeypatch.setattr(sys, "stdout", stdout)
+
+        assert format_file(path, diff=True) is False
+        stdout.flush()
+
+        assert buffer.getvalue() == (
+            b"--- " + str(path).encode("utf-8") + b"\n"
+            b"+++ " + str(path).encode("utf-8") + b"\n"
+            b"@@ -1 +1 @@\n"
+            b"-// note   \n"
+            b"+// note\n"
+        )
 
     def test_comment_preserved(self):
         result = self.fmt.format("// This is a comment\nlet x = 42\n")
