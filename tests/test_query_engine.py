@@ -301,6 +301,12 @@ class TestLQLParser:
         result = lql("SELECT * FROM nonexistent", context)
         assert result == []
 
+    def test_order_by_desc_with_a_tab_before_the_direction(self):
+        rows = [{"score": 4}, {"score": 9}]
+        query = "SELECT score FROM scores ORDER BY score\tdEsC LIMIT 1"
+        assert parse_lql(query).order_by == [("score", True)]
+        assert lql(query, {"scores": rows}) == [{"score": 9}]
+
 
 # ---------------------------------------------------------------------------
 # Aggregation functions
