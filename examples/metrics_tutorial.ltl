@@ -1,0 +1,95 @@
+// examples/metrics_tutorial.ltl — demo for stdlib/metrics.ltl
+
+fn new_registry() -> map {
+    let r = {}
+    r["families"] = {}
+    return r
+}
+
+fn ensure_family(reg: map, name: str, help: str, kind: str) {
+    let fams = reg["families"]
+    if contains(keys(fams), name) { return }
+    let fam = {}
+    fam["name"] = name
+    fam["help"] = help
+    fam["kind"] = kind
+    fam["series"] = {}
+    fams[name] = fam
+}
+
+fn fingerprint(labels: map) -> str {
+    let ks = sorted(keys(labels))
+    let parts = []
+    let mut i = 0
+    while i < len(ks) {
+        parts = parts + [ks[i] + "=" + str(labels[ks[i]])]
+        i = i + 1
+    }
+    return join(parts, ",")
+}
+
+fn touch(reg: map, name: str, labels: map) -> map {
+    let fam = reg["families"][name]
+    let fp = fingerprint(labels)
+    let series = fam["series"]
+    if not contains(keys(series), fp) {
+        let s = {}
+        s["labels"] = labels
+        s["value"] = 0.0
+        series[fp] = s
+    }
+    return series[fp]
+}
+
+fn inc(reg: map, name: str, labels: map, by: float) {
+    let s = touch(reg, name, labels)
+    s["value"] = s["value"] + by
+}
+
+fn set_value(reg: map, name: str, labels: map, v: float) {
+    let s = touch(reg, name, labels)
+    s["value"] = v
+}
+
+fn labels_fmt(labels: map) -> str {
+    let ks = keys(labels)
+    if len(ks) == 0 { return "" }
+    let parts = []
+    let mut i = 0
+    while i < len(ks) {
+        parts = parts + [ks[i] + "=\"" + str(labels[ks[i]]) + "\""]
+        i = i + 1
+    }
+    return "{" + join(parts, ",") + "}"
+}
+
+fn render_prometheus(reg: map) -> str {
+    let out = ""
+    let names = keys(reg["families"])
+    for name in names {
+        let fam = reg["families"][name]
+        if len(fam["help"]) > 0 {
+            out = out + "# HELP " + fam["name"] + " " + fam["help"] + "\n"
+        }
+        out = out + "# TYPE " + fam["name"] + " " + fam["kind"] + "\n"
+        let fps = keys(fam["series"])
+        for fp in fps {
+            let s = fam["series"][fp]
+            let lbl = labels_fmt(s["labels"])
+            out = out + fam["name"] + lbl + " " + str(s["value"]) + "\n"
+        }
+    }
+    return out
+}
+
+fn main() {
+    let reg = new_registry()
+    ensure_family(reg, "http_requests_total", "Total requests", "counter")
+    inc(reg, "http_requests_total", {}, 1.0)
+    inc(reg, "http_requests_total", {}, 2.0)
+    println(render_prometheus(reg))
+    ensure_family(reg, "queue_depth", "Jobs waiting", "gauge")
+    set_value(reg, "queue_depth", {}, 7.5)
+    println("queue_depth 7.5 in render: ")
+    println(render_prometheus(reg))
+}
