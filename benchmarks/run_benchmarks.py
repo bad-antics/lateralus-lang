@@ -21,7 +21,8 @@ REF = ROOT / "reference"
 RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
-BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody",
+              "fnv1a_64", "lz4_roundtrip", "chacha20_encrypt", "aho_corasick", "radix_sort_u32"]
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -179,8 +180,8 @@ def main() -> int:
         )
 
     Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
-    print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+    (RESULTS / "stdlib_results.md").write_text("\n".join(md_lines) + "\n")
+    print(f"\nWrote {args.json} and {RESULTS / 'stdlib_results.md'}")
     return 0
 
 
