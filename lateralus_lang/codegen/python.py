@@ -671,7 +671,12 @@ class PythonTranspiler(ASTVisitor):
         self._w += "    return [sum(data[max(0,i-window+1):i+1])/min(i+1,window) for i in range(len(data))]"
         self._w += "def ewma(data, alpha=0.3):"
         self._w += "    out = [data[0]]"
-        self._w += "    for x in data[1:]: out.append(alpha*x + (1-alpha)*out[-1])"
+        self._w += "    for x in data[1:]:"
+        self._w += "        previous = out[-1]"
+        self._w += "        if x == previous and 0 < alpha < 1 and _math.isfinite(x):"
+        self._w += "            out.append(x)"
+        self._w += "        else:"
+        self._w += "            out.append(alpha*x + (1-alpha)*previous)"
         self._w += "    return out"
         self._w += ""
         # ── Optimization ─────────────────────────────────────────────────────
