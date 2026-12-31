@@ -550,7 +550,14 @@ class Dual:
 
     def __mul__(self, other):
         o = _as_dual(other)
-        return Dual(self.val * o.val, self.val * o.dot + self.dot * o.val)
+        tangent = self.val * o.dot + self.dot * o.val
+        if math.isnan(tangent) and all(map(math.isfinite, (self.val, o.dot, self.dot, o.val))):
+            exact = Fraction(self.val) * Fraction(o.dot) + Fraction(self.dot) * Fraction(o.val)
+            try:
+                tangent = float(exact)
+            except OverflowError:
+                tangent = math.inf if exact > 0 else -math.inf
+        return Dual(self.val * o.val, tangent)
 
     def __rmul__(self, other):
         return self.__mul__(other)
