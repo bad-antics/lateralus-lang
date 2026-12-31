@@ -30,6 +30,20 @@ from lateralus_lang.math_engine import (
 # -------------------------------------------------------------------------
 
 class TestLTLNumber:
+    @pytest.mark.parametrize("numerator,denominator,quotient,remainder", [
+        (-3.0, 2, -2, 1),
+        (3, -2.0, -2, -1),
+        (-4.0, 2, -2, 0),
+        (-3.0, -2.0, 1, -1),
+        (3.0, 2, 1, 1),
+    ])
+    def test_decimal_floor_division_and_remainder(
+        self, numerator, denominator, quotient, remainder,
+    ):
+        left, right = LTLNumber(numerator), LTLNumber(denominator)
+        assert (left // right).value == quotient
+        assert (left % right).value == remainder
+
     def test_int_arithmetic(self):
         a = LTLNumber(10)
         b = LTLNumber(3)
