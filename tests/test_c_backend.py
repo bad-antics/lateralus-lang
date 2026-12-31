@@ -7,10 +7,12 @@ Covers both HOSTED (libc) and FREESTANDING (bare-metal) modes.
 v1.5.0
 ===========================================================================
 """
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -203,6 +205,29 @@ fn test(a: bool, b: bool) -> bool {
 }
 """)
         assert "&&" in c_src
+
+    def test_bool_and_condition_compiles_and_runs(self):
+        # Regression #3458: `if a && b` with bool operands must compile to a
+        # plain C bool condition, not ltl_unbox_bool((a && b)) (gcc error).
+        src = ("import io\n"
+               "fn is_big(x: int) -> bool { return x > 100 }\n"
+               "fn main() {\n"
+               "    let a = 5 > 1\n"
+               "    let b = is_big(200)\n"
+               "    if a && b {\n"
+               "        io.println(\"yes\")\n"
+               "    }\n"
+               "}\n"
+               "main()\n")
+        c_src = check_c(src)
+        assert "if ((a && b))" in c_src, c_src
+        with tempfile.TemporaryDirectory() as d:
+            cp=os.path.join(d,"t.c"); ex=os.path.join(d,"t")
+            open(cp,"w").write(c_src)
+            comp=subprocess.run(["gcc","-O2","-o",ex,cp,"-lm"],capture_output=True,text=True)
+            assert comp.returncode==0, comp.stderr
+            run=subprocess.run([ex],capture_output=True,text=True)
+            assert run.returncode==0 and run.stdout=="yes\n", run.stdout
 
     def test_unary_negation(self):
         c_src = check_c("let x = -42")
