@@ -283,6 +283,18 @@ class TestStatistics:
 # -------------------------------------------------------------------------
 
 class TestNumericalMethods:
+    @pytest.mark.parametrize("sign", [1, -1])
+    @pytest.mark.parametrize("max_iter", [0, 1])
+    def test_bisection_midpoint_stays_inside_a_large_bracket(self, sign, max_iter):
+        a, b = sorted((sign * 1e308, sign * 1.5e308))
+        root = sign * 1.25e308
+
+        def residual(x):
+            assert a <= x <= b
+            return (x - root) / 1e308
+
+        assert bisection(residual, a, b, max_iter=max_iter) == pytest.approx(root)
+
     def test_bisection_sqrt2(self):
         result = bisection(lambda x: x*x - 2, 1, 2)
         assert result == pytest.approx(math.sqrt(2), abs=1e-10)

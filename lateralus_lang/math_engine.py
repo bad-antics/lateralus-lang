@@ -757,11 +757,15 @@ def bisection(
     max_iter: int = 100,
 ) -> float:
     """Find root of f(x)=0 in [a, b] using bisection method."""
+    def midpoint(left: float, right: float) -> float:
+        middle = (left + right) / 2
+        return left / 2 + right / 2 if math.isinf(middle) else middle
+
     fa, fb = f(a), f(b)
     if fa * fb > 0:
         raise ValueError("bisection: f(a) and f(b) must have opposite signs")
     for _ in range(max_iter):
-        mid = (a + b) / 2
+        mid = midpoint(a, b)
         fm = f(mid)
         if abs(fm) < tol or (b - a) / 2 < tol:
             return mid
@@ -770,7 +774,7 @@ def bisection(
         else:
             a = mid
             fa = fm
-    return (a + b) / 2
+    return midpoint(a, b)
 
 
 def trapezoidal_integrate(
