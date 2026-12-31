@@ -92,7 +92,19 @@ def find_max_index(arr: list) -> int:
 
 def unique(arr: list) -> list:
     seen = set()
-    return [x for x in arr if not (x in seen or seen.add(x))]
+    unhashable = []
+    result = []
+    for item in arr:
+        try:
+            if item in seen or item in unhashable:
+                continue
+            seen.add(item)
+        except TypeError:
+            if item in result:
+                continue
+            unhashable.append(item)
+        result.append(item)
+    return result
 
 
 def flatten(arr: list) -> list:
