@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import sys
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -617,6 +618,10 @@ def dual_cos(x: Dual) -> Dual:
 
 def dual_exp(x: Dual) -> Dual:
     e = math.exp(x.val)
+    if e < sys.float_info.min and math.isfinite(x.dot) and x.dot != 0:
+        # Scale the tangent before the full exponential rounds or underflows.
+        half = math.exp(x.val / 2)
+        return Dual(e, (x.dot * half) * half)
     return Dual(e, x.dot * e)
 
 def dual_log(x: Dual) -> Dual:
