@@ -302,7 +302,11 @@ class Query:
             if callable(key):
                 rows = sorted(rows, key=key, reverse=desc)
             else:
-                rows = sorted(rows, key=lambda r, k=key: _get_field(r, k), reverse=desc)
+                def field_key(row):
+                    value = _get_field(row, key)
+                    return (value is not None if desc else value is None), value
+
+                rows = sorted(rows, key=field_key, reverse=desc)
 
         # Apply OFFSET
         if self._offset_val:
