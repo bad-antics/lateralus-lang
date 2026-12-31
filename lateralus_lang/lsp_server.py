@@ -196,7 +196,78 @@ LATERALUS_BUILTINS = {
     "base64_decode": {"detail": "fn base64_decode(data: str) -> str", "doc": "Base64 decode"},
 }
 
-# Type annotations
+# --- Stdlib signatures (parsed from stdlib/*.ltl at startup) -----------
+
+import os as _os
+import re as _re
+
+_STDLIB_SIGNATURES: dict[str, dict[str, str]] = {}
+_STDLIB_LOADED = False
+
+_RE_PUB_FN = _re.compile(r"^\s*pub\s+fn\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*(\w+))?")
+_RE_DOC = _re.compile(r"^\s///\s?(.*)")
+
+
+def _load_stdlib_signatures() -> None:
+    """Parse stdlib/*.ltl files once, extracting pub fn signatures + first doc line."""
+    global _STDLIB_SIGNATURES, _STDLIB_LOADED
+    if _STDLIB_LOADED:
+        return
+    _STDLIB_LOADED = True
+
+    here = _os.path.dirname(__file__)
+    stdlib_dir = _os.path.join(here, "..", "..", "stdlib")
+    if not _os.path.isdir(stdlib_dir):
+        return
+
+    for fname in sorted(_os.listdir(stdlib_dir)):
+        if not fname.endswith(".ltl"):
+            continue
+        path = _os.path.join(stdlib_dir, fname)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+
+        pending_doc: list[str] = []
+        for line in lines:
+            doc_m = _RE_DOC.match(line)
+            if doc_m:
+                pending_doc.append(doc_m.group(1).strip())
+                continue
+            fn_m = _RE_PUB_FN.match(line)
+            if fn_m:
+                name = fn_m.group(1)
+                params = fn_m.group(2).strip()
+                ret = fn_m.group(3)
+                detail = "pub fn " + name + "(" + params + ")"
+                if ret:
+                    detail += " -> " + ret
+                first_doc = pending_doc[0] if pending_doc else ""
+                _STDLIB_SIGNATURES[name] = {
+                    "detail": detail,
+                    "doc": first_doc,
+                }
+                pending_doc = []
+                continue
+            # Non-doc line resets the pending doc buffer
+            stripped = line.strip()
+            if stripped and not stripped.startswith("//"):
+                pending_doc = []
+
+
+def _stdlib_hover(word: str) -> Optional[dict]:
+    _load_stdlib_signatures()
+    info = _STDLIB_SIGNATURES.get(word)
+    if not info:
+        return None
+    return {
+        "contents": {
+            "kind": "markdown",
+            "value": "```lateralus\n" + info["detail"] + "\n```\n\n" + info["doc"],
+        },
+    }
 LATERALUS_TYPES = [
     "int", "float", "str", "bool", "list", "map", "any", "none", "void",
     "Result", "Option", "Iterator", "Comparable", "Hashable",
@@ -440,6 +511,11 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": keyword_docs[word],
             },
         }
+
+    # Check stdlib signatures (parsed from stdlib/*.ltl at startup)
+    stdlib_h = _stdlib_hover(word)
+    if stdlib_h:
+        return stdlib_h
 
     return None
 
