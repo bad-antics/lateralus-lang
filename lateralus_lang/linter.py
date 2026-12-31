@@ -604,7 +604,11 @@ class LateralusLinter:
 
     def _check_mutable_default(self, line: str, lineno: int, filename: str):
         """Detect function parameters with mutable default values."""
-        m = re.match(r"fn\s+\w+\(.*?(\w+)\s*=\s*(\[\]|\{\})\s*[,)]", line)
+        m = re.match(
+            r"(?:pub\s+)?(?:async\s+)?fn\s+\w+\("
+            r"(?:[^)]*?,\s*)?\s*(\w+)\s*(?::[^=)]*)?=\s*(\[\]|\{\})\s*[,)]",
+            line,
+        )
         if m:
             param, default = m.group(1), m.group(2)
             self.issues.append(LintIssue(
