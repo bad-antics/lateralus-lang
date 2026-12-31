@@ -141,6 +141,15 @@ class TestVector:
         b = Vector([4, 5, 6])
         assert a.dot(b) == 32  # 4 + 10 + 18
 
+    def test_dot_cancellation_does_not_overflow(self):
+        # s*s overflows to inf and inf + (-inf) yielded NaN; exact sum is 6.0
+        for e in (511, 512, 513):
+            s = 2.0 ** e
+            x = Vector([s, s, 3.0])
+            y = Vector([s, -s, 2.0])
+            assert x.dot(y) == 6.0
+            assert y.dot(x) == 6.0
+
     def test_norm(self):
         v = Vector([3, 4])
         assert v.norm() == pytest.approx(5.0)
