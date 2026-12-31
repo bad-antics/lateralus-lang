@@ -196,3 +196,30 @@ println(y)
         unused_fn = [i for i in result.issues if i.rule == "unused-function"
                      and "test_something" in i.message]
         assert len(unused_fn) == 0
+
+
+class TestFormatterDiffStdout:
+    """--diff must emit LF-only bytes even on Windows text-mode stdout."""
+
+    def test_diff_writes_lf_only_bytes_to_stdout_buffer(self, tmp_path, monkeypatch):
+        import io
+        import sys
+
+        from lateralus_lang.formatter import format_file
+
+        src = tmp_path / "note.ltl"
+        src.write_bytes(b"// note   \n")
+        buffer = io.BytesIO()
+
+        class FakeStdout:
+            pass
+
+        fake = FakeStdout()
+        fake.buffer = buffer
+        monkeypatch.setattr(sys, "stdout", fake)
+
+        assert format_file(src, diff=True) is False
+        out = buffer.getvalue()
+        assert b"\r" not in out
+        assert b"-// note   \n" in out
+        assert b"+// note\n" in out
