@@ -75,6 +75,42 @@ class TestSignal:
         assert 1 in seen
         assert 2 not in seen
 
+    def test_stale_dispose_keeps_later_subscription(self):
+        s = Signal(0)
+        seen = []
+        callback = seen.append
+        stop_first = s.subscribe(callback)
+        s.set(1)
+        stop_first()
+        stop_second = s.subscribe(callback)
+        s.set(2)
+        stop_first()
+        s.set(3)
+        stop_second()
+        s.set(4)
+        assert seen == [1, 2, 3]
+
+    def test_same_callback_registrations_are_independent(self):
+        s = Signal(0)
+        seen = []
+        first = s.subscribe(seen.append)
+        second = s.subscribe(seen.append)
+        first()
+        s.set(1)
+        assert seen == [1]
+        second()
+        s.set(2)
+        assert seen == [1]
+
+    def test_dispose_is_idempotent(self):
+        s = Signal(0)
+        seen = []
+        dispose = s.subscribe(seen.append)
+        dispose()
+        dispose()
+        s.set(1)
+        assert seen == []
+
     def test_repr(self):
         s = Signal(42)
         assert "42" in repr(s)
