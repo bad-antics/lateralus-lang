@@ -22,6 +22,15 @@ RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
 BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+CORE_BENCHMARKS = BENCHMARKS
+STDLIB_BENCHMARKS = [
+    "stdlib_xxhash",
+    "stdlib_lz4",
+    "stdlib_chacha20",
+    "stdlib_aho_corasick",
+    "stdlib_radix_sort",
+]
+SUITES = {"core": CORE_BENCHMARKS, "stdlib": STDLIB_BENCHMARKS}
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -91,11 +100,19 @@ def main() -> int:
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--filter", default=None, help="comma-separated bench names")
     ap.add_argument("--backends", default="lateralus,lateralus-c99,python,node")
-    ap.add_argument("--json", default=str(RESULTS / "results.json"))
+    ap.add_argument("--suite", default="core", choices=sorted(SUITES),
+                    help="benchmark suite: core (default) or stdlib")
+    ap.add_argument("--json", default=None)
     args = ap.parse_args()
 
+    selected = SUITES[args.suite] if not args.filter else args.filter.split(",")
+    if args.json is None:
+        json_path = RESULTS / ("stdlib_results.json" if args.suite == "stdlib"
+                               else "results.json")
+    else:
+        json_path = Path(args.json)
+    md_name = "stdlib_results.md" if args.suite == "stdlib" else "results.md"
     RESULTS.mkdir(parents=True, exist_ok=True)
-    selected = args.filter.split(",") if args.filter else BENCHMARKS
     backends = args.backends.split(",")
 
     # Sanity
@@ -162,7 +179,9 @@ def main() -> int:
         print(f"  {bench:14s} {status}  {outs}")
 
     # Markdown table
-    md_lines = ["# Lateralus Benchmark Results\n"]
+    title = ("# Lateralus stdlib Benchmark Results" if args.suite == "stdlib"
+             else "# Lateralus Benchmark Results")
+    md_lines = [title + "\n"]
     md_lines.append(f"Python {results['meta']['python']} · Node {results['meta']['node']} · gcc -O2 · {args.iters} iters + {args.warmup} warmup\n")
     md_lines.append("| Benchmark | Lateralus C99 (s) | Lateralus interp (s) | Python (s) | Node (s) | Output |")
     md_lines.append("|-----------|-------------------|----------------------|------------|----------|--------|")
@@ -178,9 +197,9 @@ def main() -> int:
             f"{cell('python')} | {cell('node')} | `{out}` |"
         )
 
-    Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
-    print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+    Path(str(json_path)).write_text(json.dumps(results, indent=2))
+    (RESULTS / md_name).write_text("\n".join(md_lines) + "\n")
+    print(f"\nWrote {json_path} and {RESULTS / md_name}")
     return 0
 
 

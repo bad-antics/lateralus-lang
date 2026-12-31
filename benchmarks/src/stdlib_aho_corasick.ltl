@@ -1,0 +1,152 @@
+// ===================================================================
+// benchmarks/src/stdlib_aho_corasick.ltl
+// Aho-Corasick: 1,000 patterns searched in 1 MB of text.
+//
+// The automaton is the one in stdlib/aho_corasick.ltl (goto/fail/
+// output tables with BFS fail links and transitive output merging),
+// vendored inline and restructured to run without dicts:
+//   * goto is a flat int list indexed by node*26 + letter,
+//   * per-node pattern-id output lists are collapsed to a merged
+//     match count cntm[node] (identical hit-count semantics: at every
+//     scan position the number of patterns ending there is exactly
+//     cnt_orig[node] + cntm[fail[node]], merged transitively in BFS
+//     order, exactly like stdlib's output-list merge),
+//   * text and patterns are int byte lists (letters a..z) built from
+//     fixed-seed xorshift32 streams; every pattern k is additionally
+//     planted at text position 1000*k so the hit count is non-trivial.
+//
+// Output: total number of matches (all patterns, overlapping counts).
+// ===================================================================
+
+let AC_NP    = 1000
+let AC_PLEN  = 8
+let AC_TEXTN = 1048576
+
+// pattern byte j of pattern k: xorshift32 stream seeded per pattern
+fn pat_byte(k: int, j: int) -> int {
+    let mut s = (0xF00DFACE ^ ((k * 2654435761) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    let mut t = 0
+    while t <= j {
+        s = (s ^ (s << 13)) & 0xFFFFFFFF
+        s = s ^ (s >> 17)
+        s = (s ^ (s << 5)) & 0xFFFFFFFF
+        t = t + 1
+    }
+    return 97 + (s % 26)
+}
+
+fn main() {
+    let np = AC_NP
+    let plen = AC_PLEN
+    let nodes = np * plen + 1
+    let alpha = 26
+
+    // -- deterministic text: xorshift32 letters, patterns planted at
+    //    every 1000th position
+    let tn = AC_TEXTN
+    let mut text = [0] * tn
+    let mut s = 0x5EED5EED
+    let mut i = 0
+    while i < tn {
+        s = (s ^ (s << 13)) & 0xFFFFFFFF
+        s = s ^ (s >> 17)
+        s = (s ^ (s << 5)) & 0xFFFFFFFF
+        text[i] = 97 + (s % 26)
+        i = i + 1
+    }
+    let mut k = 0
+    while k < np {
+        let mut j = 0
+        while j < plen {
+            text[k * 1000 + j] = pat_byte(k, j)
+            j = j + 1
+        }
+        k = k + 1
+    }
+
+    // -- build trie: goto table (flat), fail links, per-node output
+    let mut go_ = [-1] * (nodes * alpha)
+    let mut fail = [0] * nodes
+    let mut cnt = [0] * nodes
+    let mut cntm = [0] * nodes
+    let mut next_id = 1
+    k = 0
+    while k < np {
+        let mut node = 0
+        let mut j = 0
+        while j < plen {
+            let c = pat_byte(k, j) - 97
+            let idx = node * alpha + c
+            if go_[idx] >= 0 {
+                node = go_[idx] as int
+            } else {
+                go_[idx] = next_id
+                node = next_id
+                next_id = next_id + 1
+            }
+            j = j + 1
+        }
+        cnt[node] = cnt[node] + 1
+        k = k + 1
+    }
+
+    // -- BFS fail links + merged output counts
+    let mut queue = [0] * nodes
+    let mut head = 0
+    let mut tail = 0
+    let mut c = 0
+    while c < alpha {
+        let v0 = go_[c] as int
+        if v0 >= 0 {
+            fail[v0] = 0
+            queue[tail] = v0
+            tail = tail + 1
+        }
+        c = c + 1
+    }
+    while head < tail {
+        let u = queue[head] as int
+        head = head + 1
+        c = 0
+        while c < alpha {
+            let v = go_[u * alpha + c] as int
+            if v >= 0 {
+                let mut f = fail[u] as int
+                while f > 0 && go_[f * alpha + c] < 0 {
+                    f = fail[f] as int
+                }
+                let mut fb = 0
+                let g = go_[f * alpha + c] as int
+                if g >= 0 && g != v {
+                    fb = g
+                }
+                fail[v] = fb
+                cntm[v] = cnt[v] + cntm[fb] as int
+                queue[tail] = v
+                tail = tail + 1
+            }
+            c = c + 1
+        }
+    }
+
+    // -- scan the text
+    let mut node = 0
+    let mut hits = 0
+    i = 0
+    while i < tn {
+        let c2 = text[i] as int - 97
+        while node > 0 && go_[node * alpha + c2] < 0 {
+            node = fail[node] as int
+        }
+        let t2 = go_[node * alpha + c2] as int
+        if t2 >= 0 {
+            node = t2
+        }
+        hits = hits + cntm[node] as int
+        i = i + 1
+    }
+
+    println(hits)
+}
+
+main()

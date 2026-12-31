@@ -32,6 +32,53 @@ three backends produce byte-identical output before recording timings.
 Output is written to `benchmarks/results/results.json` and
 `benchmarks/results/results.md`.
 
+## stdlib suite
+
+A second suite exercises the pure-Lateralus standard library
+(`stdlib/xxhash.ltl`, `stdlib/lz4.ltl`, `stdlib/chacha20.ltl`,
+`stdlib/aho_corasick.ltl`, `stdlib/radix_sort.ltl`). Each benchmark
+sources its algorithm from the corresponding stdlib module, vendored
+into a single self-contained file under `benchmarks/src/stdlib_*.ltl`
+(the stdlib files themselves are untouched), with matching pure
+reference implementations in `benchmarks/reference/bench.py` and
+`bench.js`.
+
+| Name                  | Workload                                        | Output |
+|-----------------------|-------------------------------------------------|--------|
+| stdlib_xxhash         | XXH64 over 2 MB deterministic data              | 17855526821832976496 (full 64-bit) |
+| stdlib_lz4            | LZ4 block compress+decompress round-trip of 4 MB | 96725 (compressed size) |
+| stdlib_chacha20       | ChaCha20 (RFC 8439) encrypt 1 MB                | 133832279 (ciphertext byte sum) |
+| stdlib_aho_corasick   | 1,000 patterns over 1 MB of text                | 1000 (total hits, constructive) |
+| stdlib_radix_sort     | radix_sort_u32 over 100,000 uint32 keys         | 14308384637489257472 (Σ(i+1)·a[i] mod 2⁶⁴) |
+
+All inputs are generated from fixed-seed xorshift32 streams — no
+system randomness, no third-party dependencies — so Python, Node.js
+and Lateralus produce byte-identical outputs.
+
+### Running the stdlib suite
+
+    python3 benchmarks/run_benchmarks.py --suite stdlib --iters 3 --warmup 1
+
+Results go to `benchmarks/results/stdlib_results.json` and
+`benchmarks/results/stdlib_results.md`. The default suite remains
+`core`, so running the harness without arguments behaves exactly as
+before.
+
+To cross-check just the Python and Node reference implementations:
+
+    for b in stdlib_xxhash stdlib_lz4 stdlib_chacha20 stdlib_aho_corasick \
+             stdlib_radix_sort; do
+      diff <(python3 benchmarks/reference/bench.py $b) \
+           <(node benchmarks/reference/bench.js $b) && echo "$b OK"
+    done
+
+Note: the C99 backend currently cannot unbox heap-list elements
+(`ltl_value_t` → `int64_t`), so benchmarks that need runtime-sized
+tables (`stdlib_lz4`, `stdlib_aho_corasick`, `stdlib_radix_sort`) are
+skipped there rather than faked. `stdlib_xxhash` and
+`stdlib_chacha20` are written list-free and run on all backends,
+including C99, with identical output.
+
 ## Methodology & Caveats
 
 - **Wall time** measured via `time.perf_counter()` wrapping
