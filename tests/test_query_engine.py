@@ -284,6 +284,30 @@ class TestLQLParser:
         result = lql("SELECT * FROM users WHERE dept = 'eng'", context)
         assert len(result) == 3
 
+    def test_quoted_where_text_preserves_clause_keywords(self):
+        notes = [
+            {"note": "Quota LIMIT 1"},
+            {"note": "Some OFFSET 1"},
+            {"note": "Work ORDER BY date"},
+            {"note": "Use GROUP BY type"},
+            {"note": "Get context FROM notes"},
+        ]
+        for row in notes:
+            for quote in ("'", '"'):
+                query = f"SELECT note FROM notes WHERE note = {quote}{row['note']}{quote}"
+                assert lql(query, {"notes": notes}) == [row]
+
+    def test_real_clauses_after_quoted_where_text_are_applied(self):
+        notes = [
+            {"note": "LIMIT 0 OFFSET 4 ORDER BY bogus", "rank": rank}
+            for rank in (2, 1, 3)
+        ]
+        query = (
+            "SELECT rank FROM notes WHERE note = 'LIMIT 0 OFFSET 4 ORDER BY bogus' "
+            "ORDER BY rank LIMIT 1 OFFSET 1"
+        )
+        assert lql(query, {"notes": notes}) == [{"rank": 2}]
+
     def test_lql_select_with_order(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM users ORDER BY age", context)
