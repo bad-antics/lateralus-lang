@@ -21,7 +21,39 @@ REF = ROOT / "reference"
 RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
-BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+CORE_BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+STDLIB_BENCHMARKS = ["xxhash64", "lz4", "chacha20", "aho_corasick", "radix_sort_u32"]
+BENCHMARKS = CORE_BENCHMARKS + STDLIB_BENCHMARKS
+STDLIB_DIR = ROOT.parent / "stdlib"
+
+def prepare_source(bench: str) -> Path:
+    src = prepare_source(bench)
+    if bench not in STDLIB_BENCHMARKS:
+        return src
+    BUILD.mkdir(parents=True, exist_ok=True)
+    combined = BUILD / f"{bench}_combined.ltl"
+    seen: set[str] = set()
+    chunks: list[str] = []
+
+    def resolve(path: Path) -> None:
+        body: list[str] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("import "):
+                mod = stripped.split()[1].split(".")[-1]
+                mod_file = STDLIB_DIR / f"{mod}.ltl"
+                if mod_file.exists() and mod not in seen:
+                    seen.add(mod)
+                    resolve(mod_file)
+                continue
+            if line.startswith("pub fn "):
+                line = "fn " + line[len("pub fn "):]
+            body.append(line)
+        chunks.append("\n".join(body))
+
+    resolve(src)
+    combined.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+    return combined
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -41,7 +73,7 @@ def build_c99(bench: str) -> Path:
     Raises RuntimeError on any stage failure so the harness can skip cleanly.
     """
     BUILD.mkdir(parents=True, exist_ok=True)
-    src = SRC / f"{bench}.ltl"
+    src = prepare_source(bench)
     c_out = BUILD / f"{bench}.c"
     bin_out = BUILD / f"{bench}_c99"
     # Transpile
@@ -91,11 +123,14 @@ def main() -> int:
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--filter", default=None, help="comma-separated bench names")
     ap.add_argument("--backends", default="lateralus,lateralus-c99,python,node")
+    ap.add_argument("--suite", choices=["core", "stdlib", "all"], default="all")
+    ap.add_argument("--md", default=None)
     ap.add_argument("--json", default=str(RESULTS / "results.json"))
     args = ap.parse_args()
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    selected = args.filter.split(",") if args.filter else BENCHMARKS
+    default_list = CORE_BENCHMARKS if args.suite == "core" else (STDLIB_BENCHMARKS if args.suite == "stdlib" else BENCHMARKS)
+    selected = args.filter.split(",") if args.filter else default_list
     backends = args.backends.split(",")
 
     # Sanity
@@ -132,7 +167,7 @@ def main() -> int:
         results["benchmarks"][bench] = {}
         for b in backends:
             if b == "lateralus":
-                cmd = [sys.executable, "-m", "lateralus_lang", "run", str(SRC / f"{bench}.ltl")]
+                cmd = [sys.executable, "-m", "lateralus_lang", "run", str(prepare_source(bench))]
             elif b == "lateralus-c99":
                 if bench not in c99_bins:
                     print(f"  {b:14s} skipped (C99 build failed)")
@@ -140,9 +175,9 @@ def main() -> int:
                     continue
                 cmd = [str(c99_bins[bench])]
             elif b == "python":
-                cmd = [sys.executable, str(REF / "bench.py"), bench]
+                cmd = [sys.executable, str(REF / ("stdlib_bench.py" if bench in STDLIB_BENCHMARKS else "bench.py")), bench]
             elif b == "node":
-                cmd = ["node", str(REF / "bench.js"), bench]
+                cmd = ["node", str(REF / ("stdlib_bench.js" if bench in STDLIB_BENCHMARKS else "bench.js")), bench]
             else:
                 continue
             try:
@@ -179,7 +214,8 @@ def main() -> int:
         )
 
     Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
+    md_path = Path(args.md) if args.md else (RESULTS / ("stdlib_results.md" if args.suite == "stdlib" else "results.md"))
+    md_path.write_text("\n".join(md_lines) + "\n")
     print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
     return 0
 
