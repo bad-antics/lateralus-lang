@@ -60,6 +60,30 @@ class TestProfileResult:
         summary = result.summary()
         assert "test.ltl" in summary
 
+    def test_summary_preserves_long_function_labels(self):
+        names = [
+            "compile_incremental_dependency_graph_for_cpu (cpu.py:12)",
+            "compile_incremental_dependency_graph_for_gpu (gpu.py:34)",
+        ]
+        result = ProfileResult(
+            file="demo.ltl",
+            total_time=0.2,
+            function_stats=[
+                {"name": name, "calls": calls, "tottime": 0.1, "cumtime": 0.1}
+                for calls, name in enumerate(names, 1)
+            ],
+            peak_memory_mb=1.0,
+            call_count=3,
+        )
+
+        summary = result.summary()
+        assert all(name in summary for name in names)
+        rows = summary.splitlines()[-2:]
+        assert rows[0].startswith(f"  {names[0]}")
+        assert rows[0].rstrip().endswith("1     0.1000     0.1000")
+        assert rows[1].startswith(f"  {names[1]}")
+        assert rows[1].rstrip().endswith("2     0.1000     0.1000")
+
 
 # ─── TimingBlock Tests ──────────────────────────────────────────────────
 
