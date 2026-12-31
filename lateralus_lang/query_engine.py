@@ -508,12 +508,12 @@ def _parse_condition(expr: str) -> Predicate:
         return lambda r, f=field_name, vs=vals: _get_field(r, f) in vs
 
     # IS NULL / IS NOT NULL
-    m = re.match(r'(\w+)\s+IS\s+NOT\s+NULL', expr, re.IGNORECASE)
+    m = re.match(r'(\w+(?:\.\w+)*)\s+IS\s+NOT\s+NULL', expr, re.IGNORECASE)
     if m:
         f = m.group(1)
         return lambda r, fn=f: _get_field(r, fn) is not None
 
-    m = re.match(r'(\w+)\s+IS\s+NULL', expr, re.IGNORECASE)
+    m = re.match(r'(\w+(?:\.\w+)*)\s+IS\s+NULL', expr, re.IGNORECASE)
     if m:
         f = m.group(1)
         return lambda r, fn=f: _get_field(r, fn) is None
