@@ -535,3 +535,35 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestStdlibHover:
+    """#2355: stdlib hover shows signature + first docstring line."""
+
+    def _hover(self, text, char=0):
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, text)
+        return get_hover(doc, 0, char)
+
+    def test_stdlib_signature_and_module(self):
+        hover = self._hover("let x = radians(90.0)", 8)
+        assert hover is not None
+        v = hover["contents"]["value"]
+        assert "fn radians(deg: float)" in v
+        assert "math.ltl" in v
+
+    def test_stdlib_first_docstring_line(self):
+        hover = self._hover('parse("a,b")', 0)
+        assert hover is not None
+        v = hover["contents"]["value"]
+        assert "fn parse(text: str, delimiter: str)" in v
+        # first line of the doc block (not the example line under it)
+        assert "Parse a CSV string into a list of rows" in v
+        assert "csv.ltl" in v
+
+    def test_undocumented_stdlib_fn_still_hovers(self):
+        hover = self._hover("lerp(1.0, 2.0, 0.5)", 0)
+        assert hover is not None
+        assert "fn lerp(a: float, b: float, t: float)" in hover["contents"]["value"]
+
+    def test_unknown_word_still_none(self):
+        assert self._hover("zzz_not_a_thing", 0) is None
