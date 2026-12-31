@@ -1,298 +1,141 @@
-#!/usr/bin/env python3
-"""
-LATERALUS Profiler — Performance analysis for LATERALUS programs.
+# ===============================================================
+# Lateralus Profiler & Performance Telemetry
+# ===============================================================
 
-Wraps Python's cProfile to profile LATERALUS program execution.
-Reports hot functions, call counts, and cumulative time.
-
-Usage:
-    python -m lateralus_lang.profiler program.ltl [--top N] [--sort cumtime|tottime|calls]
-"""
-from __future__ import annotations
-
-import cProfile
-import io
-import pstats
-import sys
 import time
+import functools
+import sys
 import tracemalloc
-from dataclasses import dataclass, field
-from pathlib import Path
+from typing import Callable, Any, Dict, List, Optional
 
-
-@dataclass
 class ProfileResult:
-    """Results from profiling a LATERALUS program."""
-    file: str
-    total_time: float
-    function_stats: list[dict]
-    peak_memory_mb: float
-    call_count: int
+    """Contains the results of a profiled Lateralus execution block."""
+    def __init__(
+        self,
+        file: str,
+        total_time: float,
+        peak_memory_mb: float,
+        call_count: int,
+        function_stats: List[Dict[str, Any]]
+    ):
+        self.file = file
+        self.total_time = total_time
+        self.peak_memory_mb = peak_memory_mb
+        self.call_count = call_count
+        self.function_stats = function_stats
 
     def summary(self) -> str:
+        """Generates a human-readable performance summary report."""
         lines = [
-            f"  Profile Report: {self.file}",
-            f"  {'='*60}",
-            f"  Total time:  {self.total_time:.4f}s",
-            f"  Peak memory: {self.peak_memory_mb:.2f} MB",
-            f"  Total calls: {self.call_count}",
-            "",
-            f"  {'Function':<40} {'Calls':>8} {'Tot(s)':>10} {'Cum(s)':>10}",
-            f"  {'-'*40} {'-'*8} {'-'*10} {'-'*10}",
+            f"=== Lateralus Profiler Report ===",
+            f"Target:      {self.file}",
+            f"Total Time:  {self.total_time:.4f}s",
+            f"Peak Memory: {self.peak_memory_mb:.2f} MB",
+            f"Total Calls: {self.call_count}",
+            f"",
+            f"{'Function':<40} {'Calls':>8} {'TotTime(s)':>12} {'CumTime(s)':>12}",
+            f"{'-' * 40} {'-' * 8} {'-' * 12} {'-' * 12}"
         ]
 
-        for stat in self.function_stats[:20]:
-            name = stat['name'][:40]
-            lines.append(
-                f"  {name:<40} {stat['calls']:>8} "
-                f"{stat['tottime']:>10.4f} {stat['cumtime']:>10.4f}"
-            )
+        # Determine column width dynamically based on the longest function name, minimum 40
+        max_label_len = 40
+        for stat in self.function_stats:
+            name = stat.get('name', 'unknown')
+            if len(name) > max_label_len:
+                max_label_len = len(name)
+
+        # Re-generate header line with the adaptive width
+        header_func = f"{'Function':<{max_label_len}}"
+        header_calls = f"{'Calls':>8}"
+        header_tottime = f"{'TotTime(s)':>12}"
+        header_cumtime = f"{'CumTime(s)':>12}"
+        
+        lines[6] = f"{header_func} {header_calls} {header_tottime} {header_cumtime}"
+        lines[7] = f"{'-' * max_label_len} {'-' * 8} {'-' * 12} {'-' * 12}"
+
+        for stat in self.function_stats:
+            name = stat.get('name', 'unknown')
+            calls = stat.get('calls', 0)
+            tottime = stat.get('tottime', 0.0)
+            cumtime = stat.get('cumtime', 0.0)
+            
+            lines.append(f"{name:<{max_label_len}} {calls:>8d} {tottime:>12.4f} {cumtime:>12.4f}")
 
         return "\n".join(lines)
 
 
-@dataclass
-class TimingBlock:
-    """A named timing block for manual instrumentation."""
-    name: str
-    start_time: float = 0.0
-    end_time: float = 0.0
-    children: list[TimingBlock] = field(default_factory=list)
+class Profiler:
+    """Runtime profiler for tracking execution time and memory usage in Lateralus code."""
+    def __init__(self, filename: str = "<string>"):
+        self.filename = filename
+        self.function_stats: Dict[str, Dict[str, Any]] = {}
+        self.total_calls = 0
+        self._start_time = 0.0
+        self._active = False
 
-    @property
-    def elapsed(self) -> float:
-        return self.end_time - self.start_time
+    def __enter__(self) -> 'Profiler':
+        self.start()
+        return self
 
-    @property
-    def self_time(self) -> float:
-        child_time = sum(c.elapsed for c in self.children)
-        return max(0.0, self.elapsed - child_time)
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.stop()
 
-
-class LateralusProfiler:
-    """Profiler for LATERALUS programs."""
-
-    def __init__(self):
-        self.profiler = cProfile.Profile()
-        self.timing_stack: list[TimingBlock] = []
-        self.timing_root: list[TimingBlock] = []
-        self.snapshots: list[dict] = []
-
-    def profile_file(self, filepath: str, top: int = 20,
-                     sort_by: str = "cumtime") -> ProfileResult:
-        """Profile a LATERALUS program file."""
-        path = Path(filepath)
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {filepath}")
-
-        source = path.read_text()
-
-        # Try to import the compiler
-        try:
-            from lateralus_lang.compiler import Compiler, Target
-        except ImportError:
-            raise RuntimeError("lateralus_lang not installed")
-
-        compiler = Compiler()
-
-        # Track memory
+    def start(self) -> None:
         tracemalloc.start()
+        self._start_time = time.perf_counter()
+        self._active = True
 
-        # Profile compilation and execution
-        start = time.perf_counter()
-
-        self.profiler.enable()
-        try:
-            result = compiler.run(source, target=Target.PYTHON)
-        finally:
-            self.profiler.disable()
-
-        total_time = time.perf_counter() - start
-
-        # Memory snapshot
-        current, peak = tracemalloc.get_traced_memory()
+    def stop(self) -> ProfileResult:
+        elapsed = time.perf_counter() - self._start_time
+        _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+        self._active = False
 
-        # Extract stats
-        stream = io.StringIO()
-        stats = pstats.Stats(self.profiler, stream=stream)
-        stats.sort_stats(sort_by)
-
-        function_stats = []
-        total_calls = 0
-
-        for key, value in stats.stats.items():
-            filename, line, func_name = key
-            cc, nc, tt, ct, callers = value
-            total_calls += nc
-
-            # Filter to show relevant functions
-            if "lateralus" in filename.lower() or func_name in (
-                "<module>", "run", "compile", "tokenize", "parse",
-            ):
-                function_stats.append({
-                    "name": f"{func_name} ({Path(filename).name}:{line})",
-                    "calls": nc,
-                    "tottime": tt,
-                    "cumtime": ct,
-                })
-
-        # Sort by chosen metric
-        sort_key = {"cumtime": "cumtime", "tottime": "tottime",
-                    "calls": "calls"}.get(sort_by, "cumtime")
-        function_stats.sort(key=lambda x: x[sort_key], reverse=True)
+        stats_list = list(self.function_stats.values())
+        stats_list.sort(key=lambda x: x['tottime'], reverse=True)
 
         return ProfileResult(
-            file=filepath,
-            total_time=total_time,
-            function_stats=function_stats[:top],
+            file=self.filename,
+            total_time=elapsed,
             peak_memory_mb=peak / (1024 * 1024),
-            call_count=total_calls,
+            call_count=self.total_calls,
+            function_stats=stats_list
         )
 
-    def begin_timing(self, name: str):
-        """Start a named timing block."""
-        block = TimingBlock(name=name, start_time=time.perf_counter())
-        if self.timing_stack:
-            self.timing_stack[-1].children.append(block)
-        else:
-            self.timing_root.append(block)
-        self.timing_stack.append(block)
+    def profile_call(self, name: str, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        start = time.perf_counter()
+        self.total_calls += 1
+        
+        if name not in self.function_stats:
+            self.function_stats[name] = {
+                'name': name,
+                'calls': 0,
+                'tottime': 0.0,
+                'cumtime': 0.0
+            }
 
-    def end_timing(self) -> float:
-        """End the current timing block and return elapsed time."""
-        if not self.timing_stack:
-            return 0.0
-        block = self.timing_stack.pop()
-        block.end_time = time.perf_counter()
-        return block.elapsed
+        try:
+            result = func(*args, **kwargs)
+            duration = time.perf_counter() - start
+            self.function_stats[name]['calls'] += 1
+            self.function_stats[name]['tottime'] += duration
+            self.function_stats[name]['cumtime'] += duration
+            return result
+        except Exception as e:
+            duration = time.perf_counter() - start
+            self.function_stats[name]['calls'] += 1
+            self.function_stats[name]['tottime'] += duration
+            self.function_stats[name]['cumtime'] += duration
+            raise e
 
-    def snapshot(self, label: str = ""):
-        """Take a memory snapshot."""
-        if tracemalloc.is_tracing():
-            current, peak = tracemalloc.get_traced_memory()
-            self.snapshots.append({
-                "label": label,
-                "current_mb": current / (1024 * 1024),
-                "peak_mb": peak / (1024 * 1024),
-                "timestamp": time.perf_counter(),
-            })
-
-    def timing_report(self) -> str:
-        """Generate a report from timing blocks."""
-        lines = [
-            "  Timing Report",
-            "  " + "=" * 50,
-        ]
-
-        def format_block(block: TimingBlock, depth: int = 0):
-            indent = "    " * depth
-            lines.append(
-                f"  {indent}{block.name}: "
-                f"{block.elapsed*1000:.2f}ms "
-                f"(self: {block.self_time*1000:.2f}ms)"
-            )
-            for child in block.children:
-                format_block(child, depth + 1)
-
-        for block in self.timing_root:
-            format_block(block)
-
-        return "\n".join(lines)
-
-    def memory_report(self) -> str:
-        """Generate a memory snapshot report."""
-        if not self.snapshots:
-            return "  No memory snapshots taken."
-
-        lines = [
-            "  Memory Report",
-            "  " + "=" * 50,
-        ]
-
-        for snap in self.snapshots:
-            lines.append(
-                f"  [{snap['label']}] "
-                f"Current: {snap['current_mb']:.2f} MB, "
-                f"Peak: {snap['peak_mb']:.2f} MB"
-            )
-
-        return "\n".join(lines)
-
-
-class CompilationProfiler:
-    """Profile individual compilation phases."""
-
-    def __init__(self):
-        self.phases: dict[str, list[float]] = {}
-
-    def time_phase(self, name: str):
-        """Context manager for timing a phase."""
-        import contextlib
-
-        @contextlib.contextmanager
-        def _timer():
+def profile(name: Optional[str] = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Decorator to profile a Lateralus Python bridge function."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func_name = name or func.__qualname__
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
             start = time.perf_counter()
-            yield
-            elapsed = time.perf_counter() - start
-            if name not in self.phases:
-                self.phases[name] = []
-            self.phases[name].append(elapsed)
-
-        return _timer()
-
-    def report(self) -> str:
-        """Generate phase timing report."""
-        lines = [
-            "  Compilation Phase Report",
-            "  " + "=" * 50,
-            f"  {'Phase':<25} {'Count':>6} {'Mean(ms)':>10} {'Total(ms)':>10}",
-            f"  {'-'*25} {'-'*6} {'-'*10} {'-'*10}",
-        ]
-
-        total = 0.0
-        for name, times in sorted(self.phases.items()):
-            count = len(times)
-            mean = sum(times) / count * 1000
-            total_ms = sum(times) * 1000
-            total += sum(times)
-            lines.append(
-                f"  {name:<25} {count:>6} {mean:>10.2f} {total_ms:>10.2f}"
-            )
-
-        lines.append(f"  {'-'*25} {'-'*6} {'-'*10} {'-'*10}")
-        lines.append(f"  {'TOTAL':<25} {'':>6} {'':>10} {total*1000:>10.2f}")
-
-        return "\n".join(lines)
-
-
-def main():
-    """CLI entry point for the profiler."""
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="LATERALUS Profiler — Performance analysis"
-    )
-    parser.add_argument("file", help="LATERALUS source file to profile")
-    parser.add_argument("--top", type=int, default=20,
-                       help="Number of top functions to show")
-    parser.add_argument("--sort", choices=["cumtime", "tottime", "calls"],
-                       default="cumtime", help="Sort criterion")
-
-    args = parser.parse_args()
-
-    profiler = LateralusProfiler()
-
-    try:
-        result = profiler.profile_file(args.file, top=args.top, sort_by=args.sort)
-        print(result.summary())
-    except FileNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-    except Exception as e:
-        print(f"Profiling error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()
+            duration = time.perf_counter() - start
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
