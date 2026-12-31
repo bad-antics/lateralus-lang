@@ -301,6 +301,28 @@ class TestLQLParser:
         result = lql("SELECT * FROM nonexistent", context)
         assert result == []
 
+    def test_lql_where_tabs_around_boolean_operators(self):
+        context = {"items": [
+            {"id": 1, "qty": 3, "active": 1},
+            {"id": 2, "qty": 3, "active": 0},
+            {"id": 3, "qty": 0, "active": 1},
+        ]}
+
+        assert lql("SELECT id FROM items WHERE qty = 3\tAND\tactive = 1", context) == [
+            {"id": 1}
+        ]
+        assert lql("SELECT id FROM items WHERE qty = 3\tOR\tactive = 1", context) == [
+            {"id": 1},
+            {"id": 2},
+            {"id": 3},
+        ]
+
+    def test_lql_where_ignores_boolean_operator_in_literal(self):
+        context = {"items": [{"id": 1, "name": "A AND B"}]}
+
+        result = lql("SELECT id FROM items WHERE name = 'A AND B'", context)
+        assert result == [{"id": 1}]
+
 
 # ---------------------------------------------------------------------------
 # Aggregation functions

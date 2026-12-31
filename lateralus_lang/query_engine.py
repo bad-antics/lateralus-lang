@@ -476,14 +476,19 @@ def _parse_condition(expr: str) -> Predicate:
     """
     expr = expr.strip()
 
-    # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
-        parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
+    # Try AND / OR splitting (simple, not nested). Logical operators are
+    # recognized only when whitespace-delimited and outside quoted literals.
+    op_span = _find_logical_operator(expr, "AND")
+    if op_span:
+        start, end = op_span
+        parts = [expr[:start], expr[end:]]
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: all(p(r) for p in ps)
 
-    if " OR " in expr.upper():
-        parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
+    op_span = _find_logical_operator(expr, "OR")
+    if op_span:
+        start, end = op_span
+        parts = [expr[:start], expr[end:]]
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: any(p(r) for p in ps)
 
@@ -528,6 +533,45 @@ def _parse_condition(expr: str) -> Predicate:
 
     # Truthy field reference
     return lambda r, fn=expr: bool(_get_field(r, fn))
+
+
+def _find_logical_operator(expr: str, operator_name: str) -> tuple[int, int] | None:
+    """Find a whitespace-delimited logical operator outside quoted literals."""
+    target = operator_name.upper()
+    quote: str | None = None
+    i = 0
+    while i < len(expr):
+        char = expr[i]
+        if quote:
+            if char == "\\" and i + 1 < len(expr):
+                i += 2
+                continue
+            if char == quote:
+                # SQL permits a quote inside a literal by doubling it.
+                if i + 1 < len(expr) and expr[i + 1] == quote:
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+
+        if char in ("'", '"'):
+            quote = char
+            i += 1
+            continue
+
+        before = expr[:i]
+        after = expr[i + len(operator_name):]
+        if (
+            expr[i:i + len(operator_name)].upper() == target
+            and before
+            and after
+            and before[-1].isspace()
+            and after[0].isspace()
+        ):
+            return i, i + len(operator_name)
+        i += 1
+    return None
 
 
 def _parse_literal(s: str) -> Any:
