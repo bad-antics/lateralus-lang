@@ -1,0 +1,240 @@
+// =======================================================================
+// LATERALUS — examples/term_frequency.ltl
+// Top-N word frequency table — an idiomatic ~50-line Python program
+// ported to native Lateralus.
+//
+// Original Python reference (stdin variant):
+//     import re, sys
+//     from collections import Counter
+//     WORD = re.compile(r"[a-z0-9_']+")
+//     def tokenize(text): return WORD.findall(text.lower())
+//     def top_pairs(tokens, n=10):
+//         return sorted(Counter(tokens).items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+//     def render(pairs):
+//         w = max(len(x) for x, _ in pairs)
+//         return "\n".join(f"{x.rjust(w)}  {c:>6}" for x, c in pairs)
+//     text = sys.stdin.read()
+//     print(render(top_pairs(tokenize(text), int(sys.argv[1]) if len(sys.argv) > 1 else 10)))
+//
+// Port notes:
+// - Token chars are ASCII letters, digits, '_' and apostrophe, matching the
+//   Python reference's regex class (documented scope; unicode alphabets are
+//   out of scope for the example lane).
+// - The stdlib quicksort makes no stability guarantee, so rank_pairs() uses
+//   a small stable insertion sort to honour the "count desc, word asc" rule.
+// - The port is self-contained: core language primitives only (str_lower,
+//   keys, take/drop, the join pipeline) — no module imports needed.
+// - The reference reads stdin; this lane's main() uses an embedded demo
+//   corpus so the example runs without piping. All logic lives in pure
+//   functions below, fully covered by @test functions.
+// =======================================================================
+
+// -- Padding (local helper, mirrors the stdlib recipe) -------------------
+
+fn pad_left(s: str, width: int, ch: str) -> str {
+    let mut result = s
+    while len(result) < width {
+        result = ch + result
+    }
+    return result
+}
+
+// -- Tokenizer ---------------------------------------------------------
+
+fn is_word_char(c: str) -> bool {
+    if c >= "a" && c <= "z" { return true }
+    if c >= "0" && c <= "9" { return true }
+    if c == "_" || c == "'" { return true }
+    return false
+}
+
+fn tokenize(text: str) -> list {
+    let lowered = str_lower(text)
+    let tokens = []
+    let mut current = ""
+    let mut i = 0
+    while i < len(lowered) {
+        let c = lowered[i]
+        if is_word_char(c) {
+            current = current + c
+        } else {
+            if len(current) > 0 {
+                tokens = tokens + [current]
+                current = ""
+            }
+        }
+        i += 1
+    }
+    if len(current) > 0 {
+        tokens = tokens + [current]
+    }
+    return tokens
+}
+
+// -- Counting ----------------------------------------------------------
+
+fn count_words(tokens: list) -> map {
+    let counts = {}
+    for t in tokens {
+        counts[t] = counts.get(t, 0) + 1
+    }
+    return counts
+}
+
+// -- Ranking: count descending, ties broken alphabetically --------------
+
+fn pair_before(new_p: map, old_p: map) -> bool {
+    if new_p["count"] != old_p["count"] {
+        return new_p["count"] > old_p["count"]
+    }
+    return new_p["word"] < old_p["word"]
+}
+
+fn rank_pairs(counts: map) -> list {
+    let pairs = []
+    for w in keys(counts) {
+        let p = {}
+        p["word"] = w
+        p["count"] = counts.get(w, 0)
+        pairs = pairs + [p]
+    }
+
+    // Stable insertion sort — keeps alphabetical order inside equal counts.
+    let mut out = []
+    for p in pairs {
+        let mut pos = len(out)
+        while pos > 0 && pair_before(p, out[pos - 1]) {
+            pos -= 1
+        }
+        out = take(out, pos) + [p] + drop(out, pos)
+    }
+    return out
+}
+
+fn top_word_pairs(text: str, n: int) -> list {
+    return take(rank_pairs(count_words(tokenize(text))), n)
+}
+
+// -- Rendering ---------------------------------------------------------
+
+fn render(pairs: list) -> str {
+    if len(pairs) == 0 {
+        return "(no words)"
+    }
+    let mut width = 0
+    for p in pairs {
+        if len(p["word"]) > width {
+            width = len(p["word"])
+        }
+    }
+    let lines = []
+    for p in pairs {
+        let row = pad_left(p["word"], width, " ")
+            + "  "
+            + pad_left(str(p["count"]), 6, " ")
+        lines = lines + [row]
+    }
+    return lines |> join("\n")
+}
+
+// -- Tests ---------------------------------------------------------------
+
+@test
+fn test_tokenize_splits_on_punctuation() {
+    assert_eq(tokenize("Hello, WORLD!"), ["hello", "world"], "punctuation splits")
+}
+
+@test
+fn test_tokenize_keeps_word_chars() {
+    assert_eq(tokenize("it's a_1 fast4u"), ["it's", "a_1", "fast4u"], "word chars kept")
+}
+
+@test
+fn test_tokenize_empty_and_noise() {
+    assert_eq(tokenize(""), [], "empty text")
+    assert_eq(tokenize("... !!! ---"), [], "punctuation only")
+}
+
+@test
+fn test_count_words() {
+    let counts = count_words(["a", "b", "a"])
+    assert_eq(counts.get("a", 0), 2, "'a' counted twice")
+    assert_eq(counts.get("b", 0), 1, "'b' counted once")
+    assert_eq(counts.get("zzz", 0), 0, "missing word defaults to 0")
+}
+
+@test
+fn test_rank_orders_by_count_desc() {
+    let counts = {}
+    counts["rare"] = 1
+    counts["common"] = 5
+    counts["medium"] = 3
+    let ranked = rank_pairs(counts)
+    assert_eq(ranked[0]["word"], "common", "highest count first")
+    assert_eq(ranked[1]["word"], "medium", "middle count second")
+    assert_eq(ranked[2]["word"], "rare", "lowest count last")
+}
+
+@test
+fn test_rank_breaks_ties_alphabetically() {
+    let counts = {}
+    counts["banana"] = 2
+    counts["apple"] = 2
+    counts["cherry"] = 2
+    let ranked = rank_pairs(counts)
+    assert_eq(ranked[0]["word"], "apple", "tie: apple first")
+    assert_eq(ranked[1]["word"], "banana", "tie: banana second")
+    assert_eq(ranked[2]["word"], "cherry", "tie: cherry third")
+}
+
+@test
+fn test_top_n_limits_output() {
+    let text = "one two two three three three four four four four"
+    let top = top_word_pairs(text, 2)
+    assert_eq(len(top), 2, "only n pairs returned")
+    assert_eq(top[0]["word"], "four", "most frequent is four")
+    assert_eq(top[1]["word"], "three", "second is three")
+}
+
+@test
+fn test_render_alignment() {
+    let counts = {}
+    counts["hi"] = 3
+    counts["greetings"] = 1
+    let table = render(rank_pairs(counts))
+    let expected = "       hi       3\n" + "greetings       1"
+    assert_eq(table, expected, "columns right-aligned to widest word")
+}
+
+@test
+fn test_render_empty() {
+    assert_eq(render([]), "(no words)", "empty input renders placeholder")
+}
+
+@test
+fn test_end_to_end_known_corpus() {
+    let text = "the quick brown fox jumps over the lazy dog the end"
+    let top = top_word_pairs(text, 3)
+    assert_eq(top[0]["word"], "the", "'the' is most frequent")
+    assert_eq(top[0]["count"], 3, "'the' appears three times")
+    assert_eq(top[1]["word"], "brown", "ties alphabetical: brown")
+    assert_eq(top[2]["word"], "dog", "ties alphabetical: dog")
+}
+
+// -- Demo ----------------------------------------------------------------
+
+fn demo_corpus() -> str {
+    return "Lateralus is a pipeline-native language. "
+        + "Pipelines read top to bottom, data flows left to right, "
+        + "and every pipeline stage is a function. "
+        + "A pipeline language deserves pipeline-flavoured examples: "
+        + "tokenize the text, count the words, rank the counts, render the table."
+}
+
+fn main() {
+    let top = top_word_pairs(demo_corpus(), 8)
+    println("=== Top 8 words (count desc, ties alphabetical) ===")
+    println(render(top))
+}
+
+main()
