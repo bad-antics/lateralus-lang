@@ -63,6 +63,11 @@ class TestLTLNumber:
 # -------------------------------------------------------------------------
 
 class TestMatrix:
+    def test_determinant_preserves_a_finite_product_of_large_pivots(self):
+        large = 2.0 ** 512
+        for a, b, c in [(large, large, 0.25), (large, 0.25, large)]:
+            assert Matrix([[a, 0, 0], [0, b, 0], [0, 0, c]]).det() == 2.0 ** 1022
+
     def test_creation(self):
         m = Matrix([[1, 2], [3, 4]])
         assert m.shape == (2, 2)

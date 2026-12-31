@@ -315,10 +315,16 @@ class Matrix:
                 factor = lu[row][col] / lu[col][col]
                 for k in range(col, n):
                     lu[row][k] -= factor * lu[col][k]
-        d = sign
+        mantissa = float(sign)
+        exponent = 0
         for i in range(n):
-            d *= lu[i][i]
-        return d
+            pivot_mantissa, pivot_exponent = math.frexp(lu[i][i])
+            mantissa, shift = math.frexp(mantissa * pivot_mantissa)
+            exponent += pivot_exponent + shift
+        try:
+            return math.ldexp(mantissa, exponent)
+        except OverflowError:
+            return math.copysign(math.inf, mantissa)
 
     # -- inverse (Gauss-Jordan) --------------------------------------------
 
