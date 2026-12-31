@@ -340,7 +340,13 @@ def upsample(data: list[float], factor: int) -> list[float]:
 
 def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
     """Normal (Gaussian) probability density function."""
-    z = (x - mu) / sigma
+    delta = x - mu
+    if not math.isfinite(delta) and math.isfinite(x) and math.isfinite(mu):
+        # Subtracting two large finite operands can overflow even when the
+        # standardized distance is finite. Scale each operand independently.
+        z = x / sigma - mu / sigma
+    else:
+        z = delta / sigma
     return math.exp(-0.5 * z * z) / (sigma * math.sqrt(2 * math.pi))
 
 
