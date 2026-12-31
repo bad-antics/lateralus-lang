@@ -7,10 +7,12 @@ Covers both HOSTED (libc) and FREESTANDING (bare-metal) modes.
 v1.5.0
 ===========================================================================
 """
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -718,6 +720,25 @@ fn to_int(x: float) -> int {
 """)
         assert "int64_t" in c_src
 
+
+    def test_const_int_as_str_compiles_and_runs(self):
+        # Regression #3452: `N as str` on a top-level const int must
+        # compile and run (was inferred ltl_value_t -> gcc type error).
+        src = ("import io\n"
+               "const N = 5\n"
+               "fn main() {\n"
+               "    io.println(\"n = \" + N as str)\n"
+               "}\n"
+               "main()\n")
+        c_src = check_c(src)
+        assert "ltl_int_to_str(N)" in c_src, c_src
+        with tempfile.TemporaryDirectory() as d:
+            cp=os.path.join(d,"t.c"); ex=os.path.join(d,"t")
+            open(cp,"w").write(c_src)
+            comp=subprocess.run(["gcc","-O2","-o",ex,cp,"-lm"],capture_output=True,text=True)
+            assert comp.returncode==0, comp.stderr
+            run=subprocess.run([ex],capture_output=True,text=True)
+            assert run.returncode==0 and run.stdout=="n = 5\n", run.stdout
 
 class TestImplBlock:
     """Test impl block transpilation (methods → free functions)."""
