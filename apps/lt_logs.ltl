@@ -1,0 +1,2960 @@
+// lt_logs.ltl — log shipper CLI (Lateralus bounty: lt-logs-shipper)
+//
+// Reads log lines from stdin, auto-detects the format of each line
+// (logfmt, JSON, or syslog RFC 5424), normalises every line into a
+// record, applies a small filter DSL, groups matching records into
+// 1-minute rollup buckets, and emits each bucket either as
+// compressed JSON-lines (LZ4 block) or as a real Apache Parquet
+// file (Thrift-compact FileMetaData + data page v1, PLAIN
+// encoding). When a key is configured, the emitted payload is
+// sealed with ChaCha20-Poly1305 AEAD (RFC 8439 section 2.8).
+//
+// Implementation note (post-verification revision, 2026-12-20):
+// the first version of this file called flat stdlib names
+// (logfmt_parse, json_parse, lz4_compress, chacha20_block,
+// parquet_assemble_file, read_line, char_at, ...) that the stock
+// `lateralus run` Python code generator does NOT provide — its
+// preamble shims export only a small name set, and `import <mod>`
+// is not resolved to the stdlib .ltl modules either (see
+// TOOLCHAIN-VERIFY.md findings D3/D4). The capabilities are
+// therefore implemented in this file:
+//   * logfmt_parse, lz4_compress/lz4_decompress, chacha20_block/
+//     chacha20_xor, poly1305_mac, aho_corasick_build/
+//     aho_corasick_contains_any and the Parquet framing helpers
+//     are ported from the official stdlib sources of this same
+//     toolchain (stdlib/logfmt.ltl, stdlib/lz4.ltl,
+//     stdlib/chacha20.ltl, stdlib/poly1305.ltl,
+//     stdlib/aho_corasick.ltl, stdlib/parquet.ltl), adapted to the
+//     flat names this program already used.
+//   * json_parse/json_stringify and regex_match are written here
+//     (the stdlib json module delegates to host escapes and the
+//     stdlib regex module to a host builtin, neither of which the
+//     stock run path supplies). regex_match is a Thompson NFA
+//     engine with search semantics.
+//   * hash_sha256 wraps the preamble shim `sha256` (the shim set
+//     has sha256 but not the hash_sha256 alias).
+//   * hex_encode/hex_decode are list-based versions here (the
+//     preamble hex_decode returns host bytes; this pipeline works
+//     on lists of ints throughout).
+//   * read_line is built on the host `input()` primitive with an
+//     explicit EOF state (the shims provide no read_line).
+//   * char_at/index_of/bytes_of are small local helpers (the
+//     stdlib sources use char_at too, but the run preamble does
+//     not define it).
+// Two further runtime facts shaped this revision:
+//   * the preamble `push` is functional (returns a new list), so
+//     every buffer build below uses the `x = push(x, v)` form;
+//     `idiv` is the preamble shim (floor division) — the old
+//     local `a / b` definition produced floats and is removed.
+//   * no string literal in this file contains a "{" or "}"
+//     character: the lexer treats "{" inside a plain string as
+//     the start of an interpolation and the code generator turns
+//     brace-bearing literals into f-strings (TOOLCHAIN-VERIFY.md
+//     D1/D2). Braces are built with chr(123)/chr(125) instead.
+//
+// Output framing: payloads are binary, so each payload is printed
+// as one hex line (hex_encode). A plain-text header line precedes
+// every payload and describes bucket, row/record counts and
+// format, so the stream stays greppable and the payload stays
+// byte-exact.
+//
+// Configuration: the stock `lateralus run` entry point does not
+// pass script argv into the program (see how run_file is invoked
+// in lateralus_lang/__main__.py), so options live in the CONFIG
+// block below. The whole pipeline is parameterised through
+// process_lines(), so wiring real argv later only touches main().
+//
+// Filter DSL (terms joined by " AND "):
+//   field=value          field equality
+//   field!=value         field inequality
+//   field~=regex         regex search on the field value
+//   has_any("a","b",...) Aho-Corasick multi-pattern search on msg
+//   word                 substring search on msg
+// An empty filter string matches every record.
+
+// ---------------------------------------------------------------------
+// CONFIG — edit these constants to configure the shipper.
+//   format:    "jsonl" (LZ4-compressed JSON lines per bucket)
+//              or "parquet" (one Parquet rollup table for all buckets)
+//   key:       passphrase for ChaCha20-Poly1305 sealing, "" = no seal
+//   filter:    DSL string, "" = match all
+//   selftest:  true = run the embedded smoke tests instead of stdin
+// ---------------------------------------------------------------------
+fn default_config() -> dict {
+    let cfg: dict = {}
+    cfg["format"] = "jsonl"
+    cfg["key"] = ""
+    cfg["filter"] = ""
+    cfg["selftest"] = false
+    return cfg
+}
+
+// ---------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------
+
+// NOTE: idiv is deliberately NOT defined here. The run preamble
+// provides idiv(a, b) as floor division (a // b), which is exactly
+// the semantics the calendar and byte code below need; the first
+// version defined idiv as a / b, which is float division in the
+// Python target and silently corrupted results.
+
+// Single character of s at index i ("" when out of range).
+fn char_at(s: str, i: int) -> str {
+    return slice(s, i, i + 1)
+}
+
+// Index of the first occurrence of sub in s, or -1.
+fn index_of(s: str, sub: str) -> int {
+    let n: int = len(s)
+    let m: int = len(sub)
+    if m == 0 {
+        return 0
+    }
+    let i: int = 0
+    while i + m <= n {
+        if slice(s, i, i + m) == sub {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// UTF-8 encoding of s as a list of byte values.
+fn bytes_of(s: str) -> list {
+    let out: list = []
+    let i: int = 0
+    while i < len(s) {
+        let cp: int = ord(char_at(s, i))
+        if cp < 128 {
+            out = push(out, cp)
+        } else {
+            if cp < 2048 {
+                out = push(out, 192 + idiv(cp, 64))
+                out = push(out, 128 + (cp - idiv(cp, 64) * 64))
+            } else {
+                if cp < 65536 {
+                    out = push(out, 224 + idiv(cp, 4096))
+                    out = push(out, 128 + (idiv(cp, 64) - idiv(cp, 4096) * 64))
+                    out = push(out, 128 + (cp - idiv(cp, 64) * 64))
+                } else {
+                    out = push(out, 240 + idiv(cp, 262144))
+                    out = push(out, 128 + (idiv(cp, 4096) - idiv(cp, 262144) * 64))
+                    out = push(out, 128 + (idiv(cp, 64) - idiv(cp, 4096) * 64))
+                    out = push(out, 128 + (cp - idiv(cp, 64) * 64))
+                }
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn is_digit(ch: str) -> bool {
+    let o: int = ord(ch)
+    return o >= 48 && o <= 57
+}
+
+// Parse a (possibly negative) integer prefix of s; stops at the first
+// non-digit. Returns 0 when there is no digit at all.
+fn parse_int(s: str) -> int {
+    let n: int = 0
+    let neg: bool = false
+    let i: int = 0
+    let started: bool = false
+    while i < len(s) {
+        let ch: str = char_at(s, i)
+        if i == 0 && ch == "-" {
+            neg = true
+        } else {
+            if is_digit(ch) {
+                n = n * 10 + (ord(ch) - 48)
+                started = true
+            } else {
+                if started {
+                    i = len(s)
+                }
+            }
+        }
+        i = i + 1
+    }
+    if neg {
+        return 0 - n
+    }
+    return n
+}
+
+// Parse exactly `count` digits starting at index `start`.
+fn parse_fixed_int(s: str, start: int, count: int) -> int {
+    let n: int = 0
+    let i: int = 0
+    while i < count {
+        let ch: str = char_at(s, start + i)
+        if is_digit(ch) {
+            n = n * 10 + (ord(ch) - 48)
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn get_or(d: dict, key: str, fallback: str) -> str {
+    if contains(keys(d), key) {
+        return str(d[key])
+    }
+    return fallback
+}
+
+fn bytes_eq(a: list, b: list) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    let i: int = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// push is functional in this runtime (returns a new list), so the
+// append-all helper threads the list through its return value.
+fn push_all(dst: list, src: list) -> list {
+    let i: int = 0
+    while i < len(src) {
+        dst = push(dst, src[i])
+        i = i + 1
+    }
+    return dst
+}
+
+fn pad2(n: int) -> str {
+    if n < 10 {
+        return "0" + str(n)
+    }
+    return str(n)
+}
+
+fn pad4(n: int) -> str {
+    let s: str = str(n)
+    while len(s) < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
+// Sorted copy of a list of ints (insertion sort; bucket counts are
+// small, and this keeps ordering fully deterministic).
+fn sort_ints(xs: list) -> list {
+    let out: list = []
+    let i: int = 0
+    while i < len(xs) {
+        out = push(out, xs[i])
+        i = i + 1
+    }
+    let a: int = 1
+    while a < len(out) {
+        let v: int = out[a]
+        let b: int = a - 1
+        while b >= 0 && out[b] > v {
+            out[b + 1] = out[b]
+            b = b - 1
+        }
+        out[b + 1] = v
+        a = a + 1
+    }
+    return out
+}
+
+// Sorted copy of a list of strings (insertion sort, byte order).
+fn sort_strs(xs: list) -> list {
+    let out: list = []
+    let i: int = 0
+    while i < len(xs) {
+        out = push(out, xs[i])
+        i = i + 1
+    }
+    let a: int = 1
+    while a < len(out) {
+        let v: str = out[a]
+        let b: int = a - 1
+        while b >= 0 && out[b] > v {
+            out[b + 1] = out[b]
+            b = b - 1
+        }
+        out[b + 1] = v
+        a = a + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// ISO 8601 timestamps -> epoch seconds (Howard Hinnant's civil
+// calendar algorithms; exact integer arithmetic, no floats).
+// ---------------------------------------------------------------------
+
+fn days_from_civil(y: int, m: int, d: int) -> int {
+    let yy: int = y
+    if m <= 2 {
+        yy = yy - 1
+    }
+    let era: int = idiv(yy, 400)
+    let yoe: int = yy - era * 400
+    let mp: int = 0
+    if m > 2 {
+        mp = m - 3
+    } else {
+        mp = m + 9
+    }
+    let doy: int = idiv(153 * mp + 2, 5) + d - 1
+    let doe: int = yoe * 365 + idiv(yoe, 4) - idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+// Parse "YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM)" into epoch
+// seconds. Returns 0 for anything that does not look like ISO 8601.
+fn parse_iso8601(s: str) -> int {
+    if len(s) < 19 {
+        return 0
+    }
+    if char_at(s, 4) != "-" || char_at(s, 7) != "-" {
+        return 0
+    }
+    if char_at(s, 10) != "T" && char_at(s, 10) != " " {
+        return 0
+    }
+    let year: int = parse_fixed_int(s, 0, 4)
+    let mon: int = parse_fixed_int(s, 5, 2)
+    let day: int = parse_fixed_int(s, 8, 2)
+    let hh: int = parse_fixed_int(s, 11, 2)
+    let mm: int = parse_fixed_int(s, 14, 2)
+    let ss: int = parse_fixed_int(s, 17, 2)
+    let epoch: int = days_from_civil(year, mon, day) * 86400 + hh * 3600 + mm * 60 + ss
+    // Optional fractional seconds are skipped; an optional numeric
+    // zone offset is applied. "Z" (or no zone) means UTC.
+    let i: int = 19
+    if i < len(s) && char_at(s, i) == "." {
+        i = i + 1
+        while i < len(s) && is_digit(char_at(s, i)) {
+            i = i + 1
+        }
+    }
+    if i < len(s) {
+        let z: str = char_at(s, i)
+        if z == "+" || z == "-" {
+            let oh: int = parse_fixed_int(s, i + 1, 2)
+            let om: int = 0
+            if i + 3 < len(s) && char_at(s, i + 3) == ":" {
+                om = parse_fixed_int(s, i + 4, 2)
+            } else {
+                om = parse_fixed_int(s, i + 3, 2)
+            }
+            let off: int = oh * 3600 + om * 60
+            if z == "+" {
+                epoch = epoch - off
+            } else {
+                epoch = epoch + off
+            }
+        }
+    }
+    return epoch
+}
+
+// Inverse of parse_iso8601 for whole seconds, UTC, used for bucket
+// header lines.
+fn epoch_to_iso(epoch: int) -> str {
+    let days: int = idiv(epoch, 86400)
+    let secs: int = epoch - days * 86400
+    if secs < 0 {
+        secs = secs + 86400
+        days = days - 1
+    }
+    let z: int = days + 719468
+    let era: int = idiv(z, 146097)
+    let doe: int = z - era * 146097
+    let yoe: int = idiv(doe - idiv(doe, 1460) + idiv(doe, 36524) - idiv(doe, 146096), 365)
+    let y: int = yoe + era * 400
+    let doy: int = doe - (365 * yoe + idiv(yoe, 4) - idiv(yoe, 100))
+    let mp: int = idiv(5 * doy + 2, 153)
+    let d: int = doy - idiv(153 * mp + 2, 5) + 1
+    let m: int = 0
+    if mp < 10 {
+        m = mp + 3
+    } else {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    let hh: int = idiv(secs, 3600)
+    let mm: int = idiv(secs - hh * 3600, 60)
+    let ss: int = secs - hh * 3600 - mm * 60
+    return pad4(y) + "-" + pad2(m) + "-" + pad2(d) + "T" + pad2(hh) + ":" + pad2(mm) + ":" + pad2(ss) + "Z"
+}
+
+// ---------------------------------------------------------------------
+// Record construction. A record is a dict:
+//   ts     original timestamp string ("" when absent)
+//   epoch  timestamp as epoch seconds (0 when unparseable)
+//   level  normalised level string
+//   host   hostname ("" when absent)
+//   app    application / program name ("" when absent)
+//   msg    message text
+//   raw    the original line
+//   fields dict of every key/value the source line carried
+// ---------------------------------------------------------------------
+
+fn empty_record(raw: str) -> dict {
+    let r: dict = {}
+    r["ts"] = ""
+    r["epoch"] = 0
+    r["level"] = ""
+    r["host"] = ""
+    r["app"] = ""
+    r["msg"] = ""
+    r["raw"] = raw
+    let f: dict = {}
+    r["fields"] = f
+    return r
+}
+
+fn finish_record(r: dict) -> dict {
+    let ts: str = r["ts"]
+    if ts != "" {
+        r["epoch"] = parse_iso8601(ts)
+    }
+    return r
+}
+
+// ---------------------------------------------------------------------
+// logfmt parsing, ported from stdlib/logfmt.ltl (parse): returns a
+// list of [key, value] pairs. Quoted values unescape \" and \\.
+// Implemented in-file because the stock run path does not provide
+// the logfmt_parse name (TOOLCHAIN-VERIFY.md D3).
+// ---------------------------------------------------------------------
+
+fn logfmt_parse(line: str) -> list {
+    let out: list = []
+    let n: int = len(line)
+    let i: int = 0
+    while i < n {
+        while i < n && char_at(line, i) == " " {
+            i = i + 1
+        }
+        if i >= n {
+            return out
+        }
+        let k_start: int = i
+        while i < n && char_at(line, i) != "=" && char_at(line, i) != " " {
+            i = i + 1
+        }
+        let k: str = slice(line, k_start, i)
+        let v: str = ""
+        if i < n && char_at(line, i) == "=" {
+            i = i + 1
+            if i < n && char_at(line, i) == "\"" {
+                i = i + 1
+                let vb: str = ""
+                let scanning: bool = true
+                while scanning && i < n {
+                    let c: str = char_at(line, i)
+                    if c == "\\" && i + 1 < n {
+                        vb = vb + char_at(line, i + 1)
+                        i = i + 2
+                    } else {
+                        if c == "\"" {
+                            scanning = false
+                            i = i + 1
+                        } else {
+                            vb = vb + c
+                            i = i + 1
+                        }
+                    }
+                }
+                v = vb
+            } else {
+                let v_start: int = i
+                while i < n && char_at(line, i) != " " {
+                    i = i + 1
+                }
+                v = slice(line, v_start, i)
+            }
+        }
+        if len(k) > 0 {
+            out = push(out, [k, v])
+        }
+    }
+    return out
+}
+
+fn parse_logfmt(line: str) -> dict {
+    let r: dict = empty_record(line)
+    let pairs: list = logfmt_parse(line)
+    let fields: dict = r["fields"]
+    let i: int = 0
+    while i < len(pairs) {
+        let kv: list = pairs[i]
+        fields[kv[0]] = kv[1]
+        i = i + 1
+    }
+    r["ts"] = get_or(fields, "ts", get_or(fields, "time", get_or(fields, "timestamp", "")))
+    r["level"] = get_or(fields, "level", get_or(fields, "lvl", get_or(fields, "severity", "")))
+    r["host"] = get_or(fields, "host", get_or(fields, "hostname", ""))
+    r["app"] = get_or(fields, "app", get_or(fields, "service", get_or(fields, "program", "")))
+    r["msg"] = get_or(fields, "msg", get_or(fields, "message", ""))
+    return finish_record(r)
+}
+
+// ---------------------------------------------------------------------
+// JSON parsing and serialisation, implemented in-file. The stdlib
+// json module delegates to host @python escapes and the run path
+// provides no json_parse/json_stringify names (TOOLCHAIN-VERIFY.md
+// D3), so both live here. Recursive-descent parser over a state
+// dict {s, i, err}; values map to dict / list / str / int / float /
+// bool. JSON null is represented as "" (empty string): record
+// fields are strings by the time they are consumed, and this keeps
+// the value space free of a null the dialect cannot name.
+// Structural characters are matched by code point because literal
+// braces are not allowed in string literals in this file (D1/D2).
+// ---------------------------------------------------------------------
+
+fn jp_ws(st: dict) {
+    let s: str = st["s"]
+    let i: int = st["i"]
+    let done: bool = false
+    while i < len(s) && !done {
+        let c: str = char_at(s, i)
+        if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            i = i + 1
+        } else {
+            done = true
+        }
+    }
+    st["i"] = i
+}
+
+fn jp_hex4(st: dict) -> int {
+    let s: str = st["s"]
+    let i: int = st["i"]
+    let v: int = 0
+    let k: int = 0
+    while k < 4 {
+        if i + k >= len(s) {
+            st["err"] = true
+            return 0
+        }
+        let o: int = ord(char_at(s, i + k))
+        let d: int = 0 - 1
+        if o >= 48 && o <= 57 {
+            d = o - 48
+        }
+        if o >= 97 && o <= 102 {
+            d = o - 87
+        }
+        if o >= 65 && o <= 70 {
+            d = o - 55
+        }
+        if d < 0 {
+            st["err"] = true
+            return 0
+        }
+        v = v * 16 + d
+        k = k + 1
+    }
+    st["i"] = i + 4
+    return v
+}
+
+// Parses a JSON string starting at the opening quote.
+fn jp_string(st: dict) -> str {
+    let s: str = st["s"]
+    let i: int = st["i"] + 1
+    let out: str = ""
+    while i < len(s) {
+        let c: str = char_at(s, i)
+        if c == "\"" {
+            st["i"] = i + 1
+            return out
+        }
+        if c == "\\" {
+            if i + 1 >= len(s) {
+                st["err"] = true
+                return out
+            }
+            let e: str = char_at(s, i + 1)
+            if e == "n" {
+                out = out + "\n"
+                i = i + 2
+            } else {
+                if e == "t" {
+                    out = out + "\t"
+                    i = i + 2
+                } else {
+                    if e == "r" {
+                        out = out + "\r"
+                        i = i + 2
+                    } else {
+                        if e == "b" {
+                            out = out + chr(8)
+                            i = i + 2
+                        } else {
+                            if e == "f" {
+                                out = out + chr(12)
+                                i = i + 2
+                            } else {
+                                if e == "u" {
+                                    st["i"] = i + 2
+                                    let cp: int = jp_hex4(st)
+                                    i = st["i"]
+                                    if cp >= 55296 && cp <= 56319 {
+                                        // High surrogate: try to
+                                        // pair with a following
+                                        // \uDC00-\uDFFF escape.
+                                        if i + 1 < len(s) && char_at(s, i) == "\\" && char_at(s, i + 1) == "u" {
+                                            st["i"] = i + 2
+                                            let lo: int = jp_hex4(st)
+                                            if lo >= 56320 && lo <= 57343 {
+                                                cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+                                                i = st["i"]
+                                            } else {
+                                                st["i"] = i
+                                            }
+                                        }
+                                    }
+                                    out = out + chr(cp)
+                                } else {
+                                    // \" \\ \/ and any other
+                                    // escaped char stand for the
+                                    // char itself.
+                                    out = out + e
+                                    i = i + 2
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            out = out + c
+            i = i + 1
+        }
+    }
+    st["err"] = true
+    return out
+}
+
+fn jp_number(st: dict) {
+    let s: str = st["s"]
+    let i: int = st["i"]
+    let start: int = i
+    if i < len(s) && char_at(s, i) == "-" {
+        i = i + 1
+    }
+    while i < len(s) && is_digit(char_at(s, i)) {
+        i = i + 1
+    }
+    let is_float: bool = false
+    if i < len(s) && char_at(s, i) == "." {
+        is_float = true
+        i = i + 1
+        while i < len(s) && is_digit(char_at(s, i)) {
+            i = i + 1
+        }
+    }
+    if i < len(s) && (char_at(s, i) == "e" || char_at(s, i) == "E") {
+        is_float = true
+        i = i + 1
+        if i < len(s) && (char_at(s, i) == "+" || char_at(s, i) == "-") {
+            i = i + 1
+        }
+        while i < len(s) && is_digit(char_at(s, i)) {
+            i = i + 1
+        }
+    }
+    let tok: str = slice(s, start, i)
+    st["i"] = i
+    if len(tok) == 0 || tok == "-" {
+        st["err"] = true
+        return 0
+    }
+    if is_float {
+        return float(tok)
+    }
+    return int(tok)
+}
+
+fn jp_value(st: dict) {
+    jp_ws(st)
+    let s: str = st["s"]
+    let i: int = st["i"]
+    if i >= len(s) {
+        st["err"] = true
+        return ""
+    }
+    let o: int = ord(char_at(s, i))
+    if o == 123 {
+        // object
+        let obj: dict = {}
+        st["i"] = i + 1
+        jp_ws(st)
+        if st["i"] < len(s) && ord(char_at(s, st["i"])) == 125 {
+            st["i"] = st["i"] + 1
+            return obj
+        }
+        let done: bool = false
+        while !done {
+            jp_ws(st)
+            if st["i"] >= len(s) || ord(char_at(s, st["i"])) != 34 {
+                st["err"] = true
+                return obj
+            }
+            let key: str = jp_string(st)
+            jp_ws(st)
+            if st["i"] >= len(s) || char_at(s, st["i"]) != ":" {
+                st["err"] = true
+                return obj
+            }
+            st["i"] = st["i"] + 1
+            let val = jp_value(st)
+            obj[key] = val
+            jp_ws(st)
+            if st["i"] < len(s) && char_at(s, st["i"]) == "," {
+                st["i"] = st["i"] + 1
+            } else {
+                if st["i"] < len(s) && ord(char_at(s, st["i"])) == 125 {
+                    st["i"] = st["i"] + 1
+                    done = true
+                } else {
+                    st["err"] = true
+                    return obj
+                }
+            }
+        }
+        return obj
+    }
+    if o == 91 {
+        // array
+        let arr: list = []
+        st["i"] = i + 1
+        jp_ws(st)
+        if st["i"] < len(s) && ord(char_at(s, st["i"])) == 93 {
+            st["i"] = st["i"] + 1
+            return arr
+        }
+        let done: bool = false
+        while !done {
+            let val = jp_value(st)
+            arr = push(arr, val)
+            jp_ws(st)
+            if st["i"] < len(s) && char_at(s, st["i"]) == "," {
+                st["i"] = st["i"] + 1
+            } else {
+                if st["i"] < len(s) && ord(char_at(s, st["i"])) == 93 {
+                    st["i"] = st["i"] + 1
+                    done = true
+                } else {
+                    st["err"] = true
+                    return arr
+                }
+            }
+        }
+        return arr
+    }
+    if o == 34 {
+        return jp_string(st)
+    }
+    if char_at(s, i) == "t" {
+        if slice(s, i, i + 4) == "true" {
+            st["i"] = i + 4
+            return true
+        }
+        st["err"] = true
+        return ""
+    }
+    if char_at(s, i) == "f" {
+        if slice(s, i, i + 5) == "false" {
+            st["i"] = i + 5
+            return false
+        }
+        st["err"] = true
+        return ""
+    }
+    if char_at(s, i) == "n" {
+        if slice(s, i, i + 4) == "null" {
+            st["i"] = i + 4
+            return ""
+        }
+        st["err"] = true
+        return ""
+    }
+    return jp_number(st)
+}
+
+// Parse a JSON text. Returns the value as a dict when the top
+// level is an object; any other shape or a malformed text yields
+// an empty dict (log lines are expected to be JSON objects, and a
+// bad line degrades to an empty record instead of aborting).
+fn json_parse(text: str) -> dict {
+    let st: dict = {}
+    st["s"] = text
+    st["i"] = 0
+    st["err"] = false
+    let v = jp_value(st)
+    if st["err"] {
+        let empty: dict = {}
+        return empty
+    }
+    if isinstance(v, dict) {
+        return v
+    }
+    let empty2: dict = {}
+    return empty2
+}
+
+fn json_escape_str(s: str) -> str {
+    let out: str = "\""
+    let hexd: str = "0123456789abcdef"
+    let i: int = 0
+    while i < len(s) {
+        let c: str = char_at(s, i)
+        let o: int = ord(c)
+        if c == "\"" {
+            out = out + "\\\""
+        } else {
+            if c == "\\" {
+                out = out + "\\\\"
+            } else {
+                if c == "\n" {
+                    out = out + "\\n"
+                } else {
+                    if c == "\r" {
+                        out = out + "\\r"
+                    } else {
+                        if c == "\t" {
+                            out = out + "\\t"
+                        } else {
+                            if o < 32 {
+                                out = out + "\\u00" + char_at(hexd, idiv(o, 16)) + char_at(hexd, o - idiv(o, 16) * 16)
+                            } else {
+                                out = out + c
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return out + "\""
+}
+
+// Serialise a value (dict / list / str / int / float / bool) as
+// compact JSON. Dict keys are emitted in insertion order.
+fn json_stringify(v) -> str {
+    if isinstance(v, bool) {
+        if v {
+            return "true"
+        }
+        return "false"
+    }
+    if isinstance(v, int) {
+        return str(v)
+    }
+    if isinstance(v, float) {
+        return str(v)
+    }
+    if isinstance(v, str) {
+        return json_escape_str(v)
+    }
+    if isinstance(v, list) {
+        let out: str = "["
+        let i: int = 0
+        while i < len(v) {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + json_stringify(v[i])
+            i = i + 1
+        }
+        return out + "]"
+    }
+    if isinstance(v, dict) {
+        let out: str = chr(123)
+        let ks: list = keys(v)
+        let i: int = 0
+        while i < len(ks) {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + json_escape_str(str(ks[i])) + ":" + json_stringify(v[ks[i]])
+            i = i + 1
+        }
+        return out + chr(125)
+    }
+    return "\"\""
+}
+
+fn parse_json(line: str) -> dict {
+    let r: dict = empty_record(line)
+    let obj: dict = json_parse(line)
+    let fields: dict = r["fields"]
+    let ks: list = keys(obj)
+    let i: int = 0
+    while i < len(ks) {
+        fields[ks[i]] = str(obj[ks[i]])
+        i = i + 1
+    }
+    r["ts"] = get_or(fields, "ts", get_or(fields, "time", get_or(fields, "timestamp", get_or(fields, "@timestamp", ""))))
+    r["level"] = get_or(fields, "level", get_or(fields, "lvl", get_or(fields, "severity", "")))
+    r["host"] = get_or(fields, "host", get_or(fields, "hostname", ""))
+    r["app"] = get_or(fields, "app", get_or(fields, "service", get_or(fields, "program", "")))
+    r["msg"] = get_or(fields, "msg", get_or(fields, "message", ""))
+    return finish_record(r)
+}
+
+// Map an RFC 5424 severity (PRI mod 8) to a level name.
+fn severity_name(sev: int) -> str {
+    if sev == 0 {
+        return "emerg"
+    }
+    if sev == 1 {
+        return "alert"
+    }
+    if sev == 2 {
+        return "crit"
+    }
+    if sev == 3 {
+        return "err"
+    }
+    if sev == 4 {
+        return "warning"
+    }
+    if sev == 5 {
+        return "notice"
+    }
+    if sev == 6 {
+        return "info"
+    }
+    return "debug"
+}
+
+// syslog RFC 5424:
+//   <PRI>VERSION SP TIMESTAMP SP HOSTNAME SP APP-NAME SP PROCID SP
+//   MSGID SP STRUCTURED-DATA (SP MSG)?
+// STRUCTURED-DATA is either "-" or one or more "[...]" elements;
+// a "]" escaped as "\]" inside an element does not close it.
+fn parse_syslog(line: str) -> dict {
+    let r: dict = empty_record(line)
+    let gt: int = index_of(line, ">")
+    if gt < 0 {
+        r["msg"] = line
+        return r
+    }
+    let pri: int = parse_int(slice(line, 1, gt))
+    r["level"] = severity_name(pri - idiv(pri, 8) * 8)
+    let rest: str = slice(line, gt + 1, len(line))
+    // Skip the one-digit version and the space after it.
+    let sp: int = index_of(rest, " ")
+    if sp < 0 {
+        r["msg"] = rest
+        return finish_record(r)
+    }
+    rest = slice(rest, sp + 1, len(rest))
+    // Five space-separated header fields follow.
+    let names: list = ["ts", "host", "app", "procid", "msgid"]
+    let n: int = 0
+    while n < 5 {
+        let p: int = index_of(rest, " ")
+        if p < 0 {
+            if rest != "-" {
+                r[names[n]] = rest
+            }
+            rest = ""
+            n = 5
+        } else {
+            let v: str = slice(rest, 0, p)
+            if v != "-" {
+                r[names[n]] = v
+            }
+            rest = slice(rest, p + 1, len(rest))
+            n = n + 1
+        }
+    }
+    let fields: dict = r["fields"]
+    fields["level"] = r["level"]
+    if r["ts"] != "" {
+        fields["ts"] = r["ts"]
+    }
+    if r["host"] != "" {
+        fields["host"] = r["host"]
+    }
+    if r["app"] != "" {
+        fields["app"] = r["app"]
+    }
+    // Structured data.
+    let msg: str = rest
+    if str_starts_with(rest, "[") {
+        let j: int = 0
+        let depth_done: bool = false
+        while j < len(rest) && !depth_done {
+            let ch: str = char_at(rest, j)
+            if ch == "]" {
+                let escaped: bool = false
+                if j > 0 && char_at(rest, j - 1) == "\\" {
+                    escaped = true
+                }
+                if !escaped {
+                    // End of this SD element; more elements may
+                    // follow immediately ("[a][b]").
+                    if j + 1 < len(rest) && char_at(rest, j + 1) == "[" {
+                        j = j + 1
+                    } else {
+                        depth_done = true
+                    }
+                }
+            }
+            if !depth_done {
+                j = j + 1
+            }
+        }
+        fields["sd"] = slice(rest, 0, j + 1)
+        msg = slice(rest, j + 1, len(rest))
+        if str_starts_with(msg, " ") {
+            msg = slice(msg, 1, len(msg))
+        }
+    } else {
+        if str_starts_with(rest, "-") {
+            msg = slice(rest, 1, len(rest))
+            if str_starts_with(msg, " ") {
+                msg = slice(msg, 1, len(msg))
+            }
+        }
+    }
+    // Strip a UTF-8 BOM at the start of MSG (RFC 5424 section 6.4).
+    if len(msg) > 0 && ord(char_at(msg, 0)) == 65279 {
+        msg = slice(msg, 1, len(msg))
+    }
+    r["msg"] = msg
+    fields["msg"] = msg
+    return finish_record(r)
+}
+
+// Format detection: leading "{" -> JSON, "<digit" -> syslog, else
+// logfmt. The "{" is spelled chr(123): a brace inside a string
+// literal desynchronises the lexer (TOOLCHAIN-VERIFY.md D1).
+fn detect_format(line: str) -> str {
+    let t: str = str_trim(line)
+    if len(t) == 0 {
+        return "empty"
+    }
+    if str_starts_with(t, chr(123)) {
+        return "json"
+    }
+    if str_starts_with(t, "<") && len(t) > 1 && is_digit(char_at(t, 1)) {
+        return "syslog"
+    }
+    return "logfmt"
+}
+
+fn parse_line(line: str) -> dict {
+    let fmt: str = detect_format(line)
+    if fmt == "json" {
+        return parse_json(line)
+    }
+    if fmt == "syslog" {
+        return parse_syslog(line)
+    }
+    return parse_logfmt(line)
+}
+
+// Field lookup for the DSL: normalised record keys win, then the raw
+// fields dict.
+fn record_field(r: dict, name: str) -> str {
+    if name == "level" || name == "host" || name == "app" || name == "msg" || name == "ts" {
+        return str(r[name])
+    }
+    let fields: dict = r["fields"]
+    return get_or(fields, name, "")
+}
+
+// ---------------------------------------------------------------------
+// Regular expressions, implemented in-file as a Thompson NFA
+// (the stdlib regex module delegates to a host builtin the stock
+// run path does not provide — TOOLCHAIN-VERIFY.md D3).
+// regex_match(pattern, text) has search semantics (a match may
+// start anywhere), mirroring the behaviour the filter DSL was
+// designed against. Supported: literals, ".", character classes
+// with ranges and negation, the \d \D \w \W \s \S escapes, anchors
+// ^ and $, groups (capturing and (?:...) — captures are not
+// reported), alternation, and the quantifiers * + ? {n} {n,}
+// {n,m}. A "?" after a quantifier (lazy marker) is accepted and
+// ignored: the engine is boolean, so greediness is unobservable.
+// Repetition counts are clamped to 256 during NFA expansion.
+// ---------------------------------------------------------------------
+
+// AST node encodings (lists):
+//   ["lit", ch]            literal character
+//   ["any"]                any char except newline
+//   ["cls", neg, ranges]   ranges = list of [lo, hi] code points
+//   ["bol"] / ["eol"]      anchors
+//   ["grp", alts]          alts = list of sequences (node lists)
+//   ["rep", node, mn, mx]  mx = -1 means unbounded
+
+fn rp_peek(st: dict) -> str {
+    let p: str = st["p"]
+    let i: int = st["i"]
+    if i >= len(p) {
+        return ""
+    }
+    return char_at(p, i)
+}
+
+fn rp_escape_char(e: str) -> str {
+    if e == "n" {
+        return "\n"
+    }
+    if e == "t" {
+        return "\t"
+    }
+    if e == "r" {
+        return "\r"
+    }
+    if e == "0" {
+        return chr(0)
+    }
+    return e
+}
+
+// Ranges for the \d, \w, \s class escapes (by code point).
+fn rp_escape_ranges(e: str) -> list {
+    if e == "d" {
+        return [[48, 57]]
+    }
+    if e == "w" {
+        return [[48, 57], [65, 90], [95, 95], [97, 122]]
+    }
+    if e == "s" {
+        return [[9, 13], [32, 32]]
+    }
+    return []
+}
+
+// Complement of a range list within [0, 65535] (used for \D \W \S
+// appearing inside a character class).
+fn rp_invert_ranges(ranges: list) -> list {
+    let out: list = []
+    let next_lo: int = 0
+    let i: int = 0
+    while i < len(ranges) {
+        let lo: int = ranges[i][0]
+        let hi: int = ranges[i][1]
+        if lo > next_lo {
+            out = push(out, [next_lo, lo - 1])
+        }
+        if hi + 1 > next_lo {
+            next_lo = hi + 1
+        }
+        i = i + 1
+    }
+    if next_lo <= 65535 {
+        out = push(out, [next_lo, 65535])
+    }
+    return out
+}
+
+// Parse "[...]" starting at the opening bracket.
+fn rp_parse_class(st: dict) -> list {
+    let p: str = st["p"]
+    st["i"] = st["i"] + 1
+    let neg: bool = false
+    if rp_peek(st) == "^" {
+        neg = true
+        st["i"] = st["i"] + 1
+    }
+    let ranges: list = []
+    let first: bool = true
+    while rp_peek(st) != "" && (rp_peek(st) != "]" || first) {
+        first = false
+        let lo_ch: str = ""
+        if rp_peek(st) == "\\" {
+            st["i"] = st["i"] + 1
+            let e: str = rp_peek(st)
+            if e != "" {
+                st["i"] = st["i"] + 1
+            }
+            if e == "d" || e == "w" || e == "s" {
+                ranges = push_all(ranges, rp_escape_ranges(e))
+            } else {
+                if e == "D" || e == "W" || e == "S" {
+                    let base: str = "d"
+                    if e == "W" {
+                        base = "w"
+                    }
+                    if e == "S" {
+                        base = "s"
+                    }
+                    ranges = push_all(ranges, rp_invert_ranges(rp_escape_ranges(base)))
+                } else {
+                    lo_ch = rp_escape_char(e)
+                }
+            }
+        } else {
+            lo_ch = rp_peek(st)
+            st["i"] = st["i"] + 1
+        }
+        if lo_ch != "" {
+            // Possible range: "-" followed by a non-"]" char.
+            if rp_peek(st) == "-" && st["i"] + 1 < len(p) && char_at(p, st["i"] + 1) != "]" {
+                st["i"] = st["i"] + 1
+                let hi_ch: str = rp_peek(st)
+                if hi_ch == "\\" {
+                    st["i"] = st["i"] + 1
+                    let e2: str = rp_peek(st)
+                    if e2 != "" {
+                        st["i"] = st["i"] + 1
+                    }
+                    hi_ch = rp_escape_char(e2)
+                } else {
+                    st["i"] = st["i"] + 1
+                }
+                ranges = push(ranges, [ord(lo_ch), ord(hi_ch)])
+            } else {
+                ranges = push(ranges, [ord(lo_ch), ord(lo_ch)])
+            }
+        }
+    }
+    if rp_peek(st) == "]" {
+        st["i"] = st["i"] + 1
+    }
+    return ["cls", neg, ranges]
+}
+
+fn rp_parse_atom(st: dict) -> list {
+    let c: str = rp_peek(st)
+    if c == "(" {
+        st["i"] = st["i"] + 1
+        if rp_peek(st) == "?" {
+            // (?:...) non-capturing group; other (?...) forms are
+            // treated as plain groups (lookahead is not supported).
+            st["i"] = st["i"] + 1
+            if rp_peek(st) == ":" || rp_peek(st) == "=" || rp_peek(st) == "!" {
+                st["i"] = st["i"] + 1
+            }
+        }
+        let alts: list = rp_parse_alt(st)
+        if rp_peek(st) == ")" {
+            st["i"] = st["i"] + 1
+        }
+        return ["grp", alts]
+    }
+    if c == "[" {
+        return rp_parse_class(st)
+    }
+    if c == "." {
+        st["i"] = st["i"] + 1
+        return ["any"]
+    }
+    if c == "^" {
+        st["i"] = st["i"] + 1
+        return ["bol"]
+    }
+    if c == "$" {
+        st["i"] = st["i"] + 1
+        return ["eol"]
+    }
+    if c == "\\" {
+        st["i"] = st["i"] + 1
+        let e: str = rp_peek(st)
+        if e == "" {
+            return ["lit", "\\"]
+        }
+        st["i"] = st["i"] + 1
+        if e == "d" || e == "w" || e == "s" {
+            return ["cls", false, rp_escape_ranges(e)]
+        }
+        if e == "D" || e == "W" || e == "S" {
+            let base: str = "d"
+            if e == "W" {
+                base = "w"
+            }
+            if e == "S" {
+                base = "s"
+            }
+            return ["cls", true, rp_escape_ranges(base)]
+        }
+        return ["lit", rp_escape_char(e)]
+    }
+    st["i"] = st["i"] + 1
+    return ["lit", c]
+}
+
+// Parse an unsigned integer at the cursor; returns -1 when there
+// is no digit.
+fn rp_parse_uint(st: dict) -> int {
+    let v: int = 0 - 1
+    while rp_peek(st) != "" && is_digit(rp_peek(st)) {
+        if v < 0 {
+            v = 0
+        }
+        v = v * 10 + (ord(rp_peek(st)) - 48)
+        st["i"] = st["i"] + 1
+    }
+    return v
+}
+
+// Try to parse a "{n}" / "{n,}" / "{n,m}" quantifier at the
+// cursor. Returns [found, mn, mx]; restores the cursor when the
+// braces do not form a quantifier (a literal "{" then parses as
+// an ordinary character). Braces are matched by code point
+// because they cannot appear in string literals here (D1/D2).
+fn rp_try_brace_quant(st: dict) -> list {
+    let save: int = st["i"]
+    st["i"] = st["i"] + 1
+    let mn: int = rp_parse_uint(st)
+    if mn < 0 {
+        st["i"] = save
+        return [false, 0, 0]
+    }
+    let mx: int = mn
+    if rp_peek(st) == "," {
+        st["i"] = st["i"] + 1
+        let hi: int = rp_parse_uint(st)
+        if hi < 0 {
+            mx = 0 - 1
+        } else {
+            mx = hi
+        }
+    }
+    let pk: str = rp_peek(st)
+    if pk == "" || ord(pk) != 125 {
+        st["i"] = save
+        return [false, 0, 0]
+    }
+    st["i"] = st["i"] + 1
+    return [true, mn, mx]
+}
+
+fn rp_parse_seq(st: dict) -> list {
+    let nodes: list = []
+    while rp_peek(st) != "" && rp_peek(st) != "|" && rp_peek(st) != ")" {
+        let atom: list = rp_parse_atom(st)
+        let c: str = rp_peek(st)
+        if c == "*" {
+            st["i"] = st["i"] + 1
+            atom = ["rep", atom, 0, 0 - 1]
+        } else {
+            if c == "+" {
+                st["i"] = st["i"] + 1
+                atom = ["rep", atom, 1, 0 - 1]
+            } else {
+                if c == "?" {
+                    st["i"] = st["i"] + 1
+                    atom = ["rep", atom, 0, 1]
+                } else {
+                    if c != "" && ord(c) == 123 {
+                        let q: list = rp_try_brace_quant(st)
+                        if q[0] {
+                            atom = ["rep", atom, q[1], q[2]]
+                        }
+                    }
+                }
+            }
+        }
+        // Lazy marker after a quantifier: accepted, unobservable
+        // for a boolean engine.
+        if rp_peek(st) == "?" && len(atom) == 4 {
+            st["i"] = st["i"] + 1
+        }
+        nodes = push(nodes, atom)
+    }
+    return nodes
+}
+
+fn rp_parse_alt(st: dict) -> list {
+    let alts: list = []
+    alts = push(alts, rp_parse_seq(st))
+    while rp_peek(st) == "|" {
+        st["i"] = st["i"] + 1
+        alts = push(alts, rp_parse_seq(st))
+    }
+    return alts
+}
+
+// NFA graph: three parallel lists in a dict.
+//   test[s]  char-test dict ({} = epsilon-only state)
+//   to[s]    target state for the char test
+//   eps[s]   list of [target, cond]; cond 0 = always,
+//            1 = only at text start, 2 = only at text end
+fn nfa_new_state(g: dict) -> int {
+    g["test"] = push(g["test"], {})
+    g["to"] = push(g["to"], 0 - 1)
+    g["eps"] = push(g["eps"], [])
+    return len(g["test"]) - 1
+}
+
+fn nfa_add_eps(g: dict, s: int, to: int, cond: int) {
+    let eps: list = g["eps"]
+    eps[s] = push(eps[s], [to, cond])
+    g["eps"] = eps
+}
+
+fn nfa_set_test(g: dict, s: int, spec: dict, to: int) {
+    let tests: list = g["test"]
+    tests[s] = spec
+    g["test"] = tests
+    let tos: list = g["to"]
+    tos[s] = to
+    g["to"] = tos
+}
+
+fn nfa_build_node(g: dict, node: list) -> list {
+    let kind: str = node[0]
+    if kind == "lit" || kind == "any" || kind == "cls" {
+        let s: int = nfa_new_state(g)
+        let a: int = nfa_new_state(g)
+        let spec: dict = {}
+        spec["k"] = kind
+        if kind == "lit" {
+            spec["ch"] = node[1]
+        }
+        if kind == "cls" {
+            spec["neg"] = node[1]
+            spec["ranges"] = node[2]
+        }
+        nfa_set_test(g, s, spec, a)
+        return [s, a]
+    }
+    if kind == "bol" {
+        let s2: int = nfa_new_state(g)
+        let a2: int = nfa_new_state(g)
+        nfa_add_eps(g, s2, a2, 1)
+        return [s2, a2]
+    }
+    if kind == "eol" {
+        let s3: int = nfa_new_state(g)
+        let a3: int = nfa_new_state(g)
+        nfa_add_eps(g, s3, a3, 2)
+        return [s3, a3]
+    }
+    if kind == "grp" {
+        let s4: int = nfa_new_state(g)
+        let a4: int = nfa_new_state(g)
+        let alts: list = node[1]
+        let i: int = 0
+        while i < len(alts) {
+            let frag: list = nfa_build_seq(g, alts[i])
+            nfa_add_eps(g, s4, frag[0], 0)
+            nfa_add_eps(g, frag[1], a4, 0)
+            i = i + 1
+        }
+        return [s4, a4]
+    }
+    // "rep"
+    return nfa_build_rep(g, node[1], node[2], node[3])
+}
+
+fn nfa_build_seq(g: dict, nodes: list) -> list {
+    if len(nodes) == 0 {
+        let s: int = nfa_new_state(g)
+        let a: int = nfa_new_state(g)
+        nfa_add_eps(g, s, a, 0)
+        return [s, a]
+    }
+    let first: list = nfa_build_node(g, nodes[0])
+    let start: int = first[0]
+    let cur: int = first[1]
+    let i: int = 1
+    while i < len(nodes) {
+        let frag: list = nfa_build_node(g, nodes[i])
+        nfa_add_eps(g, cur, frag[0], 0)
+        cur = frag[1]
+        i = i + 1
+    }
+    return [start, cur]
+}
+
+fn nfa_build_rep(g: dict, sub: list, mn: int, mx: int) -> list {
+    if mn > 256 {
+        mn = 256
+    }
+    if mx > 256 {
+        mx = 256
+    }
+    if mx >= 0 && mx < mn {
+        mx = mn
+    }
+    let start: int = nfa_new_state(g)
+    let cur: int = start
+    let k: int = 0
+    while k < mn {
+        let frag: list = nfa_build_node(g, sub)
+        nfa_add_eps(g, cur, frag[0], 0)
+        cur = frag[1]
+        k = k + 1
+    }
+    if mx < 0 {
+        // One more copy with a loop-back: covers both the star
+        // (mn = 0) and the plus tail (mn >= 1).
+        let frag2: list = nfa_build_node(g, sub)
+        let end: int = nfa_new_state(g)
+        nfa_add_eps(g, cur, frag2[0], 0)
+        nfa_add_eps(g, cur, end, 0)
+        nfa_add_eps(g, frag2[1], frag2[0], 0)
+        nfa_add_eps(g, frag2[1], end, 0)
+        cur = end
+    } else {
+        let remaining: int = mx - mn
+        let j: int = 0
+        while j < remaining {
+            let frag3: list = nfa_build_node(g, sub)
+            let nxt: int = nfa_new_state(g)
+            nfa_add_eps(g, cur, frag3[0], 0)
+            nfa_add_eps(g, cur, nxt, 0)
+            nfa_add_eps(g, frag3[1], nxt, 0)
+            cur = nxt
+            j = j + 1
+        }
+    }
+    return [start, cur]
+}
+
+fn nfa_closure(g: dict, states: list, pos: int, n: int) -> list {
+    let out: list = []
+    let work: list = []
+    let i: int = 0
+    while i < len(states) {
+        work = push(work, states[i])
+        i = i + 1
+    }
+    while len(work) > 0 {
+        let s: int = work[len(work) - 1]
+        work = slice(work, 0, len(work) - 1)
+        if !contains(out, s) {
+            out = push(out, s)
+            let eps: list = g["eps"][s]
+            let j: int = 0
+            while j < len(eps) {
+                let cond: int = eps[j][1]
+                let ok: bool = cond == 0 || (cond == 1 && pos == 0) || (cond == 2 && pos == n)
+                if ok {
+                    work = push(work, eps[j][0])
+                }
+                j = j + 1
+            }
+        }
+    }
+    return out
+}
+
+fn nfa_test_match(spec: dict, c: str) -> bool {
+    let kind: str = spec["k"]
+    if kind == "lit" {
+        return c == spec["ch"]
+    }
+    if kind == "any" {
+        return c != "\n"
+    }
+    // "cls"
+    let o: int = ord(c)
+    let hit: bool = false
+    let ranges: list = spec["ranges"]
+    let i: int = 0
+    while i < len(ranges) {
+        if o >= ranges[i][0] && o <= ranges[i][1] {
+            hit = true
+        }
+        i = i + 1
+    }
+    if spec["neg"] {
+        return !hit
+    }
+    return hit
+}
+
+fn regex_match(pattern: str, text: str) -> bool {
+    let st: dict = {}
+    st["p"] = pattern
+    st["i"] = 0
+    let alts: list = rp_parse_alt(st)
+    let g: dict = {}
+    g["test"] = []
+    g["to"] = []
+    g["eps"] = []
+    let frag: list = nfa_build_node(g, ["grp", alts])
+    let start: int = frag[0]
+    let accept: int = frag[1]
+    let n: int = len(text)
+    let cur: list = nfa_closure(g, [start], 0, n)
+    if contains(cur, accept) {
+        return true
+    }
+    let pos: int = 0
+    while pos < n {
+        let c: str = char_at(text, pos)
+        let nxt: list = [start]
+        let i: int = 0
+        while i < len(cur) {
+            let s: int = cur[i]
+            let spec: dict = g["test"][s]
+            if len(keys(spec)) > 0 {
+                if nfa_test_match(spec, c) {
+                    nxt = push(nxt, g["to"][s])
+                }
+            }
+            i = i + 1
+        }
+        cur = nfa_closure(g, nxt, pos + 1, n)
+        if contains(cur, accept) {
+            return true
+        }
+        pos = pos + 1
+    }
+    return false
+}
+
+// ---------------------------------------------------------------------
+// Aho-Corasick multi-pattern search, ported from
+// stdlib/aho_corasick.ltl. The automaton is a dict of parallel
+// lists: goto[id] = dict {char code -> child id}, fail[id],
+// output[id] = list of pattern ids ending at that node.
+// ---------------------------------------------------------------------
+
+fn ac_new_node(auto: dict) {
+    auto["goto"] = auto["goto"] + [{}]
+    auto["fail"] = auto["fail"] + [0]
+    auto["output"] = auto["output"] + [[]]
+}
+
+fn aho_corasick_build(patterns: list) -> dict {
+    let auto: dict = {}
+    auto["goto"] = []
+    auto["fail"] = []
+    auto["output"] = []
+    auto["patterns"] = patterns
+    ac_new_node(auto)
+    // Build the goto/output trie.
+    let pi: int = 0
+    while pi < len(patterns) {
+        let p: str = patterns[pi]
+        let node: int = 0
+        let j: int = 0
+        while j < len(p) {
+            let c: int = ord(char_at(p, j))
+            let gm: list = auto["goto"]
+            let children: dict = gm[node]
+            if contains(children, c) {
+                node = children[c]
+            } else {
+                ac_new_node(auto)
+                let new_id: int = len(auto["goto"]) - 1
+                let gm2: list = auto["goto"]
+                let kids2: dict = gm2[node]
+                kids2[c] = new_id
+                gm2[node] = kids2
+                auto["goto"] = gm2
+                node = new_id
+            }
+            j = j + 1
+        }
+        let op: list = auto["output"]
+        op[node] = op[node] + [pi]
+        auto["output"] = op
+        pi = pi + 1
+    }
+    // BFS: compute fail pointers and merge outputs.
+    let queue: list = []
+    let gm3: list = auto["goto"]
+    let root_kids: dict = gm3[0]
+    let root_keys: list = keys(root_kids)
+    let k: int = 0
+    while k < len(root_keys) {
+        let kk: int = root_keys[k]
+        let child: int = root_kids[kk]
+        let fl: list = auto["fail"]
+        fl[child] = 0
+        auto["fail"] = fl
+        queue = queue + [child]
+        k = k + 1
+    }
+    while len(queue) > 0 {
+        let u: int = queue[0]
+        queue = slice(queue, 1, len(queue))
+        let gm4: list = auto["goto"]
+        let kids: dict = gm4[u]
+        let ks: list = keys(kids)
+        let i: int = 0
+        while i < len(ks) {
+            let c2: int = ks[i]
+            let v: int = kids[c2]
+            queue = queue + [v]
+            let f: int = auto["fail"][u]
+            while f > 0 && !contains(auto["goto"][f], c2) {
+                f = auto["fail"][f]
+            }
+            let fallback: int = 0
+            if contains(auto["goto"][f], c2) && auto["goto"][f][c2] != v {
+                fallback = auto["goto"][f][c2]
+            }
+            let fl2: list = auto["fail"]
+            fl2[v] = fallback
+            auto["fail"] = fl2
+            let op2: list = auto["output"]
+            op2[v] = op2[v] + op2[fallback]
+            auto["output"] = op2
+            i = i + 1
+        }
+    }
+    return auto
+}
+
+// True if any pattern occurs in text.
+fn aho_corasick_contains_any(auto: dict, text: str) -> bool {
+    let node: int = 0
+    let i: int = 0
+    while i < len(text) {
+        let c: int = ord(char_at(text, i))
+        while node > 0 && !contains(auto["goto"][node], c) {
+            node = auto["fail"][node]
+        }
+        if contains(auto["goto"][node], c) {
+            node = auto["goto"][node][c]
+        }
+        if len(auto["output"][node]) > 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------------------------------------------------------------------
+// Filter DSL. compile_filter turns the spec string into a list of
+// term dicts: {kind, field, value, patterns, auto} where kind is one
+// of "eq", "neq", "regex", "aho", "substr". The Aho-Corasick
+// automaton for has_any(...) terms is built once here, not once
+// per record.
+// ---------------------------------------------------------------------
+
+fn extract_quoted(s: str) -> list {
+    let out: list = []
+    let i: int = 0
+    while i < len(s) {
+        if char_at(s, i) == "\"" {
+            let j: int = i + 1
+            let buf: str = ""
+            while j < len(s) && char_at(s, j) != "\"" {
+                buf = buf + char_at(s, j)
+                j = j + 1
+            }
+            out = push(out, buf)
+            i = j
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn compile_filter(spec: str) -> list {
+    let terms: list = []
+    let t: str = str_trim(spec)
+    if t == "" {
+        return terms
+    }
+    let parts: list = str_split(t, " AND ")
+    let i: int = 0
+    while i < len(parts) {
+        let term: str = str_trim(parts[i])
+        let d: dict = {}
+        d["field"] = ""
+        d["value"] = ""
+        d["patterns"] = []
+        if str_starts_with(term, "has_any(") {
+            d["kind"] = "aho"
+            let pats: list = extract_quoted(term)
+            d["patterns"] = pats
+            d["auto"] = aho_corasick_build(pats)
+        } else {
+            if str_contains(term, "!=") {
+                let p: int = index_of(term, "!=")
+                d["kind"] = "neq"
+                d["field"] = str_trim(slice(term, 0, p))
+                d["value"] = str_trim(slice(term, p + 2, len(term)))
+            } else {
+                if str_contains(term, "~=") {
+                    let p2: int = index_of(term, "~=")
+                    d["kind"] = "regex"
+                    d["field"] = str_trim(slice(term, 0, p2))
+                    d["value"] = str_trim(slice(term, p2 + 2, len(term)))
+                } else {
+                    if str_contains(term, "=") {
+                        let p3: int = index_of(term, "=")
+                        d["kind"] = "eq"
+                        d["field"] = str_trim(slice(term, 0, p3))
+                        d["value"] = str_trim(slice(term, p3 + 1, len(term)))
+                    } else {
+                        d["kind"] = "substr"
+                        d["value"] = term
+                    }
+                }
+            }
+        }
+        terms = push(terms, d)
+        i = i + 1
+    }
+    return terms
+}
+
+fn match_record(r: dict, terms: list) -> bool {
+    let i: int = 0
+    while i < len(terms) {
+        let d: dict = terms[i]
+        let kind: str = d["kind"]
+        if kind == "eq" {
+            if record_field(r, d["field"]) != d["value"] {
+                return false
+            }
+        }
+        if kind == "neq" {
+            if record_field(r, d["field"]) == d["value"] {
+                return false
+            }
+        }
+        if kind == "regex" {
+            if !regex_match(d["value"], record_field(r, d["field"])) {
+                return false
+            }
+        }
+        if kind == "aho" {
+            if !aho_corasick_contains_any(d["auto"], str(r["msg"])) {
+                return false
+            }
+        }
+        if kind == "substr" {
+            if !str_contains(str(r["msg"]), d["value"]) {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// ---------------------------------------------------------------------
+// Rollup: group records into 1-minute buckets keyed by epoch minute.
+// A bucket is a dict: {minute, total, levels (level -> count),
+// records (list of record dicts)}.
+// ---------------------------------------------------------------------
+
+fn rollup(records: list) -> dict {
+    let buckets: dict = {}
+    let i: int = 0
+    while i < len(records) {
+        let r: dict = records[i]
+        let epoch: int = r["epoch"]
+        let minute: int = idiv(epoch, 60)
+        let key: str = str(minute)
+        if !contains(keys(buckets), key) {
+            let b: dict = {}
+            b["minute"] = minute
+            b["total"] = 0
+            let lv: dict = {}
+            b["levels"] = lv
+            let recs: list = []
+            b["records"] = recs
+            buckets[key] = b
+        }
+        let b2: dict = buckets[key]
+        b2["total"] = b2["total"] + 1
+        buckets[key] = b2
+        let lv2: dict = b2["levels"]
+        let level: str = str(r["level"])
+        if contains(keys(lv2), level) {
+            lv2[level] = lv2[level] + 1
+        } else {
+            lv2[level] = 1
+        }
+        b2["levels"] = lv2
+        let recs2: list = b2["records"]
+        b2["records"] = push(recs2, r)
+        buckets[key] = b2
+        i = i + 1
+    }
+    return buckets
+}
+
+fn sorted_bucket_minutes(buckets: dict) -> list {
+    let ks: list = keys(buckets)
+    let mins: list = []
+    let i: int = 0
+    while i < len(ks) {
+        mins = push(mins, parse_int(ks[i]))
+        i = i + 1
+    }
+    return sort_ints(mins)
+}
+
+// ---------------------------------------------------------------------
+// LZ4 block codec, ported from stdlib/lz4.ltl. Block format only
+// (no frame header): token byte, literal length extension, literal
+// bytes, 2-byte little-endian match offset, match length
+// extension. The compressor is the stdlib hash-chain greedy
+// matcher; the decompressor is canonical.
+// ---------------------------------------------------------------------
+
+fn lz4_hash4(buf: list, i: int) -> int {
+    let v: int = buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+    return ((v * 2654435761) >> 20) & 4095
+}
+
+fn lz4_emit_var_len(out: list, v: int) -> list {
+    let n: int = v
+    while n >= 255 {
+        out = out + [255]
+        n = n - 255
+    }
+    return out + [n]
+}
+
+fn lz4_compress(src: list) -> list {
+    let n: int = len(src)
+    let out: list = []
+    let anchor: int = 0
+    let i: int = 0
+    if n < 17 {
+        // Too small — the whole input as one literal run.
+        let tok: int = 0
+        if n >= 15 {
+            tok = 240
+            out = out + [tok]
+            out = lz4_emit_var_len(out, n - 15)
+        } else {
+            tok = (n << 4) & 255
+            out = out + [tok]
+        }
+        let k: int = 0
+        while k < n {
+            out = out + [src[k]]
+            k = k + 1
+        }
+        return out
+    }
+    // Hash table: last position for each 4-byte prefix hash.
+    let htab: list = []
+    let h: int = 0
+    while h < 4096 {
+        htab = htab + [0 - 1]
+        h = h + 1
+    }
+    let end_limit: int = n - 12 - 5
+    while i <= end_limit {
+        let hv: int = lz4_hash4(src, i)
+        let ref_pos: int = htab[hv]
+        htab[hv] = i
+        if ref_pos >= 0 && i - ref_pos <= 65535 && src[ref_pos] == src[i] && src[ref_pos + 1] == src[i + 1] && src[ref_pos + 2] == src[i + 2] && src[ref_pos + 3] == src[i + 3] {
+            let mlen: int = 4
+            while i + mlen < n - 5 && src[ref_pos + mlen] == src[i + mlen] {
+                mlen = mlen + 1
+            }
+            let lit_len: int = i - anchor
+            let mlen_t: int = mlen - 4
+            let t_lit: int = lit_len
+            if t_lit > 15 {
+                t_lit = 15
+            }
+            let t_m: int = mlen_t
+            if t_m > 15 {
+                t_m = 15
+            }
+            let tok2: int = ((t_lit << 4) | t_m) & 255
+            out = out + [tok2]
+            if lit_len >= 15 {
+                out = lz4_emit_var_len(out, lit_len - 15)
+            }
+            let k2: int = 0
+            while k2 < lit_len {
+                out = out + [src[anchor + k2]]
+                k2 = k2 + 1
+            }
+            let off: int = i - ref_pos
+            out = out + [off & 255, (off >> 8) & 255]
+            if mlen_t >= 15 {
+                out = lz4_emit_var_len(out, mlen_t - 15)
+            }
+            i = i + mlen
+            anchor = i
+        } else {
+            i = i + 1
+        }
+    }
+    // Last literal run (contains the tail).
+    let lit_len2: int = n - anchor
+    let tok3: int = 0
+    if lit_len2 >= 15 {
+        tok3 = 240
+        out = out + [tok3]
+        out = lz4_emit_var_len(out, lit_len2 - 15)
+    } else {
+        tok3 = (lit_len2 << 4) & 255
+        out = out + [tok3]
+    }
+    let k3: int = 0
+    while k3 < lit_len2 {
+        out = out + [src[anchor + k3]]
+        k3 = k3 + 1
+    }
+    return out
+}
+
+fn lz4_decompress(src: list) -> list {
+    let n: int = len(src)
+    let out: list = []
+    let i: int = 0
+    while i < n {
+        let tok: int = src[i]
+        i = i + 1
+        let lit_len: int = (tok >> 4) & 15
+        if lit_len == 15 {
+            let more: bool = true
+            while more {
+                let b: int = src[i]
+                i = i + 1
+                lit_len = lit_len + b
+                if b != 255 {
+                    more = false
+                }
+            }
+        }
+        let k: int = 0
+        while k < lit_len {
+            out = out + [src[i + k]]
+            k = k + 1
+        }
+        i = i + lit_len
+        if i >= n {
+            return out
+        }
+        let off: int = src[i] | (src[i + 1] << 8)
+        i = i + 2
+        let mlen: int = tok & 15
+        if mlen == 15 {
+            let more2: bool = true
+            while more2 {
+                let b2: int = src[i]
+                i = i + 1
+                mlen = mlen + b2
+                if b2 != 255 {
+                    more2 = false
+                }
+            }
+        }
+        mlen = mlen + 4
+        let start: int = len(out) - off
+        let m: int = 0
+        while m < mlen {
+            out = out + [out[start + m]]
+            m = m + 1
+        }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// Hex codec (list based) and the SHA-256 wrapper. The run preamble
+// provides sha256 (hex digest string) but not the hash_sha256
+// alias, and its hex_decode returns host bytes while this pipeline
+// works on int lists — hence local versions under the names the
+// pipeline uses.
+// ---------------------------------------------------------------------
+
+fn hash_sha256(s: str) -> str {
+    return sha256(s)
+}
+
+fn hex_digit_val(c: str) -> int {
+    let o: int = ord(c)
+    if o >= 48 && o <= 57 {
+        return o - 48
+    }
+    if o >= 97 && o <= 102 {
+        return o - 87
+    }
+    if o >= 65 && o <= 70 {
+        return o - 55
+    }
+    return 0
+}
+
+fn hex_decode(s: str) -> list {
+    let out: list = []
+    let i: int = 0
+    while i + 1 < len(s) {
+        out = push(out, hex_digit_val(char_at(s, i)) * 16 + hex_digit_val(char_at(s, i + 1)))
+        i = i + 2
+    }
+    return out
+}
+
+fn hex_encode(data: list) -> str {
+    let digits: str = "0123456789abcdef"
+    let out: str = ""
+    let i: int = 0
+    while i < len(data) {
+        let b: int = data[i]
+        out = out + char_at(digits, idiv(b, 16)) + char_at(digits, b - idiv(b, 16) * 16)
+        i = i + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// ChaCha20, ported from stdlib/chacha20.ltl (RFC 8439): 256-bit
+// key + 96-bit nonce + 32-bit block counter.
+// ---------------------------------------------------------------------
+
+fn cc_u32(x: int) -> int {
+    return x & 0xFFFFFFFF
+}
+
+fn cc_rotl32(v: int, r: int) -> int {
+    let v2: int = v & 0xFFFFFFFF
+    return ((v2 << r) | (v2 >> (32 - r))) & 0xFFFFFFFF
+}
+
+fn cc_read_u32_le(buf: list, i: int) -> int {
+    return buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+}
+
+fn cc_u32_to_le(v: int) -> list {
+    return [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255]
+}
+
+fn cc_quarter_round(s: list, a: int, b: int, c: int, d: int) -> list {
+    s[a] = cc_u32(s[a] + s[b])
+    s[d] = cc_rotl32(s[d] ^ s[a], 16)
+    s[c] = cc_u32(s[c] + s[d])
+    s[b] = cc_rotl32(s[b] ^ s[c], 12)
+    s[a] = cc_u32(s[a] + s[b])
+    s[d] = cc_rotl32(s[d] ^ s[a], 8)
+    s[c] = cc_u32(s[c] + s[d])
+    s[b] = cc_rotl32(s[b] ^ s[c], 7)
+    return s
+}
+
+// Build the 64-byte keystream block at the given counter.
+fn chacha20_block(key: list, nonce: list, counter: int) -> list {
+    let s: list = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, cc_read_u32_le(key, 0), cc_read_u32_le(key, 4), cc_read_u32_le(key, 8), cc_read_u32_le(key, 12), cc_read_u32_le(key, 16), cc_read_u32_le(key, 20), cc_read_u32_le(key, 24), cc_read_u32_le(key, 28), counter & 0xFFFFFFFF, cc_read_u32_le(nonce, 0), cc_read_u32_le(nonce, 4), cc_read_u32_le(nonce, 8)]
+    let working: list = []
+    let i: int = 0
+    while i < 16 {
+        working = working + [s[i]]
+        i = i + 1
+    }
+    let r: int = 0
+    while r < 10 {
+        working = cc_quarter_round(working, 0, 4, 8, 12)
+        working = cc_quarter_round(working, 1, 5, 9, 13)
+        working = cc_quarter_round(working, 2, 6, 10, 14)
+        working = cc_quarter_round(working, 3, 7, 11, 15)
+        working = cc_quarter_round(working, 0, 5, 10, 15)
+        working = cc_quarter_round(working, 1, 6, 11, 12)
+        working = cc_quarter_round(working, 2, 7, 8, 13)
+        working = cc_quarter_round(working, 3, 4, 9, 14)
+        r = r + 1
+    }
+    let out: list = []
+    let k: int = 0
+    while k < 16 {
+        out = out + cc_u32_to_le(cc_u32(working[k] + s[k]))
+        k = k + 1
+    }
+    return out
+}
+
+// Encrypt or decrypt (same op, XOR is its own inverse).
+// initial_counter is per RFC 8439 — 1 for AEAD payloads (block 0
+// is reserved for the Poly1305 key).
+fn chacha20_xor(key: list, nonce: list, initial_counter: int, data: list) -> list {
+    let out: list = []
+    let n: int = len(data)
+    let i: int = 0
+    let counter: int = initial_counter
+    while i < n {
+        let ks: list = chacha20_block(key, nonce, counter)
+        let take: int = 64
+        if n - i < 64 {
+            take = n - i
+        }
+        let j: int = 0
+        while j < take {
+            out = out + [data[i + j] ^ ks[j]]
+            j = j + 1
+        }
+        i = i + 64
+        counter = counter + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// Poly1305 one-time MAC, ported from stdlib/poly1305.ltl
+// (RFC 8439): 32-byte key split into r||s.
+// ---------------------------------------------------------------------
+
+fn p1305_read_le_int(buf: list, i: int, n: int) -> int {
+    let v: int = 0
+    let k: int = 0
+    while k < n {
+        v = v | (buf[i + k] << (8 * k))
+        k = k + 1
+    }
+    return v
+}
+
+fn p1305_clamp_r(key: list) -> int {
+    let bytes: list = []
+    let i: int = 0
+    while i < 16 {
+        bytes = bytes + [key[i]]
+        i = i + 1
+    }
+    bytes[3] = bytes[3] & 15
+    bytes[7] = bytes[7] & 15
+    bytes[11] = bytes[11] & 15
+    bytes[15] = bytes[15] & 15
+    bytes[4] = bytes[4] & 252
+    bytes[8] = bytes[8] & 252
+    bytes[12] = bytes[12] & 252
+    return p1305_read_le_int(bytes, 0, 16)
+}
+
+// Compute the 16-byte tag for msg under the 32-byte one-time key.
+fn poly1305_mac(key: list, msg: list) -> list {
+    let r: int = p1305_clamp_r(key)
+    let sv: int = p1305_read_le_int(key, 16, 16)
+    let prime: int = 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB
+    let acc: int = 0
+    let n: int = len(msg)
+    let i: int = 0
+    while i < n {
+        let take: int = 16
+        if n - i < 16 {
+            take = n - i
+        }
+        let block_bytes: list = []
+        let j: int = 0
+        while j < take {
+            block_bytes = block_bytes + [msg[i + j]]
+            j = j + 1
+        }
+        block_bytes = block_bytes + [1]
+        while len(block_bytes) < 17 {
+            block_bytes = block_bytes + [0]
+        }
+        let n_int: int = p1305_read_le_int(block_bytes, 0, 17)
+        acc = ((acc + n_int) * r) % prime
+        i = i + 16
+    }
+    let tag_int: int = (acc + sv) & 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+    let out: list = []
+    let b: int = 0
+    while b < 16 {
+        out = out + [(tag_int >> (8 * b)) & 255]
+        b = b + 1
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// ChaCha20-Poly1305 AEAD (RFC 8439 section 2.8), built on the
+// ported chacha20/poly1305 above:
+//   poly_key  = first 32 bytes of chacha20_block(key, nonce, 0)
+//   ct        = chacha20_xor(key, nonce, 1, plaintext)
+//   mac_data  = aad || pad16(aad) || ct || pad16(ct)
+//               || len(aad) as u64le || len(ct) as u64le
+//   tag       = poly1305_mac(poly_key, mac_data)
+//   sealed    = nonce || ct || tag
+// Key derivation: the 32-byte key is SHA-256 of the configured
+// passphrase. The nonce is content-derived: the first 12 bytes of
+// SHA-256 over the hex encoding of the plaintext. That makes
+// sealing deterministic and testable without an RNG; the only
+// leak is plaintext equality under the same key, which is
+// acceptable for shipped log batches and is documented here
+// rather than hidden.
+// ---------------------------------------------------------------------
+
+fn u64le(n: int) -> list {
+    let out: list = []
+    let v: int = n
+    let i: int = 0
+    while i < 8 {
+        out = push(out, v - idiv(v, 256) * 256)
+        v = idiv(v, 256)
+        i = i + 1
+    }
+    return out
+}
+
+fn pad16(data: list) -> list {
+    let out: list = []
+    let rem: int = len(data) - idiv(len(data), 16) * 16
+    if rem != 0 {
+        let i: int = 0
+        while i < 16 - rem {
+            out = push(out, 0)
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn derive_key(passphrase: str) -> list {
+    return hex_decode(hash_sha256(passphrase))
+}
+
+fn aead_seal(key: list, plain: list) -> list {
+    let nonce: list = slice(hex_decode(hash_sha256(hex_encode(plain))), 0, 12)
+    let block0: list = chacha20_block(key, nonce, 0)
+    let poly_key: list = slice(block0, 0, 32)
+    let ct: list = chacha20_xor(key, nonce, 1, plain)
+    let mac_data: list = []
+    mac_data = push_all(mac_data, ct)
+    mac_data = push_all(mac_data, pad16(ct))
+    mac_data = push_all(mac_data, u64le(0))
+    mac_data = push_all(mac_data, u64le(len(ct)))
+    let tag: list = poly1305_mac(poly_key, mac_data)
+    let out: list = []
+    out = push_all(out, nonce)
+    out = push_all(out, ct)
+    out = push_all(out, tag)
+    return out
+}
+
+// Returns the plaintext, or an empty list when the tag does not
+// verify (callers must treat empty as "reject the payload").
+fn aead_open(key: list, sealed: list) -> list {
+    if len(sealed) < 28 {
+        return []
+    }
+    let nonce: list = slice(sealed, 0, 12)
+    let ct: list = slice(sealed, 12, len(sealed) - 16)
+    let tag: list = slice(sealed, len(sealed) - 16, len(sealed))
+    let block0: list = chacha20_block(key, nonce, 0)
+    let poly_key: list = slice(block0, 0, 32)
+    let mac_data: list = []
+    mac_data = push_all(mac_data, ct)
+    mac_data = push_all(mac_data, pad16(ct))
+    mac_data = push_all(mac_data, u64le(0))
+    mac_data = push_all(mac_data, u64le(len(ct)))
+    let expect: list = poly1305_mac(poly_key, mac_data)
+    if !bytes_eq(expect, tag) {
+        return []
+    }
+    return chacha20_xor(key, nonce, 1, ct)
+}
+
+fn maybe_seal(cfg: dict, payload: list) -> list {
+    let key_pass: str = cfg["key"]
+    if key_pass == "" {
+        return payload
+    }
+    return aead_seal(derive_key(key_pass), payload)
+}
+
+// ---------------------------------------------------------------------
+// Compressed JSON-lines payload for one bucket: every record as
+// one JSON object per line (json_stringify above), the joined
+// text compressed as one LZ4 block.
+// ---------------------------------------------------------------------
+
+fn bucket_jsonl_payload(bucket: dict) -> list {
+    let recs: list = bucket["records"]
+    let text: str = ""
+    let i: int = 0
+    while i < len(recs) {
+        if i > 0 {
+            text = text + "\n"
+        }
+        text = text + json_stringify(recs[i])
+        i = i + 1
+    }
+    return lz4_compress(bytes_of(text))
+}
+
+// ---------------------------------------------------------------------
+// Parquet file framing, adapted from stdlib/parquet.ltl:
+// assemble_file wraps body + footer as
+//   "PAR1" || body || footer || i32le(footer length) || "PAR1".
+// parse_footer_pointer is adapted to this program's call site,
+// which consumes the footer length directly: it returns the
+// footer length, or 0 when the trailing magic/length do not
+// check out (the stdlib version returns a {footer_len,
+// footer_offset} map; the length is the only part used here).
+// ---------------------------------------------------------------------
+
+fn pq_i32_le(v: int) -> list {
+    let x: int = v
+    if x < 0 {
+        x = x + 4294967296
+    }
+    return [x & 255, (x >> 8) & 255, (x >> 16) & 255, (x >> 24) & 255]
+}
+
+fn parquet_assemble_file(body: list, footer: list) -> list {
+    let magic: list = [80, 65, 82, 49]
+    let out: list = []
+    out = push_all(out, magic)
+    out = push_all(out, body)
+    out = push_all(out, footer)
+    out = push_all(out, pq_i32_le(len(footer)))
+    out = push_all(out, magic)
+    return out
+}
+
+fn parquet_parse_footer_pointer(buf: list) -> int {
+    let n: int = len(buf)
+    if n < 12 {
+        return 0
+    }
+    if buf[n - 4] != 80 || buf[n - 3] != 65 || buf[n - 2] != 82 || buf[n - 1] != 49 {
+        return 0
+    }
+    let flen: int = buf[n - 8] | (buf[n - 7] << 8) | (buf[n - 6] << 16) | (buf[n - 5] << 24)
+    if n < 12 + flen {
+        return 0
+    }
+    return flen
+}
+
+// ---------------------------------------------------------------------
+// Real Parquet writer. One row per (bucket minute, level) pair:
+//   ts_minute  INT64     REQUIRED  bucket start, epoch seconds
+//   level      BYTE_ARRAY REQUIRED, converted type UTF8
+//   count      INT64     REQUIRED
+// Layout: "PAR1" || column chunks || FileMetaData || len || "PAR1",
+// assembled by parquet_assemble_file above. Each column chunk is
+// a single data page v1, PLAIN encoding, UNCOMPRESSED codec,
+// REQUIRED fields (so no definition levels). FileMetaData and
+// PageHeaders are serialised here with the Thrift compact
+// protocol, field by field, per parquet-format:
+//   PageHeader:      1 type, 2 uncompressed_page_size,
+//                    3 compressed_page_size, 5 data_page_header
+//   DataPageHeader:  1 num_values, 2 encoding, 3 definition_level_
+//                    encoding, 4 repetition_level_encoding
+//   SchemaElement:   1 type, 3 repetition_type, 4 name,
+//                    5 num_children, 6 converted_type
+//   ColumnMetaData:  1 encodings, 2 path_in_schema, 3 codec,
+//                    4 num_values, 5 total_uncompressed_size,
+//                    6 total_compressed_size, 8 data_page_offset
+//   ColumnChunk:     2 file_offset, 3 meta_data
+//   RowGroup:        1 columns, 2 total_byte_size, 3 num_rows
+//   FileMetaData:    1 version, 2 schema, 3 num_rows, 4 row_groups,
+//                    6 created_by
+// Thrift compact type codes: I32=5, I64=6, BINARY=8, LIST=9,
+// STRUCT=12. Field headers use the short form (delta 1..15), which
+// covers every field sequence below. All buffer threading is
+// explicit (buf = tc_...(buf, ...)) because push is functional.
+// ---------------------------------------------------------------------
+
+fn tc_uvarint(buf: list, n: int) -> list {
+    let v: int = n
+    let done: bool = false
+    while !done {
+        let b: int = v - idiv(v, 128) * 128
+        v = idiv(v, 128)
+        if v > 0 {
+            buf = push(buf, b + 128)
+        } else {
+            buf = push(buf, b)
+            done = true
+        }
+    }
+    return buf
+}
+
+fn tc_zigzag(buf: list, n: int) -> list {
+    let zz: int = 0
+    if n >= 0 {
+        zz = n * 2
+    } else {
+        zz = 0 - n * 2 - 1
+    }
+    return tc_uvarint(buf, zz)
+}
+
+fn tc_field(buf: list, delta: int, ctype: int) -> list {
+    return push(buf, delta * 16 + ctype)
+}
+
+fn tc_i32(buf: list, delta: int, v: int) -> list {
+    buf = tc_field(buf, delta, 5)
+    return tc_zigzag(buf, v)
+}
+
+fn tc_i64(buf: list, delta: int, v: int) -> list {
+    buf = tc_field(buf, delta, 6)
+    return tc_zigzag(buf, v)
+}
+
+fn tc_binary(buf: list, delta: int, data: list) -> list {
+    buf = tc_field(buf, delta, 8)
+    buf = tc_uvarint(buf, len(data))
+    return push_all(buf, data)
+}
+
+fn tc_list_header(buf: list, size: int, elem_ctype: int) -> list {
+    if size < 15 {
+        buf = push(buf, size * 16 + elem_ctype)
+    } else {
+        buf = push(buf, 240 + elem_ctype)
+        buf = tc_uvarint(buf, size)
+    }
+    return buf
+}
+
+fn tc_stop(buf: list) -> list {
+    return push(buf, 0)
+}
+
+// PLAIN encoders.
+fn plain_i64(buf: list, v: int) -> list {
+    let x: int = v
+    if x < 0 {
+        x = x + 18446744073709551616
+    }
+    let i: int = 0
+    while i < 8 {
+        buf = push(buf, x - idiv(x, 256) * 256)
+        x = idiv(x, 256)
+        i = i + 1
+    }
+    return buf
+}
+
+fn plain_bytes(buf: list, data: list) -> list {
+    let n: int = len(data)
+    let i: int = 0
+    while i < 4 {
+        buf = push(buf, n - idiv(n, 256) * 256)
+        n = idiv(n, 256)
+        i = i + 1
+    }
+    return push_all(buf, data)
+}
+
+// One data page v1 for one column. `values` is the PLAIN-encoded
+// value bytes; returns header || values.
+fn data_page(num_values: int, values: list) -> list {
+    let hdr: list = []
+    hdr = tc_i32(hdr, 1, 0)
+    hdr = tc_i32(hdr, 1, len(values))
+    hdr = tc_i32(hdr, 1, len(values))
+    hdr = tc_field(hdr, 2, 12)
+    hdr = tc_i32(hdr, 1, num_values)
+    hdr = tc_i32(hdr, 1, 0)
+    hdr = tc_i32(hdr, 1, 3)
+    hdr = tc_i32(hdr, 1, 3)
+    hdr = tc_stop(hdr)
+    hdr = tc_stop(hdr)
+    let page: list = []
+    page = push_all(page, hdr)
+    page = push_all(page, values)
+    return page
+}
+
+// Serialise one ColumnChunk struct into buf.
+fn column_chunk(buf: list, delta: int, name: str, page: list, offset: int, num_values: int) -> list {
+    // List-of-struct element: body starts directly with field
+    // headers (file_offset is field 2, delta counted from 0).
+    buf = tc_i64(buf, 2, offset)
+    buf = tc_field(buf, 1, 12)
+    // meta_data.encodings = [PLAIN(0), RLE(3)] as list<I32>
+    buf = tc_field(buf, 1, 9)
+    buf = tc_list_header(buf, 2, 5)
+    buf = tc_zigzag(buf, 0)
+    buf = tc_zigzag(buf, 3)
+    // meta_data.path_in_schema = [name]
+    buf = tc_field(buf, 1, 9)
+    buf = tc_list_header(buf, 1, 8)
+    let nb: list = bytes_of(name)
+    buf = tc_uvarint(buf, len(nb))
+    buf = push_all(buf, nb)
+    buf = tc_i32(buf, 1, 0)
+    buf = tc_i64(buf, 1, num_values)
+    buf = tc_i64(buf, 1, len(page))
+    buf = tc_i64(buf, 1, len(page))
+    buf = tc_i64(buf, 2, offset)
+    buf = tc_stop(buf)
+    buf = tc_stop(buf)
+    return buf
+}
+
+fn schema_element(buf: list, delta: int, type_code: int, name: str, num_children: int, converted: int) -> list {
+    // A list-of-struct element has no header byte of its own: the
+    // body starts directly with field headers, deltas counted from
+    // field id 0. (delta parameter kept for call-site symmetry.)
+    if type_code >= 0 {
+        buf = tc_i32(buf, 1, type_code)
+        buf = tc_i32(buf, 2, 0)
+        buf = tc_binary(buf, 1, bytes_of(name))
+    } else {
+        // Root element: the first field written is 4 (name).
+        buf = tc_binary(buf, 4, bytes_of(name))
+    }
+    if num_children > 0 {
+        buf = tc_i32(buf, 1, num_children)
+    }
+    if converted >= 0 {
+        // converted_type is field 6; name was field 4.
+        buf = tc_i32(buf, 2, converted)
+    }
+    buf = tc_stop(buf)
+    return buf
+}
+
+// Build the full Parquet file bytes for rollup rows.
+// rows: list of [bucket_start_epoch:int, level:str, count:int]
+fn build_parquet(rows: list) -> list {
+    let n: int = len(rows)
+    // Column value buffers (PLAIN).
+    let col_ts: list = []
+    let col_level: list = []
+    let col_count: list = []
+    let i: int = 0
+    while i < n {
+        let row: list = rows[i]
+        col_ts = plain_i64(col_ts, row[0])
+        col_level = plain_bytes(col_level, bytes_of(row[1]))
+        col_count = plain_i64(col_count, row[2])
+        i = i + 1
+    }
+    let page_ts: list = data_page(n, col_ts)
+    let page_level: list = data_page(n, col_level)
+    let page_count: list = data_page(n, col_count)
+    // Body: pages back to back; offsets are absolute file offsets
+    // (the leading "PAR1" occupies bytes 0..3).
+    let body: list = []
+    let off_ts: int = 4
+    body = push_all(body, page_ts)
+    let off_level: int = off_ts + len(page_ts)
+    body = push_all(body, page_level)
+    let off_count: int = off_level + len(page_level)
+    body = push_all(body, page_count)
+    let total_bytes: int = len(page_ts) + len(page_level) + len(page_count)
+    // FileMetaData.
+    let meta: list = []
+    meta = tc_i32(meta, 1, 1)
+    meta = tc_field(meta, 1, 9)
+    meta = tc_list_header(meta, 4, 12)
+    meta = schema_element(meta, 0, 0 - 1, "schema", 3, 0 - 1)
+    meta = schema_element(meta, 0, 2, "ts_minute", 0, 0 - 1)
+    meta = schema_element(meta, 0, 6, "level", 0, 0)
+    meta = schema_element(meta, 0, 2, "count", 0, 0 - 1)
+    meta = tc_i64(meta, 1, n)
+    meta = tc_field(meta, 1, 9)
+    meta = tc_list_header(meta, 1, 12)
+    meta = tc_field(meta, 1, 9)
+    meta = tc_list_header(meta, 3, 12)
+    meta = column_chunk(meta, 0, "ts_minute", page_ts, off_ts, n)
+    meta = column_chunk(meta, 0, "level", page_level, off_level, n)
+    meta = column_chunk(meta, 0, "count", page_count, off_count, n)
+    meta = tc_i64(meta, 1, total_bytes)
+    meta = tc_i64(meta, 1, n)
+    meta = tc_stop(meta)
+    meta = tc_binary(meta, 2, bytes_of("lt_logs.ltl parquet writer"))
+    meta = tc_stop(meta)
+    return parquet_assemble_file(body, meta)
+}
+
+// Flatten buckets into parquet rows, sorted by bucket then level.
+fn rollup_rows(buckets: dict) -> list {
+    let rows: list = []
+    let mins: list = sorted_bucket_minutes(buckets)
+    let i: int = 0
+    while i < len(mins) {
+        let b: dict = buckets[str(mins[i])]
+        let levels: dict = b["levels"]
+        let names: list = sort_strs(keys(levels))
+        let j: int = 0
+        while j < len(names) {
+            let row: list = [mins[i] * 60, names[j], levels[names[j]]]
+            rows = push(rows, row)
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+// ---------------------------------------------------------------------
+// Pipeline: lines -> records -> filter -> rollup -> output lines.
+// Output lines are plain strings ready to print: text header lines
+// and hex payload lines (see the framing note at the top).
+// ---------------------------------------------------------------------
+
+fn process_lines(lines: list, cfg: dict) -> list {
+    let terms: list = compile_filter(cfg["filter"])
+    let records: list = []
+    let i: int = 0
+    while i < len(lines) {
+        let line: str = str_trim(lines[i])
+        if line != "" {
+            let r: dict = parse_line(line)
+            if match_record(r, terms) {
+                records = push(records, r)
+            }
+        }
+        i = i + 1
+    }
+    let buckets: dict = rollup(records)
+    let out: list = []
+    let sealed_note: str = ""
+    if cfg["key"] != "" {
+        sealed_note = " sealed=chacha20poly1305"
+    }
+    if cfg["format"] == "parquet" {
+        let rows: list = rollup_rows(buckets)
+        let payload: list = maybe_seal(cfg, build_parquet(rows))
+        out = push(out, "# lt_logs format=parquet rows=" + str(len(rows)) + " records=" + str(len(records)) + sealed_note)
+        out = push(out, hex_encode(payload))
+        return out
+    }
+    // Default: one LZ4-compressed JSON-lines payload per bucket.
+    let mins: list = sorted_bucket_minutes(buckets)
+    let j: int = 0
+    while j < len(mins) {
+        let b: dict = buckets[str(mins[j])]
+        let payload2: list = maybe_seal(cfg, bucket_jsonl_payload(b))
+        out = push(out, "# lt_logs bucket=" + epoch_to_iso(mins[j] * 60) + " records=" + str(b["total"]) + " format=jsonl+lz4" + sealed_note)
+        out = push(out, hex_encode(payload2))
+        j = j + 1
+    }
+    if len(mins) == 0 {
+        out = push(out, "# lt_logs records=0")
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------
+// stdin. The run shims provide no read_line (TOOLCHAIN-VERIFY.md
+// D4); the host primitive that does exist is input(), which reads
+// one line and raises at EOF. read_line maps that onto the
+// contract main() expects: the line text, or "" once EOF is
+// reached. EOF is sticky and tracked in stdin_state, so an empty
+// line in the middle of the stream is not mistaken for EOF.
+// ---------------------------------------------------------------------
+
+let stdin_state: dict = {}
+
+fn read_line() -> str {
+    if contains(stdin_state, "eof") {
+        return ""
+    }
+    let ln: str = ""
+    try {
+        ln = input("")
+    } recover * (e) {
+        stdin_state["eof"] = true
+        return ""
+    }
+    return ln
+}
+
+// ---------------------------------------------------------------------
+// Embedded smoke tests. Run by setting cfg selftest=true (the test
+// harness flips default_config, or main() is pointed at selftest
+// in a scratch copy). Every functional surface has at least one
+// case: parse (logfmt / JSON / syslog), DSL (eq / regex / aho /
+// substr), rollup bucketing, LZ4 round-trip, AEAD seal/open +
+// tamper reject, Parquet structure (magic, footer pointer).
+// JSON sample lines are assembled with chr(123)/chr(125) because
+// brace-bearing string literals are not available (D1/D2).
+// ---------------------------------------------------------------------
+
+fn check(name: str, cond: bool) -> bool {
+    if cond {
+        print("PASS " + name)
+    } else {
+        print("FAIL " + name)
+    }
+    return cond
+}
+
+fn selftest() -> int {
+    let fails: int = 0
+
+    // --- parsing: logfmt ---
+    let r1: dict = parse_line("ts=2026-12-20T02:30:15Z level=error host=web1 app=api msg=\"disk full\" code=42")
+    if !check("logfmt level", r1["level"] == "error") {
+        fails = fails + 1
+    }
+    if !check("logfmt msg", r1["msg"] == "disk full") {
+        fails = fails + 1
+    }
+    if !check("logfmt epoch", r1["epoch"] == 1797733815) {
+        fails = fails + 1
+    }
+
+    // --- parsing: JSON ---
+    let j2: str = chr(123) + "\"ts\":\"2026-12-20T02:30:45Z\",\"level\":\"info\",\"host\":\"web2\",\"msg\":\"started\"" + chr(125)
+    let r2: dict = parse_line(j2)
+    if !check("json level", r2["level"] == "info") {
+        fails = fails + 1
+    }
+    if !check("json epoch", r2["epoch"] == 1797733845) {
+        fails = fails + 1
+    }
+
+    // --- parsing: syslog RFC 5424 (PRI 134 = facility 16, sev 6) ---
+    let r3: dict = parse_line("<134>1 2026-12-20T02:31:05Z web3 api 4242 ID47 [exampleSDID@32473 iut=\"3\"] request done")
+    if !check("syslog level", r3["level"] == "info") {
+        fails = fails + 1
+    }
+    if !check("syslog host", r3["host"] == "web3") {
+        fails = fails + 1
+    }
+    if !check("syslog msg skips SD", r3["msg"] == "request done") {
+        fails = fails + 1
+    }
+    if !check("syslog epoch", r3["epoch"] == 1797733865) {
+        fails = fails + 1
+    }
+
+    // --- ISO 8601 with numeric zone offset ---
+    if !check("iso8601 offset", parse_iso8601("2026-12-20T10:30:15+08:00") == 1797733815) {
+        fails = fails + 1
+    }
+    if !check("iso8601 roundtrip", epoch_to_iso(1797733815) == "2026-12-20T02:30:15Z") {
+        fails = fails + 1
+    }
+
+    // --- DSL ---
+    let sample: list = [r1, r2, r3]
+    let t_eq: list = compile_filter("level=error")
+    if !check("dsl eq", match_record(r1, t_eq) && !match_record(r2, t_eq)) {
+        fails = fails + 1
+    }
+    let t_rx: list = compile_filter("msg~=^disk")
+    if !check("dsl regex", match_record(r1, t_rx) && !match_record(r2, t_rx)) {
+        fails = fails + 1
+    }
+    let t_aho: list = compile_filter("has_any(\"request\",\"started\")")
+    if !check("dsl aho", match_record(r3, t_aho) && match_record(r2, t_aho) && !match_record(r1, t_aho)) {
+        fails = fails + 1
+    }
+    let t_sub: list = compile_filter("level!=debug AND full")
+    if !check("dsl neq+substr", match_record(r1, t_sub) && !match_record(r3, t_sub)) {
+        fails = fails + 1
+    }
+
+    // --- rollup: r1+r2 share minute 02:30, r3 is in 02:31 ---
+    let buckets: dict = rollup(sample)
+    let mins: list = sorted_bucket_minutes(buckets)
+    if !check("rollup bucket count", len(mins) == 2) {
+        fails = fails + 1
+    }
+    let b0: dict = buckets[str(mins[0])]
+    if !check("rollup bucket total", b0["total"] == 2) {
+        fails = fails + 1
+    }
+    let rows: list = rollup_rows(buckets)
+    if !check("rollup rows", len(rows) == 3) {
+        fails = fails + 1
+    }
+
+    // --- LZ4 round-trip through the ported codec ---
+    let plain: list = bytes_of("hello rollup hello rollup")
+    let back: list = lz4_decompress(lz4_compress(plain))
+    if !check("lz4 roundtrip", bytes_eq(back, plain)) {
+        fails = fails + 1
+    }
+
+    // --- AEAD seal/open + tamper rejection ---
+    let key: list = derive_key("test-passphrase")
+    if !check("aead key length", len(key) == 32) {
+        fails = fails + 1
+    }
+    let sealed: list = aead_seal(key, plain)
+    if !check("aead open", bytes_eq(aead_open(key, sealed), plain)) {
+        fails = fails + 1
+    }
+    let tampered: list = []
+    tampered = push_all(tampered, sealed)
+    tampered[14] = tampered[14] + 1
+    if !check("aead tamper rejected", len(aead_open(key, tampered)) == 0) {
+        fails = fails + 1
+    }
+
+    // --- Parquet structure ---
+    let pq: list = build_parquet(rows)
+    if !check("parquet magic head", bytes_eq(slice(pq, 0, 4), [80, 65, 82, 49])) {
+        fails = fails + 1
+    }
+    if !check("parquet magic tail", bytes_eq(slice(pq, len(pq) - 4, len(pq)), [80, 65, 82, 49])) {
+        fails = fails + 1
+    }
+    let footer_len: int = parquet_parse_footer_pointer(pq)
+    if !check("parquet footer length sane", footer_len > 0 && footer_len < len(pq)) {
+        fails = fails + 1
+    }
+
+    // --- end to end over mixed-format input ---
+    let lines: list = []
+    lines = push(lines, "ts=2026-12-20T02:30:15Z level=error host=web1 app=api msg=\"disk full\"")
+    lines = push(lines, chr(123) + "\"ts\":\"2026-12-20T02:30:45Z\",\"level\":\"info\",\"host\":\"web2\",\"msg\":\"started\"" + chr(125))
+    lines = push(lines, "<134>1 2026-12-20T02:31:05Z web3 api 4242 ID47 - request done")
+    let cfg: dict = default_config()
+    let out1: list = process_lines(lines, cfg)
+    if !check("e2e jsonl lines", len(out1) == 4) {
+        fails = fails + 1
+    }
+    cfg["format"] = "parquet"
+    let out2: list = process_lines(lines, cfg)
+    if !check("e2e parquet lines", len(out2) == 2) {
+        fails = fails + 1
+    }
+    cfg["key"] = "test-passphrase"
+    let out3: list = process_lines(lines, cfg)
+    if !check("e2e sealed lines", len(out3) == 2) {
+        fails = fails + 1
+    }
+
+    if fails == 0 {
+        print("SELFTEST OK")
+    } else {
+        print("SELFTEST FAILURES: " + str(fails))
+    }
+    return fails
+}
+
+// ---------------------------------------------------------------------
+// Entry point. Reads stdin line by line (read_line above) until
+// EOF and prints the process_lines output. With selftest
+// configured, runs the embedded smoke tests instead and never
+// touches stdin.
+// ---------------------------------------------------------------------
+
+fn main() {
+    let cfg: dict = default_config()
+    if cfg["selftest"] {
+        selftest()
+        return
+    }
+    let lines: list = []
+    while !contains(stdin_state, "eof") {
+        let line: str = read_line()
+        if !contains(stdin_state, "eof") {
+            lines = push(lines, line)
+        }
+    }
+    let out: list = process_lines(lines, cfg)
+    let i: int = 0
+    while i < len(out) {
+        print(out[i])
+        i = i + 1
+    }
+}
+
+main()
