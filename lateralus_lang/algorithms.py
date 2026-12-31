@@ -130,7 +130,8 @@ def sliding_window(arr: list, size: int) -> list:
 # --- String algorithms ------------------------------------------------
 
 def is_palindrome(s: str) -> bool:
-    return s == s[::-1]
+    text = s.lower()
+    return text == text[::-1]
 
 
 def count_occurrences(text: str, pattern: str) -> int:
