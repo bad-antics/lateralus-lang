@@ -127,6 +127,18 @@ class TestQuantity:
 
 
 class TestODESolvers:
+    def test_rk4_system_allows_a_reused_derivative_buffer(self):
+        derivatives = [0.0]
+
+        def rhs(time, state):
+            derivatives[0] = time
+            return derivatives
+
+        times, states = solve_ode_system(rhs, [0.0], (0.0, 1.0), n_steps=1)
+
+        assert times == [0.0, 1.0]
+        assert states == [[0.0], [0.5]]
+
     def test_euler_constant(self):
         # dy/dt = 1, y(0) = 0 => y(t) = t
         y1 = euler_step(lambda t, y: 1, 0, 0, 0.1)
