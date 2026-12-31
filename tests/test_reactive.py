@@ -216,6 +216,33 @@ class TestObservable:
         obs.subscribe(lambda v: result.append(v))
         assert result == [1, 10, 2, 20, 3, 30]
 
+    def test_flat_map_waits_for_inners_before_completing(self):
+        # Regression #3357: flat_map must not complete the output before all of
+        # its inners complete. If it does, downstream operators like buffer()
+        # flush and drop the final row. Here the source finishes while the
+        # inner for 3 is still pending; the fixed impl waits and completes
+        # only after that inner ends.
+        pending = {}
+        def make_pending_inner():
+            def subscribe(observer):
+                pending['observer'] = observer   # emit later, after source completes
+            return Observable(subscribe)
+
+        completed = []
+        Observable.of(1, 2, 3).flat_map(
+            lambda x: make_pending_inner() if x == 3 else Observable.of(x * 10)
+        ).subscribe(
+            on_next=lambda v: None,
+            on_complete=lambda: completed.append(True),
+        )
+
+        # Source finished, but the inner for 3 has not; fixed impl must NOT
+        # complete yet. (The buggy one completes here and drops the final row.)
+        assert completed == [], "flat_map completed before its inner finished (bug)"
+        pending['observer'].on_next(30)
+        pending['observer'].on_complete()
+        assert completed == [True], "flat_map did not complete after inner finished"
+
     def test_buffer(self):
         obs = Observable.of(1, 2, 3, 4, 5, 6).buffer(2)
         result = []
