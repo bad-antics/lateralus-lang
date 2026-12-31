@@ -388,13 +388,46 @@ class Observable(Generic[T]):
         return Observable(subscribe)
 
     def flat_map(self, fn: Callable[[T], "Observable[U]"]) -> "Observable[U]":
-        """Map to observables and flatten."""
+        """Map to observables and flatten.
+
+        The result completes only after the source completes AND every inner
+        observable produced by ``fn`` has completed. Previously outer completion
+        was forwarded immediately, so a slow inner could complete the output
+        first — e.g. ``flat_map(...).buffer(2)`` would flush/drop its final
+        buffered row before the last value arrived (#3357).
+        """
         def subscribe(observer: "Observer[U]") -> None:
+            state = {"active": 0, "source_done": False}
+
+            def maybe_complete() -> None:
+                # Complete only once the source is done and no inner is pending.
+                if state["source_done"] and state["active"] == 0:
+                    observer.on_complete()
+
             def on_next(val: T) -> None:
+                state["active"] += 1
                 inner = fn(val)
-                inner.subscribe(on_next=observer.on_next, on_error=observer.on_error)
+
+                def inner_on_next(v: U) -> None:
+                    observer.on_next(v)
+
+                def inner_on_complete() -> None:
+                    state["active"] -= 1
+                    maybe_complete()
+
+                def inner_on_error(e: Exception) -> None:
+                    observer.on_error(e)
+
+                inner.subscribe(on_next=inner_on_next,
+                                on_error=inner_on_error,
+                                on_complete=inner_on_complete)
+
+            def on_source_complete() -> None:
+                state["source_done"] = True
+                maybe_complete()
+
             self.subscribe(on_next=on_next, on_error=observer.on_error,
-                           on_complete=observer.on_complete)
+                           on_complete=on_source_complete)
         return Observable(subscribe)
 
     def zip_with(self, other: "Observable[U]") -> "Observable[tuple[T, U]]":
