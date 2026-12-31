@@ -746,3 +746,42 @@ class TestTypeAlias:
         c_src = check_c("type Score = int")
         assert "typedef" in c_src
         assert "Score" in c_src
+
+
+class TestFloatFormatting:
+    """A float prints the way the language spells it.
+
+    The C backend used `%.17g`, which is enough digits to round-trip a
+    double but more than the shortest form, so `0.1` came back as
+    `0.10000000000000001` and `3.0` as `3`.
+    """
+
+    def test_the_runtime_has_the_shortest_form_helper(self):
+        c_src = check_c("fn main() { }")
+        assert "ltl_float_repr" in c_src
+
+    def test_a_whole_number_keeps_its_fraction(self):
+        c_src = check_c("fn main() { println(str(3.0)) }")
+        assert "ltl_float_repr" in c_src
+        assert "%.17g" not in c_src
+
+    def test_printing_a_float_goes_through_the_same_helper(self):
+        c_src = check_c("fn main() { println(0.1) }")
+        assert "ltl_float_repr" in c_src
+        assert "%.17g" not in c_src
+
+    @pytest.mark.skipif(not HAS_GCC, reason="needs a C compiler")
+    def test_a_float_rounds_trip(self, tmp_path):
+        c_src = check_c("fn main() { println(str(0.1))\nprintln(str(3.0)) }")
+        work = tmp_path
+        work.mkdir(parents=True, exist_ok=True)
+        src_file = work / "f.c"
+        exe = work / "f.bin"
+        src_file.write_text(c_src)
+        cc = subprocess.run(
+            [shutil.which("gcc"), "-O1", "-std=c99", "-o", str(exe), str(src_file)],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert cc.returncode == 0, cc.stderr
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert run.stdout.split() == ["0.1", "3.0"]
