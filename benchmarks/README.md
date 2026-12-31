@@ -71,3 +71,19 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Stdlib micro-benchmarks
+
+    python3 benchmarks/run_benchmarks.py --stdlib --iters 3 --warmup 1
+
+Runs five real-workload benchmarks against the stdlib modules
+(`xxhash`, `lz4`, `chacha20`, `aho_corasick`, `radix_sort`): xxhash64
+over 2 MiB, lz4 round-trip of 4 MiB, chacha20 encrypt 1 MiB,
+aho_corasick search of 1,000 patterns in 1 MiB, and radix_sort_u32 on
+100,000 keys. The harness drops the five `stdlib/*.ltl` modules into
+one combined source file (module-prefixed names, e.g.
+`xxhash_hash64`) with a per-benchmark `main()`, and compares against
+matching Python/Node references on identical inputs; outputs are
+checksums that must match across backends. Results land in
+`benchmarks/results/stdlib_results.md`. The C99 backend does not cover
+the stdlib modules yet, so that column is skipped, not faked.
