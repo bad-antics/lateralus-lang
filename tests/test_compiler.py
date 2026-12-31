@@ -172,3 +172,30 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+
+class TestMathModule:
+    """The math module carries the four functions Python's does not.
+
+    `abs`, `round`, `min` and `max` are builtins in Python, so the
+    module the preamble hands out adds them.
+    """
+
+    def test_the_preamble_builds_a_wrapper(self):
+        py = compile_python("fn main() { }")
+        assert "_MathModule" in py
+        assert "class _MathModule:" in py
+
+    def test_the_wrapper_carries_the_four_builtins(self):
+        py = compile_python("fn main() { }")
+        for name in ("abs", "round", "min", "max"):
+            assert f"def {name}(self, *a)" in py
+
+    def test_the_other_functions_reach_the_real_module(self):
+        py = compile_python("fn main() { }")
+        assert "__getattr__(self, name)" in py
+        assert "getattr(_math_module, name)" in py
+
+    def test_the_top_level_names_are_still_unpacked(self):
+        py = compile_python("fn main() { }")
+        assert "sqrt = _math.sqrt" in py
