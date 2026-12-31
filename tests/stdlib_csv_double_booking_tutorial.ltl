@@ -1,0 +1,116 @@
+// Pinned vectors: distinguish repeat scans from real double bookings.
+
+let CSV = "show,seat,ticket\n\"Matinee, East\",A01,T7\n\"Matinee, East\",A01,T7\nEvening,A01,T8\n\"Matinee, East\",A01,T9\n"
+let STATE = {}
+STATE["pass"] = 0
+STATE["fail"] = 0
+
+fn check(name: str, cond: bool) {
+    if cond {
+        STATE["pass"] = STATE["pass"] + 1
+        println("ok " + name)
+    } else {
+        STATE["fail"] = STATE["fail"] + 1
+        println("FAIL " + name)
+    }
+}
+
+fn parse_row(line: str) -> list {
+    let mut fields = []
+    let mut current = ""
+    let mut in_quotes = false
+    let mut i = 0
+    while i < len(line) {
+        let c = line[i]
+        if in_quotes {
+            if c == "\"" {
+                if i + 1 < len(line) && line[i + 1] == "\"" {
+                    current = current + "\""
+                    i = i + 2
+                } else {
+                    in_quotes = false
+                    i = i + 1
+                }
+            } else {
+                current = current + c
+                i = i + 1
+            }
+        } else if c == "\"" {
+            in_quotes = true
+            i = i + 1
+        } else if c == "," {
+            fields = fields + [current]
+            current = ""
+            i = i + 1
+        } else {
+            current = current + c
+            i = i + 1
+        }
+    }
+    return fields + [current]
+}
+
+fn parse_csv(text: str) -> list {
+    let lines = str_split(text, "\n")
+    let mut rows = []
+    let mut started = false
+    for line in lines {
+        if len(str_trim(line)) == 0 { continue }
+        if !started {
+            started = true
+        } else {
+            rows = rows + [parse_row(line)]
+        }
+    }
+    return rows
+}
+
+fn conflicts(rows: list) -> list {
+    let mut seen_show = []
+    let mut seen_seat = []
+    let mut seen_ticket = []
+    let mut found = []
+    let mut data_row = 0
+    for row in rows {
+        data_row = data_row + 1
+        let mut at = -1
+        let mut i = 0
+        while i < len(seen_show) {
+            if seen_show[i] == row[0] && seen_seat[i] == row[1] { at = i }
+            i = i + 1
+        }
+        if at >= 0 && seen_ticket[at] != row[2] {
+            found = found + [str(data_row) + ": " + seen_ticket[at] + " vs " + row[2]]
+        }
+        seen_show = seen_show + [row[0]]
+        seen_seat = seen_seat + [row[1]]
+        seen_ticket = seen_ticket + [row[2]]
+    }
+    return found
+}
+
+fn same_list(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    let mut i = 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn main() {
+    let rows = parse_csv(CSV)
+    check("four data rows", len(rows) == 4)
+    check("quoted comma is preserved", same_list(rows[0], ["Matinee, East", "A01", "T7"]))
+    check("simple row parses", same_list(rows[2], ["Evening", "A01", "T8"]))
+    let found = conflicts(rows)
+    check("repeat scan has no alert", len(found) == 1)
+    check("evening seat has no alert", contains(found[0], "T7 vs T9"))
+    check("conflict is on data row 4", contains(found[0], "4:"))
+    check("different show is independent", !contains(found[0], "Evening"))
+    check("same seat alone is not a conflict", len(conflicts([rows[0], rows[2]])) == 0)
+    println("pass=" + str(STATE["pass"]) + " fail=" + str(STATE["fail"]))
+}
+
+main()
