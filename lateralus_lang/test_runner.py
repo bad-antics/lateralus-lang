@@ -113,22 +113,22 @@ def run_ltl_test(file: Path, test_name: str, verbose: bool = False) -> TestResul
         # Import and use the compiler
         from lateralus_lang.compiler import Compiler, Target
 
-        source = file.read_text()
+        source = file.read_text(encoding="utf-8")
 
         # Append a call to the test function
         test_source = source + f"\n{test_name}()\n"
 
         compiler = Compiler()
-        result = compiler.compile_and_run(test_source, Target.PYTHON)
+        result = compiler.run_source(test_source, str(file), Target.PYTHON)
 
         elapsed = time.perf_counter() - start
 
-        if result.returncode != 0:
+        if not result.ok:
             return TestResult(
                 name=f"{file.stem}::{test_name}",
                 passed=False,
                 duration=elapsed,
-                error=result.stderr or "Non-zero exit code",
+                error="\n".join(error.message for error in result.errors) or "Non-zero exit code",
                 file=str(file),
             )
 
