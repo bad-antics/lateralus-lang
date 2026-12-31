@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -398,6 +399,82 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+# --- Stdlib signatures ------------------------------------------------
+
+_STDLIB_INDEX: Optional[dict] = None
+
+_FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)\s*\(")
+
+
+def _stdlib_dir() -> Optional[Path]:
+    """Locate the repository's stdlib/ directory next to the package."""
+    here = Path(__file__).resolve().parent
+    for cand in (here.parent / "stdlib", here / "stdlib"):
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _parse_stdlib_file(path: Path) -> dict:
+    """Extract fn signatures and their leading /// doc line from one .ltl file."""
+    out: dict = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for i, line in enumerate(lines):
+        m = _FN_RE.match(line)
+        if not m:
+            continue
+        name = m.group(1)
+        if name in out:
+            continue
+        doc = ""
+        j = i - 1
+        while j >= 0 and lines[j].strip().startswith("///"):
+            text = lines[j].strip()[3:].strip()
+            if text:
+                doc = text
+            j -= 1
+        sig = line.strip()
+        if sig.endswith("{"):
+            sig = sig[:-1].strip()
+        out[name] = {"signature": sig, "doc": doc, "module": path.stem}
+    return out
+
+
+def load_stdlib_index() -> dict:
+    """Parse stdlib/*.ltl once and cache the result."""
+    global _STDLIB_INDEX
+    if _STDLIB_INDEX is not None:
+        return _STDLIB_INDEX
+    index: dict = {}
+    d = _stdlib_dir()
+    if d is not None:
+        for path in sorted(d.glob("*.ltl")):
+            for name, info in _parse_stdlib_file(path).items():
+                index.setdefault(name, info)
+    _STDLIB_INDEX = index
+    return index
+
+
+def warm_stdlib_index() -> int:
+    """Parse the stdlib at startup so the first hover is instant."""
+    return len(load_stdlib_index())
+
+
+def get_stdlib_hover(word: str) -> Optional[dict]:
+    """Hover payload for a stdlib function: signature + first docstring line."""
+    info = load_stdlib_index().get(word)
+    if not info:
+        return None
+    body = "```lateralus\n%s\n```" % info["signature"]
+    if info["doc"]:
+        body += "\n\n" + info["doc"]
+    body += "\n\n*stdlib/%s.ltl*" % info["module"]
+    return {"contents": {"kind": "markdown", "value": body}}
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
@@ -440,6 +517,11 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": keyword_docs[word],
             },
         }
+
+    # Stdlib functions parsed from stdlib/*.ltl at startup
+    stdlib_hover = get_stdlib_hover(word)
+    if stdlib_hover is not None:
+        return stdlib_hover
 
     return None
 
@@ -717,6 +799,7 @@ class LateralusLSP:
     """The LATERALUS Language Server."""
 
     def __init__(self):
+        warm_stdlib_index()
         self.documents = DocumentManager()
         self.initialized = False
         self.shutdown_requested = False
