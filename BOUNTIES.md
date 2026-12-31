@@ -125,6 +125,8 @@ demonstrates the WASM backend actually works end to end.
 
 - **$25** — write a blog post tutorial for any single stdlib module
   (must include a runnable example and a pinned test vector)
+- **$25** — write a tutorial for `stdlib/influx_line.ltl` demonstrating
+  encoding/parsing with synthetic telemetry (must explain raw field values)
 - **$25** — port any idiomatic 50-line Python/Go/Rust program to
   Lateralus (must compile with `lateralus c` and beat the original
   on wall time)
