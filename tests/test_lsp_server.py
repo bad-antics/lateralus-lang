@@ -129,6 +129,12 @@ class TestHover:
         hover = get_hover(doc, 0, 3)
         assert hover is None
 
+    def test_stdlib_hover(self):
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "base64_encode(\"x\")")
+        hover = get_hover(doc, 0, 0)
+        assert hover is not None
+        assert "base64_encode" in hover["contents"]["value"].lower() or "pub fn" in hover["contents"]["value"]
+
 
 class TestLSPServer:
     def test_initialize(self):
