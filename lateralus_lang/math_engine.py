@@ -425,13 +425,21 @@ class Vector:
             raise ValueError("cross product only defined for 3D vectors")
         a, b = self._data, other._data
         return Vector([
-            a[1]*b[2] - a[2]*b[1],
-            a[2]*b[0] - a[0]*b[2],
-            a[0]*b[1] - a[1]*b[0],
+            _difference_of_products(a[1], b[2], a[2], b[1]),
+            _difference_of_products(a[2], b[0], a[0], b[2]),
+            _difference_of_products(a[0], b[1], a[1], b[0]),
         ])
 
     def __repr__(self):
         return f"Vector({self._data})"
+
+
+def _difference_of_products(a, b, c, d):
+    difference = a * b - c * d
+    # Separate products may round to the same float before the subtraction.
+    if isinstance(difference, float) and difference == 0 and all((a, b, c, d)):
+        return float(Fraction(a) * Fraction(b) - Fraction(c) * Fraction(d))
+    return difference
 
     def __str__(self):
         return f"⟨{', '.join(str(x) for x in self._data)}⟩"
