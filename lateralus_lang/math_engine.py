@@ -490,8 +490,17 @@ class Interval:
         return Interval(self.lo - other.hi, self.hi - other.lo)
 
     def __mul__(self, other: "Interval") -> "Interval":
-        products = [self.lo * other.lo, self.lo * other.hi,
-                    self.hi * other.lo, self.hi * other.hi]
+        def _mul(a: float, b: float) -> float:
+            # A finite endpoint may have overflowed to +/-inf in an earlier
+            # operation.  IEEE 754 makes 0 * inf = NaN, which would then
+            # poison min/max and drop zero from the result even though every
+            # real product is zero.  Keep zero absorbing for infinities.
+            if a == 0.0 or b == 0.0:
+                return 0.0
+            return a * b
+
+        products = [_mul(self.lo, other.lo), _mul(self.lo, other.hi),
+                    _mul(self.hi, other.lo), _mul(self.hi, other.hi)]
         return Interval(min(products), max(products))
 
     def __truediv__(self, other: "Interval") -> "Interval":
