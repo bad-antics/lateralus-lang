@@ -746,3 +746,201 @@ class TestTypeAlias:
         c_src = check_c("type Score = int")
         assert "typedef" in c_src
         assert "Score" in c_src
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Compiling and running (behavioural)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCompilesAndRuns:
+    """Programs that used to produce C that did not compile, or that compiled
+    to the wrong answer.
+
+    Each test transpiles a small program, compiles it and runs it. They are
+    skipped when no C compiler is available.
+    """
+
+    @staticmethod
+    def _compiler():
+        for name in ("gcc", "clang", "cc"):
+            p = shutil.which(name)
+            if p:
+                return p
+        return None
+
+    @staticmethod
+    def _workdir():
+        """A writable scratch directory.
+
+        pytest's tmp_path fixture lives under the system temporary directory,
+        which is not writable in every environment, so the tests use a
+        directory beside the test file and clean up after themselves.
+        """
+        d = pathlib.Path(__file__).resolve().parent.parent / ".c-build"
+        try:
+            d.mkdir(exist_ok=True)
+        except OSError:
+            return None
+        return d
+
+    def _run(self, source):
+        cc = self._compiler()
+        if cc is None:
+            pytest.skip("no C compiler")
+        d = self._workdir()
+        if d is None:
+            pytest.skip("no writable scratch directory")
+
+        from lateralus_lang.codegen.c import transpile_to_c
+        from lateralus_lang.lexer import Lexer
+        from lateralus_lang.parser import Parser
+
+        c_path = d / "prog.c"
+        # No extension: gcc does not care, and the same name works on
+        # every platform.
+        exe = d / "prog"
+        try:
+            c_path.write_text(
+                transpile_to_c(Parser(Lexer(source).tokenize()).parse()),
+                encoding="utf-8")
+            r = subprocess.run(
+                [cc, "-O2", "-std=c99", "-o", str(exe), str(c_path)],
+                capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                pytest.fail("the generated C did not compile:\n" + r.stderr[:1500])
+            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                pytest.fail("the compiled program failed:\n" + r.stderr[:800])
+            return r.stdout
+        finally:
+            for f in (c_path, exe):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+    def test_str_and_println(self):
+        """println(str(x)) used to emit a bare `println(...)`."""
+        out = self._run("fn main() { let x = 42 println(str(x)) }")
+        assert out.strip() == "42"
+
+    def test_len_of_string(self):
+        """len(x) did not exist in the C backend."""
+        out = self._run('fn main() { let s = "abc" println(str(len(s))) }')
+        assert out.strip() == "3"
+
+    def test_string_index_is_a_character(self):
+        """s[i] used to index into the list layout."""
+        out = self._run('fn main() { let s = "abc" println(str(s[1])) }')
+        assert out.strip() == "b"
+
+    def test_string_equality_by_content(self):
+        """s[i] is a fresh object each time, so == must compare content.
+
+        "banana" has three "a"s, at indices 1, 3 and 5. Pointer comparison
+        would find none of them, because each read produces a new object.
+        """
+        out = self._run("""
+fn main() {
+    let s = "banana"
+    let mut same = 0
+    let mut i = 0
+    while i < 6 {
+        if s[i] == "a" { same = same + 1 }
+        i = i + 1
+    }
+    println(str(same))
+}""")
+        assert out.strip() == "3"
+
+    def test_string_ordering_by_content(self):
+        out = self._run("""
+fn main() {
+    let s = "banana"
+    if s[0] < s[1] { println("less") } else { println("not less") }
+}""")
+        assert out.strip() == "not less"
+
+    def test_list_literal_and_index(self):
+        out = self._run("""
+fn main() {
+    let xs = [10, 20, 30]
+    println(str(xs[1]))
+}""")
+        assert out.strip() == "20"
+
+    def test_nested_list_literal(self):
+        out = self._run("""
+fn main() {
+    let xs = [[1, 2], [3, 4]]
+    println(str(xs[1][0]))
+}""")
+        assert out.strip() == "3"
+
+    def test_list_element_arithmetic(self):
+        out = self._run("""
+fn main() {
+    let xs = [10, 20]
+    let j = xs[0] + 1
+    println(str(j))
+}""")
+        assert out.strip() == "11"
+
+    def test_boolean_literals(self):
+        out = self._run("""
+fn main() {
+    let mut seen = False
+    seen = True
+    if seen { println("yes") } else { println("no") }
+}""")
+        assert out.strip() == "yes"
+
+    def test_logical_and(self):
+        out = self._run("""
+fn main() {
+    let a = 1
+    let b = 2
+    if (a == 1) && (b == 2) { println("both") } else { println("not both") }
+}""")
+        assert out.strip() == "both"
+
+    def test_negative_literal_in_a_list(self):
+        out = self._run("""
+fn main() {
+    let xs = [-4, -3, 6]
+    println(str(xs[0]))
+}""")
+        assert out.strip() == "-4"
+
+    def test_println_without_arguments(self):
+        out = self._run("fn main() { println() }")
+        assert out.strip() == ""
+
+    def test_annotated_binding_of_a_list_element(self):
+        out = self._run("""
+fn main() {
+    let xs = [7, 8]
+    let x: int = xs[0]
+    println(str(x))
+}""")
+        assert out.strip() == "7"
+
+    def test_test_assertions_compile(self):
+        """assert_eq has to exist in the C preamble."""
+        out = self._run("""
+fn main() {
+    assert_eq(1 + 1, 2)
+    assert_true(1 < 2)
+    println("ok")
+}""")
+        assert out.strip() == "ok"
+
+    def test_list_annotations(self):
+        out = self._run("""
+fn f(xs: list) -> int { return len(xs) }
+fn main() { println(str(f([1, 2, 3]))) }""")
+        assert out.strip() == "3"
+
+    def test_none_return_type(self):
+        out = self._run('fn main() -> None { println("x") }')
+        assert out.strip() == "x"
