@@ -1092,17 +1092,32 @@ class PythonTranspiler(ASTVisitor):
         self._w += f"{self._expr(node.target)} {node.op} {val}"
 
     def visit_IfStmt(self, node: IfStmt):
-        self._w += f"if {self._expr(node.condition)}:"
+        condition = self._expr(node.condition)
+        self._flush_hoisted_lambdas()
+        self._w += f"if {condition}:"
         with self._w.indent():
             node.then_block.accept(self)
-        for ec, eb in node.elif_arms:
-            self._w += f"elif {self._expr(ec)}:"
+        self._emit_if_tail(node.elif_arms, node.else_block)
+
+    def _emit_if_tail(self, arms, fallback):
+        for i, (condition, body) in enumerate(arms):
+            code = self._expr(condition)
+            if self._hoisted_lambdas:
+                self._w += "else:"
+                with self._w.indent():
+                    self._flush_hoisted_lambdas()
+                    self._w += f"if {code}:"
+                    with self._w.indent():
+                        body.accept(self)
+                    self._emit_if_tail(arms[i + 1:], fallback)
+                return
+            self._w += f"elif {code}:"
             with self._w.indent():
-                eb.accept(self)
-        if node.else_block:
+                body.accept(self)
+        if fallback:
             self._w += "else:"
             with self._w.indent():
-                node.else_block.accept(self)
+                fallback.accept(self)
 
     def visit_MatchStmt(self, node: MatchStmt):
         if self._use_match:
@@ -1137,7 +1152,9 @@ class PythonTranspiler(ASTVisitor):
                 first = False
 
     def visit_WhileStmt(self, node: WhileStmt):
-        self._w += f"while {self._expr(node.condition)}:"
+        condition = self._expr(node.condition)
+        self._flush_hoisted_lambdas()
+        self._w += f"while {condition}:"
         with self._w.indent():
             node.body.accept(self)
 
@@ -1147,7 +1164,9 @@ class PythonTranspiler(ASTVisitor):
             node.body.accept(self)
 
     def visit_ForStmt(self, node: ForStmt):
-        self._w += f"for {node.var} in {self._expr(node.iter)}:"
+        iterable = self._expr(node.iter)
+        self._flush_hoisted_lambdas()
+        self._w += f"for {node.var} in {iterable}:"
         with self._w.indent():
             node.body.accept(self)
 
