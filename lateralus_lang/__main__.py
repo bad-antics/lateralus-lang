@@ -247,11 +247,21 @@ def main(argv=None) -> int:
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry-path", default=None,
+                       help="Local registry directory to fetch from")
+    add_p.add_argument("--registry-url", default=None,
+                       help="Registry base URL to fetch from")
 
     # publish  (v1.7)
     pub_p = sub.add_parser("publish", help="Publish package to registry")
     pub_p.add_argument("--dry-run", action="store_true",
                        help="Preview without uploading")
+    pub_p.add_argument("--registry-path", default=None,
+                       help="Local registry directory to publish into")
+    pub_p.add_argument("--registry-url", default=None,
+                       help="Registry base URL to publish to (needs PUT)")
+    pub_p.add_argument("--json", action="store_true",
+                       help="Print the publish result as JSON")
 
     # serve  (v2.2)
     serve_p = sub.add_parser("serve", help="Serve .ltlml docs as HTML pages")
@@ -712,18 +722,46 @@ print(f"\n  {_passed} passed  {_failed} failed")
                   file=sys.stderr)
             return 1
         manifest = ProjectManifest.from_file(manifest_path)
-        dep = Dependency(
-            name=ns.package,
-            version=getattr(ns, "version", "*"),
-            path=getattr(ns, "path", None),
-            git=getattr(ns, "git", None),
-        )
-        if getattr(ns, "dev", False):
-            manifest.dev_dependencies[ns.package] = dep
-        else:
-            manifest.dependencies[ns.package] = dep
-        manifest.save(manifest_path)
-        print(f"Added {ns.package}@{dep.version}")
+
+        # `lateralus add name@spec` — the @spec form takes precedence
+        # over --version when both are given.
+        name, spec = ns.package, getattr(ns, "version", "*")
+        if "@" in name[1:]:
+            name, spec = name.rsplit("@", 1)
+
+        # --path / --git are local installs: record in the manifest only,
+        # exactly as before (DependencyResolver fetches them at resolve).
+        if getattr(ns, "path", None) or getattr(ns, "git", None):
+            dep = Dependency(
+                name=name,
+                version=spec,
+                path=getattr(ns, "path", None),
+                git=getattr(ns, "git", None),
+            )
+            if getattr(ns, "dev", False):
+                manifest.dev_dependencies[name] = dep
+            else:
+                manifest.dependencies[name] = dep
+            manifest.save(manifest_path)
+            print(f"Added {name}@{dep.version}")
+            return 0
+
+        # Otherwise fetch from the registry into vendor/<name>-<version>/.
+        from .registry import RegistryError, add_package, resolve_registry
+        try:
+            registry = resolve_registry(
+                registry_path=getattr(ns, "registry_path", None),
+                registry_url=getattr(ns, "registry_url", None),
+                manifest=manifest)
+            result = add_package(
+                manifest_path.parent, name, spec,
+                registry=registry, dev=getattr(ns, "dev", False))
+        except RegistryError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"Added {result['name']}@{result['version']} "
+              f"from {result['registry']}")
+        print(f"  → {result['dest']}  ({result['digest'][:19]}…)")
         return 0
 
     elif ns.cmd == "publish":
@@ -743,9 +781,32 @@ print(f"\n  {_passed} passed  {_failed} failed")
                 print(f"    {f}")
             if len(bundle.files) > 10:
                 print(f"    ... and {len(bundle.files) - 10} more")
+            return 0
+
+        from .registry import RegistryError, publish_package, resolve_registry
+        try:
+            registry = resolve_registry(
+                registry_path=getattr(ns, "registry_path", None),
+                registry_url=getattr(ns, "registry_url", None),
+                manifest=manifest)
+            result = publish_package(manifest_path.parent, registry)
+        except RegistryError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        if getattr(ns, "json", False):
+            import json
+            print(json.dumps(result, indent=2))
+            return 0
+        if result["status"] == "unchanged":
+            print(f"{result['name']}@{result['version']} already published "
+                  f"(identical digest) — nothing to do")
         else:
-            print(f"Publishing {bundle.name}@{bundle.version}")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            print(f"Published {result['name']}@{result['version']} "
+                  f"to {result['registry']}")
+            print(f"  Tarball: {result['tarball']}")
+            print(f"  Digest:  {result['digest']}")
+            print(f"  Size:    {result['size']:,} bytes, "
+                  f"{len(result['files'])} files")
         return 0
 
     elif ns.cmd == "serve":
