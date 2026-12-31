@@ -401,7 +401,7 @@ class LateralusLinter:
     def _check_unreachable_code(self, line: str, lineno: int, filename: str):
         """Detect unreachable code after return/break/continue statements."""
         # Track function boundaries
-        if re.match(r"fn\s+\w+", line):
+        if re.match(r"(?:pub\s+)?fn\s+\w+", line):
             self.in_function = True
             self.fn_brace_depth = 0
             self.after_return = False
