@@ -261,6 +261,9 @@ class Compiler:
                 from .codegen.wasm import compile_to_wasm
                 wasm_mod = compile_to_wasm(source)
                 wasm_src = wasm_mod.to_wat()
+            except NotImplementedError as exc:
+                reporter.add(ErrorContext(severity=Severity.ERROR, code="WASM", message=str(exc)))
+                return self._failed(reporter, filename, target, t0, ir_module=ir_module)
             except Exception as exc:
                 reporter.add_exception(exc, Severity.FATAL)
                 return self._failed(reporter, filename, target, t0, ir_module=ir_module)

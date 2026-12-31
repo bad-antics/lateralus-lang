@@ -3,12 +3,12 @@ tests/test_v19_features.py  -  v1.9 Feature Test Suite
 ===========================================================================
 Tests for all LATERALUS v1.9 features:
   · Compiler: JAVASCRIPT and WASM target enum values
-  · Codegen: JavaScript transpilation and WASM compilation
+  · Codegen: JavaScript transpilation and unavailable WASM source compilation
   · CLI: js and wasm subcommand wiring
   · FFI: FFIRegistry, FFIFunction, define_ffi_struct, memory helpers
   · Jupyter: kernel install spec, LateralusKernel execution
   · C backend: v1.7/v1.8 visitor coverage (const fn, macro, comptime, cfg)
-  · End-to-end: v19_showcase.ltl compiles to Python, JS, WASM, C
+  · End-to-end: v19_showcase.ltl compiles to Python, JS and C
 """
 import pathlib
 import sys
@@ -94,19 +94,30 @@ class TestJavaScript:
 # ===========================================================================
 
 class TestWASM:
-    def test_simple_wasm(self):
-        r = compile_ok("fn main() { let x = 42 }", Target.WASM)
-        assert r.wasm_src is not None
-        assert len(r.wasm_src) > 0
+    def test_source_compilation_reports_error(self):
+        result = Compiler().compile_source("fn main() { let x = 42 }", target=Target.WASM)
+        assert not result.ok
+        assert result.wasm_src is None
+        assert "WebAssembly is not implemented" in result.errors[0].message
 
-    def test_wasm_contains_module(self):
-        r = compile_ok("fn main() { let x = 1 }", Target.WASM)
-        assert "(module" in r.wasm_src
+    @pytest.mark.parametrize("existing_output", [False, True])
+    def test_cli_does_not_write_wat_on_failure(self, tmp_path, capsys, existing_output):
+        from lateralus_lang.__main__ import main
 
-    def test_wasm_src_field_populated(self):
-        r = compile_ok("fn main() { let x = 1 }", Target.WASM)
-        assert r.wasm_src is not None
-        assert r.python_src is None
+        source = tmp_path / "input.ltl"
+        source.write_text("fn main() { let x = 42 }", encoding="utf-8")
+        output = tmp_path / "output.wat"
+        if existing_output:
+            output.write_text("(module)", encoding="utf-8")
+
+        assert main(["wasm", str(source), "-o", str(output)]) == 1
+        captured = capsys.readouterr()
+        assert "WebAssembly is not implemented" in captured.err
+        assert not captured.out
+        if existing_output:
+            assert output.read_text(encoding="utf-8") == "(module)"
+        else:
+            assert not output.exists()
 
 
 # ===========================================================================
@@ -335,10 +346,6 @@ class TestV19Showcase:
         r = compile_ok(showcase_src, Target.JAVASCRIPT)
         assert len(r.js_src) > 100
 
-    def test_v19_showcase_wasm(self, showcase_src):
-        r = compile_ok(showcase_src, Target.WASM)
-        assert r.wasm_src is not None
-
     def test_v19_showcase_c(self, showcase_src):
         r = compile_ok(showcase_src, Target.C)
         assert len(r.c_src) > 100
@@ -354,8 +361,8 @@ class TestCompileResult:
         assert hasattr(r, "js_src")
 
     def test_result_has_wasm_src(self):
-        r = compile_ok("fn main() { let x = 1 }", Target.WASM)
-        assert hasattr(r, "wasm_src")
+        r = compile_ok("fn main() { let x = 1 }", Target.CHECK)
+        assert r.wasm_src is None
 
     def test_python_target_no_js(self):
         r = compile_ok("let x = 1", Target.PYTHON)
