@@ -1,0 +1,1 @@
+- **$25** — Python-to-Lateralus port: `examples/ports/kaprekar_numbers/` (`1..200000`, outputs `28 / 187110 / 371180016`, Python `0.752s` vs compiled C `0.013s`)
