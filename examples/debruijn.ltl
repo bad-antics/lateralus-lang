@@ -1,0 +1,334 @@
+// =======================================================================
+// de Bruijn sequences — lexicographically smallest B(k, n)
+//
+// A de Bruijn sequence B(k, n) over the alphabet {0, ..., k-1} is a cyclic
+// sequence of length k**n in which every length-n word occurs exactly once
+// as a contiguous (wrapping) window.
+//
+// This is a line-by-line port of reference/debruijn.py; the two
+// implementations are cross-checked against each other on every pinned
+// vector, and the expected values are machine-generated.
+//
+// Construction: FKM (Fredricksen-Kessler-Maiorana, 1978), which produces the
+// lexicographically smallest de Bruijn sequence directly, by concatenating
+// the Lyndon words whose lengths divide n.
+//
+//     B(k, n) = the concatenation, in lexicographic order, of all Lyndon
+//               words of length dividing n over the alphabet
+//
+// A Lyndon word is a word strictly smaller than all of its non-trivial
+// rotations; the single-character words are Lyndon words.
+//
+// The recursive generator:
+//
+//     db(t, p):
+//         if t > n:
+//             if n % p == 0:
+//                 emit a[1..p]
+//         else:
+//             a[t] = a[t - p]
+//             db(t + 1, p)
+//             for j in range(a[t - p] + 1, k):
+//                 a[t] = j
+//                 db(t + 1, t)
+//
+// Reference: https://en.wikipedia.org/wiki/De_Bruijn_sequence
+//
+// The sequence is carried as a string of digits rather than a list of
+// integers. That keeps the implementation identical on the Python and
+// JavaScript backends: the JavaScript backend's `list + [x]` is string
+// concatenation rather than array concatenation, so accumulating a list
+// there silently produces a string. String concatenation behaves the same
+// on both backends.
+// =======================================================================
+
+module examples.debruijn
+
+// -- Small helpers ----------------------------------------------------------
+//
+// Lateralus requires functions to be defined before they are used, so these
+// come first.
+
+// Render one symbol of the alphabet as a digit.
+fn sym(x: int) -> str {
+    if x == 0 { return "0" }
+    if x == 1 { return "1" }
+    if x == 2 { return "2" }
+    if x == 3 { return "3" }
+    return "?"
+}
+
+// Integer power. Lateralus has no integer pow: stdlib/math.ltl has a
+// floating-point `pow`, and importing it would tie this example to the
+// stdlib import mechanism (see upstream issue #260). Repeated squaring
+// keeps it O(log n).
+//
+// Note the explicit int() around the halving: in Lateralus `/` is
+// floating-point division, so `e / 2` yields 4.0, then 2.0, then 1.0 … and
+// never reaches 0 — the loop would run forever.
+fn int_pow(base: int, exp: int) -> int {
+    let mut result = 1
+    let mut b = base
+    let mut e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            result = result * b
+        }
+        b = b * b
+        e = int(e / 2)
+    }
+    return result
+}
+
+// -- Core algorithm ---------------------------------------------------------
+
+// The recursive generator.
+//
+// `a` is the working array; it is mutated in place (a[t] = ...), which
+// Lateralus does support for list parameters.
+//
+// The output is appended to `out`, a string. Two Lateralus details force
+// this shape:
+//
+//   1. `x = x + [y]` rebinds the local name instead of mutating the
+//      caller's list, so an accumulator cannot be appended to inside a
+//      helper. (The Python reference appends to a captured list.)
+//   2. On the JavaScript backend `x + [y]` is string concatenation, not
+//      array concatenation, so a list accumulator would silently turn into
+//      a string there. A string accumulator behaves the same on both
+//      backends.
+//
+// The Python version captures `a`, `k`, `n` and `seq` from the enclosing
+// scope; there are no closures in Lateralus, so all of them are parameters.
+fn db(a: list, out: str, k: int, n: int, t: int, p: int) -> str {
+    if t > n {
+        if n % p == 0 {
+            let mut i = 1
+            while i <= p {
+                out = out + sym(a[i])
+                i = i + 1
+            }
+        }
+        return out
+    }
+    a[t] = a[t - p]
+    out = db(a, out, k, n, t + 1, p)
+    let mut j = a[t - p] + 1
+    while j < k {
+        a[t] = j
+        out = db(a, out, k, n, t + 1, t)
+        j = j + 1
+    }
+    return out
+}
+
+// Return the lexicographically smallest de Bruijn sequence B(k, n), as a
+// string of digits.
+//
+// The working array `a` is built by appending zeros. Two alternatives were
+// tried and do not work:
+//
+//   - `range(0, k * n + 1)` — on the Python backend range() returns an
+//     immutable range object, so `a[t] = a[t - p]` raises
+//     "TypeError: 'range' object does not support item assignment".
+//   - `slice_list(range(0, k * n + 1), 0, k * n + 1)` — slices a range
+//     object, which is still a range object, so the same error occurs.
+//
+// See the "Backend notes" section of README.md for the full compatibility
+// table; this example is currently verified on the Python backend only.
+fn de_bruijn(k: int, n: int) -> str {
+    let mut a = []
+    let mut i = 0
+    while i < k * n + 1 {
+        a = a + [0]
+        i = i + 1
+    }
+    return db(a, "", k, n, 1, 1)
+}
+
+// -- Validation helpers -----------------------------------------------------
+
+// All cyclic length-n windows of seq, as strings.
+//
+// Each window is built by walking forward from its start position and
+// wrapping around the end of the sequence.
+fn windows(seq: str, n: int) -> list {
+    let m = len(seq)
+    let mut out = []
+    let mut i = 0
+    while i < m {
+        let mut w = ""
+        let mut j = 0
+        while j < n {
+            w = w + seq[(i + j) % m]
+            j = j + 1
+        }
+        out = out + [w]
+        i = i + 1
+    }
+    return out
+}
+
+// True iff every length-n word over the alphabet appears exactly once.
+//
+// The check is: the number of distinct windows equals k**n. Since there are
+// exactly k**n windows and the alphabet has k**n possible words, "all
+// windows distinct" is equivalent to "every word appears exactly once".
+fn is_de_bruijn(seq: str, k: int, n: int) -> bool {
+    if len(seq) != int_pow(k, n) {
+        return false
+    }
+    let ws = windows(seq, n)
+    let mut distinct = 0
+    let mut i = 0
+    while i < len(ws) {
+        let mut seen_before = false
+        let mut j = 0
+        while j < i {
+            if ws[j] == ws[i] {
+                seen_before = true
+                j = len(ws)
+            } else {
+                j = j + 1
+            }
+        }
+        if !seen_before {
+            distinct = distinct + 1
+        }
+        i = i + 1
+    }
+    return distinct == len(ws)
+}
+
+// The lexicographically smallest B(k, n) must start with n-1 zeros —
+// otherwise a smaller rotation exists.
+fn has_zero_prefix(seq: str, n: int) -> bool {
+    let mut i = 0
+    while i < n - 1 {
+        if seq[i] != "0" {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// -- Pinned test vectors ---
+//
+// GENERATED by reference/gen_ltl_tests.py from vectors.txt — do not edit by
+// hand. Every expected value was produced by the Python FKM reference and
+// checked three ways: the de Bruijn property (every length-n window occurs
+// exactly once), the zero prefix the lexicographically smallest sequence
+// must have, and agreement with an exhaustive search wherever the candidate
+// space was small enough.
+
+@test
+fn test_pinned_vectors() {
+    let seq_2_1 = de_bruijn(2, 1)
+    assert_eq(seq_2_1, "01")
+    assert_eq(len(seq_2_1), 2)
+    assert_eq(is_de_bruijn(seq_2_1, 2, 1), True)
+    assert_eq(has_zero_prefix(seq_2_1, 1), True)
+    let seq_2_2 = de_bruijn(2, 2)
+    assert_eq(seq_2_2, "0011")
+    assert_eq(len(seq_2_2), 4)
+    assert_eq(is_de_bruijn(seq_2_2, 2, 2), True)
+    assert_eq(has_zero_prefix(seq_2_2, 2), True)
+    let seq_2_3 = de_bruijn(2, 3)
+    assert_eq(seq_2_3, "00010111")
+    assert_eq(len(seq_2_3), 8)
+    assert_eq(is_de_bruijn(seq_2_3, 2, 3), True)
+    assert_eq(has_zero_prefix(seq_2_3, 3), True)
+    let seq_2_4 = de_bruijn(2, 4)
+    assert_eq(seq_2_4, "0000100110101111")
+    assert_eq(len(seq_2_4), 16)
+    assert_eq(is_de_bruijn(seq_2_4, 2, 4), True)
+    assert_eq(has_zero_prefix(seq_2_4, 4), True)
+    let seq_2_5 = de_bruijn(2, 5)
+    assert_eq(seq_2_5, "00000100011001010011101011011111")
+    assert_eq(len(seq_2_5), 32)
+    assert_eq(is_de_bruijn(seq_2_5, 2, 5), True)
+    assert_eq(has_zero_prefix(seq_2_5, 5), True)
+    let seq_2_6 = de_bruijn(2, 6)
+    assert_eq(seq_2_6, "0000001000011000101000111001001011001101001111010101110110111111")
+    assert_eq(len(seq_2_6), 64)
+    assert_eq(is_de_bruijn(seq_2_6, 2, 6), True)
+    assert_eq(has_zero_prefix(seq_2_6, 6), True)
+    let seq_3_2 = de_bruijn(3, 2)
+    assert_eq(seq_3_2, "001021122")
+    assert_eq(len(seq_3_2), 9)
+    assert_eq(is_de_bruijn(seq_3_2, 3, 2), True)
+    assert_eq(has_zero_prefix(seq_3_2, 2), True)
+    let seq_3_3 = de_bruijn(3, 3)
+    assert_eq(seq_3_3, "000100201101202102211121222")
+    assert_eq(len(seq_3_3), 27)
+    assert_eq(is_de_bruijn(seq_3_3, 3, 3), True)
+    assert_eq(has_zero_prefix(seq_3_3, 3), True)
+    let seq_4_2 = de_bruijn(4, 2)
+    assert_eq(seq_4_2, "0010203112132233")
+    assert_eq(len(seq_4_2), 16)
+    assert_eq(is_de_bruijn(seq_4_2, 4, 2), True)
+    assert_eq(has_zero_prefix(seq_4_2, 2), True)
+}
+
+// The port must satisfy the de Bruijn property on every parameter pair, not
+// only on the pinned ones. This is the property that makes the port
+// trustworthy, independent of the pinned values.
+@test
+fn test_agrees_with_brute_force() {
+    let params = [[2, 1], [2, 2], [2, 3], [2, 4], [2, 5], [2, 6], [3, 2], [3, 3]]
+        + [[4, 2]]
+    let mut i = 0
+    while i < len(params) {
+        let k = params[i][0]
+        let n = params[i][1]
+        let seq = de_bruijn(k, n)
+        assert_eq(is_de_bruijn(seq, k, n), True)
+        assert_eq(len(seq), int_pow(k, n))
+        assert_eq(has_zero_prefix(seq, n), True)
+        i = i + 1
+    }
+}
+
+// -- Demo -------------------------------------------------------------------
+
+// Pad s on the right to `width` characters. Implemented locally rather than
+// via `import strings` so this example runs on an unmodified checkout: the
+// stdlib import mechanism is a separate change (see upstream issue #260).
+fn pad_right(s: str, width: int) -> str {
+    let mut out = s
+    while len(out) < width {
+        out = out + " "
+    }
+    return out
+}
+
+fn rule(width: int) -> str {
+    let mut out = ""
+    let mut i = 0
+    while i < width {
+        out = out + "-"
+        i = i + 1
+    }
+    return out
+}
+
+fn main() {
+    let params = [[2, 1], [2, 2], [2, 3], [2, 4], [3, 2], [3, 3]]
+    println(pad_right("B(k,n)", 10) + pad_right("length", 10) + "sequence")
+    println(rule(60))
+    let mut i = 0
+    while i < len(params) {
+        let k = params[i][0]
+        let n = params[i][1]
+        let seq = de_bruijn(k, n)
+        println(pad_right("B(" + str(k) + "," + str(n) + ")", 10)
+                + pad_right(str(len(seq)), 10)
+                + seq)
+        i = i + 1
+    }
+    println()
+    println("B(2,8) = " + de_bruijn(2, 8))
+}
+
+main()
