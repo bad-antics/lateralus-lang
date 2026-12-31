@@ -349,7 +349,7 @@ def main():
         if p.is_file() and p.suffix == ".ltl":
             files.append(p)
         elif p.is_dir():
-            files.extend(sorted(p.rglob("*.ltl")))
+            files.extend(sorted(path for path in p.rglob("*.ltl") if path.is_file()))
 
     if not files:
         print("No .ltl files found.")
