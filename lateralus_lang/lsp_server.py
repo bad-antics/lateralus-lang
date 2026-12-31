@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -27,6 +29,101 @@ except Exception:          # pragma: no cover – graceful degradation
     _HAS_COMPILER = False
 
 log = logging.getLogger("lateralus-lsp")
+
+
+# --- Stdlib hover index (signatures + first docstring line) ----------------
+
+_RE_STDLIB_FN = re.compile(r"pub\s+fn\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*(\S+))?")
+_RE_STDLIB_FN_OPEN = re.compile(r"pub\s+fn\s+(\w+)\s*\(([^)]*)$")
+_RE_DOC_LINE = re.compile(r"^\s*///\s?(.*)$")
+
+# fn name -> list of {"mod", "sig", "doc"} (a bare name may exist in several stdlib modules)
+_STDLIB_HOVER: dict[str, list] = {}
+_STDLIB_HOVER_LOADED = False
+
+
+def _find_stdlib_dir() -> Optional[Path]:
+    """Locate the stdlib directory (repo layout, installed package, env)."""
+    candidates = []
+    here = Path(__file__).resolve()
+    candidates.append(here.parent.parent / "stdlib")   # repo layout
+    try:
+        import lateralus_lang
+        candidates.append(Path(lateralus_lang.__file__).resolve().parent.parent / "stdlib")
+    except Exception:
+        pass
+    env_dir = os.environ.get("LATERALUS_STDLIB")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return None
+
+
+def _load_stdlib_hover() -> None:
+    """Index every `pub fn` in stdlib/*.ltl with its signature + first doc line."""
+    global _STDLIB_HOVER, _STDLIB_HOVER_LOADED
+    if _STDLIB_HOVER_LOADED:
+        return
+    _STDLIB_HOVER_LOADED = True
+    stdlib_dir = _find_stdlib_dir()
+    if stdlib_dir is None:
+        log.warning("lsp: stdlib directory not found, stdlib hover disabled")
+        return
+    for path in sorted(stdlib_dir.glob("*.ltl")):
+        mod = path.stem
+        lines = []
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        pending_docs: list[str] = []
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            dm = _RE_DOC_LINE.match(line)
+            if dm:
+                pending_docs.append(dm.group(1).strip())
+                i += 1
+                continue
+            fm = _RE_STDLIB_FN.search(line)
+            if not fm and "pub fn" in line:
+                fm = _RE_STDLIB_FN_OPEN.search(line)   # multi-line signature
+            if fm:
+                name = fm.group(1)
+                params = fm.group(2).strip()
+                ret = fm.group(3) if fm.lastindex and fm.lastindex >= 3 else None
+                # Signatures may span several lines: keep joining until ')' closes.
+                if ")" not in line:
+                    j = i + 1
+                    while j < len(lines) and ")" not in lines[j] and j - i <= 8:
+                        params += " " + lines[j].strip()
+                        j += 1
+                    if j < len(lines):
+                        # only the part before ')' belongs to the params
+                        head = lines[j].split(")", 1)[0]
+                        params += " " + head.strip()
+                        tail = lines[j].rsplit(")", 1)
+                        if len(tail) == 2:
+                            rm = re.search(r"->\s*(\S+)", tail[1])
+                            if rm:
+                                ret = rm.group(1)
+                params = re.sub(r"\s+", " ", params).strip()
+                sig = f"pub fn {name}({params})"
+                if ret:
+                    sig += f" -> {ret}"
+                _STDLIB_HOVER.setdefault(name, []).append({
+                    "mod": mod,
+                    "sig": sig,
+                    "doc": pending_docs[0] if pending_docs else "",
+                })
+            pending_docs = []
+            i += 1
+    log.debug("lsp: indexed %d stdlib function names from %s", len(_STDLIB_HOVER), stdlib_dir)
+
+
+_load_stdlib_hover()
 
 
 # --- JSON-RPC Protocol ------------------------------------------------
@@ -438,6 +535,25 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": keyword_docs[word],
+            },
+        }
+
+    # Stdlib functions: signature + first docstring line (indexed at startup)
+    if word in _STDLIB_HOVER:
+        entries = _STDLIB_HOVER[word]
+        blocks = []
+        for e in entries:
+            sig_block = f"```lateralus\n{e['sig']}\n```"
+            if e["doc"]:
+                sig_block += f"\n\n{e['doc']}"
+            blocks.append(sig_block)
+        value = "\n\n---\n\n".join(blocks)
+        if len(entries) > 1:
+            value = ("_found in {} stdlib modules:_\n\n".format(len(entries)) + value)
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": value,
             },
         }
 

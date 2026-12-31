@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import statistics
 import subprocess
@@ -22,11 +23,12 @@ RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
 BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+STDLIB_BENCHMARKS = ["xxhash64", "lz4", "chacha20", "aho_corasick", "radix_sort_u32"]
 
 
-def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
+def time_cmd(cmd: list[str], *, timeout: float = 120.0, env=None) -> tuple[float, str]:
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     elapsed = time.perf_counter() - t0
     if proc.returncode != 0:
         raise RuntimeError(
@@ -61,15 +63,15 @@ def build_c99(bench: str) -> Path:
     return bin_out
 
 
-def measure(cmd: list[str], *, warmup: int, iters: int) -> dict:
+def measure(cmd: list[str], *, warmup: int, iters: int, env=None) -> dict:
     # Warmup
     for _ in range(warmup):
-        time_cmd(cmd)
+        time_cmd(cmd, env=env)
     # Measured
     samples = []
     output = ""
     for _ in range(iters):
-        t, out = time_cmd(cmd)
+        t, out = time_cmd(cmd, env=env)
         samples.append(t)
         output = out
     return {
@@ -90,15 +92,30 @@ def main() -> int:
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--filter", default=None, help="comma-separated bench names")
+    ap.add_argument("--stdlib", action="store_true",
+                    help="run the five stdlib micro-benchmarks (stdlib_results.*)")
     ap.add_argument("--backends", default="lateralus,lateralus-c99,python,node")
-    ap.add_argument("--json", default=str(RESULTS / "results.json"))
+    ap.add_argument("--json", default=None)
     args = ap.parse_args()
 
+    if args.stdlib:
+        selected = STDLIB_BENCHMARKS
+    else:
+        selected = args.filter.split(",") if args.filter else BENCHMARKS
+
+    stdlib_mode = any(b in STDLIB_BENCHMARKS for b in selected)
+    json_path = Path(args.json or str(RESULTS / ("stdlib_results.json" if stdlib_mode else "results.json")))
+    md_path = json_path.with_name("stdlib_results.md" if stdlib_mode else "results.md")
+
     RESULTS.mkdir(parents=True, exist_ok=True)
-    selected = args.filter.split(",") if args.filter else BENCHMARKS
     backends = args.backends.split(",")
 
     # Sanity
+    if stdlib_mode and "lateralus-c99" in backends:
+        # The combined stdlib.ltl binds the codec/crypto modules; the C99
+        # backend cannot compile python-module imports.
+        print("skipping lateralus-c99 for stdlib benchmarks (python-module imports)")
+        backends.remove("lateralus-c99")
     if "node" in backends and not have("node"):
         print("skipping node (not installed)")
         backends.remove("node")
@@ -131,8 +148,17 @@ def main() -> int:
         print(f"\n=== {bench} ===")
         results["benchmarks"][bench] = {}
         for b in backends:
+            env = None
             if b == "lateralus":
-                cmd = [sys.executable, "-m", "lateralus_lang", "run", str(SRC / f"{bench}.ltl")]
+                if stdlib_mode:
+                    # Combined source file, dispatch via LTL_BENCH env var;
+                    # benchmarks/ must be on PYTHONPATH for the module shims.
+                    cmd = [sys.executable, "-m", "lateralus_lang", "run", str(SRC / "stdlib.ltl")]
+                    env = dict(os.environ)
+                    env["LTL_BENCH"] = bench
+                    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+                else:
+                    cmd = [sys.executable, "-m", "lateralus_lang", "run", str(SRC / f"{bench}.ltl")]
             elif b == "lateralus-c99":
                 if bench not in c99_bins:
                     print(f"  {b:14s} skipped (C99 build failed)")
@@ -146,7 +172,7 @@ def main() -> int:
             else:
                 continue
             try:
-                r = measure(cmd, warmup=args.warmup, iters=args.iters)
+                r = measure(cmd, warmup=args.warmup, iters=args.iters, env=env)
                 print(f"  {b:14s} min={r['min']:.4f}s median={r['median']:.4f}s  out={r['output'][:40]}")
                 results["benchmarks"][bench][b] = r
             except Exception as e:
@@ -162,7 +188,8 @@ def main() -> int:
         print(f"  {bench:14s} {status}  {outs}")
 
     # Markdown table
-    md_lines = ["# Lateralus Benchmark Results\n"]
+    title = "Lateralus Stdlib Benchmark Results" if stdlib_mode else "Lateralus Benchmark Results"
+    md_lines = [f"# {title}\n"]
     md_lines.append(f"Python {results['meta']['python']} · Node {results['meta']['node']} · gcc -O2 · {args.iters} iters + {args.warmup} warmup\n")
     md_lines.append("| Benchmark | Lateralus C99 (s) | Lateralus interp (s) | Python (s) | Node (s) | Output |")
     md_lines.append("|-----------|-------------------|----------------------|------------|----------|--------|")
@@ -178,9 +205,9 @@ def main() -> int:
             f"{cell('python')} | {cell('node')} | `{out}` |"
         )
 
-    Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
-    print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+    json_path.write_text(json.dumps(results, indent=2))
+    md_path.write_text("\n".join(md_lines) + "\n")
+    print(f"\nWrote {json_path} and {md_path}")
     return 0
 
 
