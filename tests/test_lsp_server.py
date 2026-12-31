@@ -1,17 +1,24 @@
 """
 Tests for the LATERALUS LSP server.
 """
+from pathlib import Path
+
 from lateralus_lang.lsp_server import (
     DocumentManager,
     LateralusLSP,
+    StdlibIndex,
     TextDocument,
+    build_stdlib_index,
     collect_diagnostics,
+    find_stdlib_dir,
     get_completions,
     get_definition,
     get_document_symbols,
     get_hover,
     get_references,
     get_signature_help,
+    parse_stdlib_file,
+    parse_stdlib_source,
 )
 
 
@@ -535,3 +542,414 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+# --- Stdlib Signature Parser & Hover ----------------------------------
+
+
+class TestStdlibSignatureParser:
+    """Unit tests for parsing stdlib/*.ltl signatures and doc lines."""
+
+    def test_real_stdlib_index_populated(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None and stdlib_dir.is_dir()
+
+        index = build_stdlib_index(stdlib_dir)
+        assert len(index) > 1000
+        assert len(index.modules) > 100
+
+        for fn in index.by_qualified.values():
+            assert fn.signature.count("(") == fn.signature.count(")")
+            assert "\n" not in fn.signature
+            assert "\n" not in fn.doc
+
+    def test_real_multiline_signature_and_first_doc_line(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None
+
+        funcs = parse_stdlib_file(stdlib_dir / "chacha20.ltl", stdlib_dir)
+        by_name = {f.name: f for f in funcs}
+
+        # Public functions are indexed; private helpers are skipped
+        assert "block" in by_name
+        assert "xor" in by_name
+        assert "quarter_round" not in by_name
+        assert "u32" not in by_name
+
+        xor_fn = by_name["xor"]
+        assert xor_fn.module == "chacha20"
+        assert xor_fn.signature == (
+            "pub fn xor(key: list, nonce: list, initial_counter: int, data: list) -> list"
+        )
+        # Only the first docstring line of the 3-line /// comment is kept
+        assert xor_fn.doc == "Encrypt or decrypt (same op, XOR is its own inverse)."
+
+    def test_real_amqp_multiline_and_double_slash_doc(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None
+
+        funcs = parse_stdlib_file(stdlib_dir / "amqp.ltl", stdlib_dir)
+        by_name = {f.name: f for f in funcs}
+
+        pub_frames = by_name["publish_frames"]
+        assert pub_frames.signature == (
+            "pub fn publish_frames(channel: int, exchange: str, routing_key: str, "
+            "mandatory: bool, immediate: bool, body: list) -> list"
+        )
+        assert pub_frames.doc == "Build a full publish triple of frames for one body payload."
+
+        short_str = by_name["enc_short_str"]
+        assert short_str.signature == "pub fn enc_short_str(s: str) -> list"
+        assert short_str.doc == "Short string: 1-byte length + bytes."
+
+        # Single-line function body stops before '{'
+        enc_u8 = by_name["enc_u8"]
+        assert enc_u8.signature == "pub fn enc_u8(v: int) -> list"
+
+    def test_real_generic_signatures(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None
+
+        val_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "validation.ltl", stdlib_dir)
+        }
+        custom = val_funcs["customValidator"]
+        assert custom.signature == (
+            "fn customValidator<T>(self, validatorFn: fn(any) -> Result<Boolean, Error>) "
+            "-> Validator"
+        )
+
+        tz_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "time" / "tz.ltl", stdlib_dir)
+        }
+        load_fn = tz_funcs["load"]
+        assert load_fn.module == "time.tz"
+        assert load_fn.signature == "pub fn load(name: String) -> Result<Tz, TzError>"
+        assert load_fn.doc == 'Load a zone by IANA name, e.g. "America/Los_Angeles".'
+
+    def test_real_default_args_and_dash_comments(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None
+
+        json_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "json.ltl", stdlib_dir)
+        }
+        pretty = json_funcs["pretty"]
+        assert pretty.signature == "fn pretty(value: any, indent: int = 2) -> str"
+        assert pretty.doc == "Convert to pretty-printed JSON"
+
+        net_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "network.ltl", stdlib_dir)
+        }
+        http_get = net_funcs["http_get"]
+        assert http_get.signature == (
+            "fn http_get(url: str, headers: dict = {}, timeout: float = 30.0) -> Response"
+        )
+        assert http_get.doc == "Perform an HTTP GET request"
+
+    def test_real_block_comment_and_body_docstring(self):
+        stdlib_dir = find_stdlib_dir()
+        assert stdlib_dir is not None
+
+        # bitpack.ltl uses /** ... */ block comments and ends with a truncated line
+        bitpack_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "bitpack.ltl", stdlib_dir)
+        }
+        pack_i8 = bitpack_funcs["packInt8"]
+        assert pack_i8.signature == "fn packInt8(value: Int8) -> [UInt8]"
+        assert pack_i8.doc == "Packs an integer into a byte array."
+        assert "unpackInt8" not in bitpack_funcs
+
+        # compress.ltl uses body triple-quoted docstrings
+        comp_funcs = {
+            f.name: f
+            for f in parse_stdlib_file(stdlib_dir / "compress.ltl", stdlib_dir)
+        }
+        comp = comp_funcs["compress"]
+        assert comp.signature == "fn compress(data: list[str]) -> list[byte]"
+        assert comp.doc == "Compresses input data using Run-Length Encoding (RLE)."
+
+    def test_synthetic_generics_where_defaults_and_visibility(self):
+        source = '''
+// Section header separated by blank line (must not attach to fn)
+
+/// Sort items using a key extractor.
+/// Second line of doc comment should not be included.
+@inline
+pub fn sort_by<T, K: Comparable>(
+    items: list<T>,
+    key: fn(T) -> K,
+    sep: str = "  ",
+    opts: dict = {},
+) -> list<T>
+    where T: Clone
+{
+    fn inner_helper(x: int) -> int {
+        return x
+    }
+    return items
+}
+
+fn private_helper(x: int) -> int {
+    return x + 1
+}
+'''
+        funcs = parse_stdlib_source(source, "sample")
+        assert len(funcs) == 1
+        fn = funcs[0]
+        assert fn.name == "sort_by"
+        assert fn.module == "sample"
+        assert fn.signature == (
+            'pub fn sort_by<T, K: Comparable>(items: list<T>, key: fn(T) -> K, '
+            'sep: str = "  ", opts: dict = {}) -> list<T> where T: Clone'
+        )
+        assert fn.doc == "Sort items using a key extractor."
+
+    def test_build_index_missing_directory(self, tmp_path: Path):
+        index = build_stdlib_index(tmp_path / "does_not_exist")
+        assert isinstance(index, StdlibIndex)
+        assert len(index) == 0
+
+
+class TestStdlibHover:
+    """Unit tests for stdlib hover resolution."""
+
+    def test_plain_stdlib_function_hover(self):
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, "let h = hash64(buf, 0)")
+        hover = get_hover(doc, 0, 10)
+        assert hover is not None
+        val = hover["contents"]["value"]
+        assert "```lateralus\npub fn hash64(buf: list, seed: int) -> int\n```" in val
+        assert "Hash a raw byte list with optional 64-bit seed." in val
+        assert "stdlib.xxhash" in val
+
+    def test_module_qualified_hover_forms(self):
+        src = "\n".join([
+            "let c = chacha20.xor(key, nonce, 1, data)",
+            "let g = stdlib.math.gcd(48, 18)",
+            "let h = xxhash::hash64(data, 0)",
+            'let z = time.tz.load("UTC")',
+            'let m = regex.match("[a-z]+", "abc")',
+            "let s = math.sqrt(9.0)",
+        ])
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, src)
+
+        h_xor = get_hover(doc, 0, 18)
+        assert h_xor is not None
+        assert "pub fn xor(key: list, nonce: list, initial_counter: int, data: list) -> list" in (
+            h_xor["contents"]["value"]
+        )
+        assert "Encrypt or decrypt (same op, XOR is its own inverse)." in h_xor["contents"]["value"]
+
+        h_gcd = get_hover(doc, 1, 21)
+        assert h_gcd is not None
+        assert "pub fn gcd(a: int, b: int) -> int" in h_gcd["contents"]["value"]
+
+        h_hash = get_hover(doc, 2, 18)
+        assert h_hash is not None
+        assert "pub fn hash64(buf: list, seed: int) -> int" in h_hash["contents"]["value"]
+
+        h_tz = get_hover(doc, 3, 17)
+        assert h_tz is not None
+        assert "pub fn load(name: String) -> Result<Tz, TzError>" in h_tz["contents"]["value"]
+        assert 'Load a zone by IANA name, e.g. "America/Los_Angeles".' in h_tz["contents"]["value"]
+
+        # Qualified keyword collision resolves to stdlib.regex.match
+        h_match = get_hover(doc, 4, 15)
+        assert h_match is not None
+        assert "pub fn match(pattern: str, text: str) -> map" in h_match["contents"]["value"]
+
+        # Qualified builtin collision resolves to stdlib.math.sqrt
+        h_sqrt = get_hover(doc, 5, 14)
+        assert h_sqrt is not None
+        assert "pub fn sqrt(x: float) -> float" in h_sqrt["contents"]["value"]
+
+    def test_import_alias_and_disambiguation(self):
+        src = "\n".join([
+            "import stdlib.xxhash as xh",
+            "import json",
+            "from stdlib.math import gcd as gcf",
+            "let h = xh.hash64(data, 0)",
+            'let v = parse("{}")',
+            "let g = gcf(12, 8)",
+        ])
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, src)
+
+        h_alias = get_hover(doc, 3, 12)
+        assert h_alias is not None
+        assert "pub fn hash64(buf: list, seed: int) -> int" in h_alias["contents"]["value"]
+
+        # 'parse' exists in several modules; 'import json' disambiguates it to stdlib.json
+        h_parse = get_hover(doc, 4, 10)
+        assert h_parse is not None
+        assert "fn parse(text: str) -> any" in h_parse["contents"]["value"]
+        assert "Parse a JSON string into a LATERALUS value" in h_parse["contents"]["value"]
+        assert "stdlib.json" in h_parse["contents"]["value"]
+
+        h_gcf = get_hover(doc, 5, 9)
+        assert h_gcf is not None
+        assert "pub fn gcd(a: int, b: int) -> int" in h_gcf["contents"]["value"]
+
+    def test_flattened_prefixed_stdlib_call(self):
+        doc = TextDocument(
+            "file:///t.ltl",
+            "lateralus",
+            1,
+            'let ac = aho_corasick_build(["he", "she"])',
+        )
+        hover = get_hover(doc, 0, 15)
+        assert hover is not None
+        assert "pub fn build(patterns: list) -> dict" in hover["contents"]["value"]
+        assert "stdlib.aho_corasick" in hover["contents"]["value"]
+
+    def test_non_stdlib_symbols_unchanged(self):
+        src = "\n".join([
+            "println(42)",
+            "match x { _ => 0 }",
+            "let u = my_obj.parse()",
+            "let z = xyz123",
+        ])
+        doc = TextDocument("file:///t.ltl", "lateralus", 1, src)
+
+        h_builtin = get_hover(doc, 0, 2)
+        assert h_builtin is not None
+        assert "fn println(value: any)" in h_builtin["contents"]["value"]
+        assert "Print a value followed by newline" in h_builtin["contents"]["value"]
+
+        h_kw = get_hover(doc, 1, 2)
+        assert h_kw is not None
+        assert "Pattern matching" in h_kw["contents"]["value"]
+
+        # Non-stdlib qualifier must not produce false-positive stdlib hover
+        assert get_hover(doc, 2, 16) is None
+        assert get_hover(doc, 3, 10) is None
+
+
+class TestStdlibHoverEndToEnd:
+    """End-to-end LSP hover checks against a live LateralusLSP instance."""
+
+    def test_lsp_end_to_end_stdlib_hover(self):
+        server = LateralusLSP()
+        assert len(server.stdlib_index) > 1000
+
+        init_resp = server.handle_message({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {},
+        })
+        assert init_resp is not None
+        assert init_resp["result"]["capabilities"]["hoverProvider"] is True
+
+        sample_doc = "\n".join([
+            "import stdlib.chacha20",
+            "import stdlib.xxhash",
+            "from stdlib.json import pretty",
+            "",
+            "fn run(key: list, nonce: list, data: list) {",
+            "    let ct = chacha20.xor(key, nonce, 1, data)",
+            "    let digest = hash64(ct, 0)",
+            "    let out = pretty(digest, 2)",
+            "    println(out)",
+            "    let unknown_var = not_a_stdlib_fn(1)",
+            "}",
+        ])
+        server.handle_message({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///sample.ltl",
+                    "languageId": "lateralus",
+                    "version": 1,
+                    "text": sample_doc,
+                },
+            },
+        })
+
+        def hover_at(req_id: int, line: int, col: int):
+            return server.handle_message({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": {"uri": "file:///sample.ltl"},
+                    "position": {"line": line, "character": col},
+                },
+            })
+
+        # 1. Qualified multi-line stdlib function with multi-line /// doc
+        r_xor = hover_at(2, 5, 23)
+        assert r_xor is not None and r_xor["result"] is not None
+        xor_md = r_xor["result"]["contents"]["value"]
+        assert r_xor["result"]["contents"]["kind"] == "markdown"
+        assert "```lateralus\npub fn xor(key: list, nonce: list, initial_counter: int, data: list) -> list\n```" in xor_md
+        assert "Encrypt or decrypt (same op, XOR is its own inverse)." in xor_md
+
+        # 2. Plain stdlib function name with /// doc
+        r_hash = hover_at(3, 6, 18)
+        assert r_hash is not None and r_hash["result"] is not None
+        hash_md = r_hash["result"]["contents"]["value"]
+        assert "```lateralus\npub fn hash64(buf: list, seed: int) -> int\n```" in hash_md
+        assert "Hash a raw byte list with optional 64-bit seed." in hash_md
+
+        # 3. Imported legacy stdlib function with default arg and -- doc
+        r_pretty = hover_at(4, 7, 16)
+        assert r_pretty is not None and r_pretty["result"] is not None
+        pretty_md = r_pretty["result"]["contents"]["value"]
+        assert "```lateralus\nfn pretty(value: any, indent: int = 2) -> str\n```" in pretty_md
+        assert "Convert to pretty-printed JSON" in pretty_md
+
+        # 4. Builtin still works unchanged
+        r_println = hover_at(5, 8, 6)
+        assert r_println is not None and r_println["result"] is not None
+        assert "fn println(value: any)" in r_println["result"]["contents"]["value"]
+
+        # 5. Unknown identifier still returns None
+        r_unknown = hover_at(6, 9, 25)
+        assert r_unknown is not None and r_unknown["result"] is None
+
+    def test_lsp_startup_parses_custom_stdlib_dir(self, tmp_path: Path):
+        (tmp_path / "demo.ltl").write_text(
+            "/// Compute greeting message.\n"
+            "/// Extra details omitted from hover.\n"
+            "pub fn greet<T>(\n"
+            '    target: T,\n'
+            '    prefix: str = "hello",\n'
+            ") -> str {\n"
+            "    return prefix\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        server = LateralusLSP(stdlib_dir=tmp_path)
+        server.handle_message({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///custom.ltl",
+                    "languageId": "lateralus",
+                    "version": 1,
+                    "text": 'demo.greet("world")',
+                },
+            },
+        })
+        resp = server.handle_message({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": "file:///custom.ltl"},
+                "position": {"line": 0, "character": 6},
+            },
+        })
+        assert resp is not None and resp["result"] is not None
+        md = resp["result"]["contents"]["value"]
+        assert 'pub fn greet<T>(target: T, prefix: str = "hello") -> str' in md
+        assert "Compute greeting message." in md
+        assert "Extra details" not in md
