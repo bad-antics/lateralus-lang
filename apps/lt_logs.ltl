@@ -1,0 +1,1220 @@
+// apps/lt_logs.ltl — lt-logs-shipper (bounty $350)
+// =====================================================================
+// Reads log lines from stdin (logfmt, JSON, syslog RFC 5424 — detected
+// per line), filters them with a small DSL, batches matches into
+// 1-minute rollups, and emits the rollups as compressed JSON-lines
+// (gzip, stored DEFLATE blocks) or Parquet, optionally sealed with
+// ChaCha20-Poly1305.
+//
+// Filter DSL (terms joined by " AND " / " && ", optional "NOT " prefix):
+//   level=error            field equals
+//   level!=info            field not equals
+//   msg~=db.*timeout       field matches regex (subset, see rx_* below)
+//   re:timeout|refused     regex search over the whole line
+//   ac:timeout,refused     Aho-Corasick: any pattern occurs in the line
+//   timeout                bare substring of the whole line
+//
+// WHY THIS FILE EMBEDS ITS STDLIB PARTS
+// ------------------------------------
+// Every capability below is wired to an existing stdlib module, but
+// the modules cannot be imported today (verified against the compiler
+// in tree, 2026-12-27):
+//   * `import stdlib.logfmt` does not resolve: imported names are
+//     undefined at run time on the Python target.
+//   * char_at / bytes_of / regex_match — used by stdlib/logfmt.ltl,
+//     stdlib/parquet.ltl and stdlib/regex.ltl — are defined by
+//     neither code generator (NameError / link error).
+//   * There is no argv/stdin builtin. input() exists on the Python
+//     target only and is undefined on the C target, so configuration
+//     is the CONFIG block below instead of --filter/--key flags, and
+//     stdin is read with input() until EOF.
+//   * The lexer cannot tokenise a "{" string literal (parse error at
+//     EOF), so this file writes chr(123) where it means that brace.
+//   * The C backend cannot compile nested lists/dicts
+//     (`let a = [[1,2]]` fails in gcc), which logfmt/aho_corasick/
+//     chacha20/parquet all need. `lateralus c apps/lt_logs.ltl`
+//     therefore does NOT produce a working native binary yet; this
+//     file runs on the Python target (`lateralus run`). Do not claim
+//     otherwise until those backend gaps close.
+// So the needed parts of stdlib/logfmt.ltl, stdlib/json.ltl (flat
+// objects), stdlib/regex.ltl (subset engine), stdlib/aho_corasick.ltl,
+// stdlib/parquet.ltl (framing + Thrift-compact footer),
+// stdlib/chacha20.ltl and stdlib/poly1305.ltl are embedded below,
+// rewritten onto builtins that exist (slice/ord/chr/len/str/input).
+// tests/lt_logs_reference.py is the executable specification of the
+// same logic (full regex, raw binary output, real --key/--format
+// flags); tests/test_lt_logs.py proves both against the same cases.
+//
+// Binary output: there is no binary-stdout builtin either, so
+// jsonl.gz / parquet / sealed payloads are printed as lowercase hex.
+// The reference implementation emits the identical bytes raw.
+// =====================================================================
+
+// ---------- CONFIG (stands in for --filter/--format/--key) -----------
+let CONFIG_FILTER = ""              // e.g. "level=error AND ac:timeout,refused"
+let CONFIG_FORMAT = "jsonl.gz"      // "jsonl" | "jsonl.gz" | "parquet"
+let CONFIG_KEY_HEX = ""             // 64 hex chars = ChaCha20-Poly1305 key
+let CONFIG_NONCE_HEX = "000000000000000000000000"  // replace per run; see README
+
+// ---------- small helpers (char_at/bytes_of replacements) -------------
+
+fn ch(s: str, i: int) -> str {
+    if i < 0 || i >= len(s) { return "" }
+    return slice(s, i, i + 1)
+}
+
+fn starts_with(s: str, prefix: str) -> bool {
+    if len(prefix) > len(s) { return false }
+    return slice(s, 0, len(prefix)) == prefix
+}
+
+fn index_of(s: str, needle: str) -> int {
+    if len(needle) == 0 { return 0 }
+    let i = 0
+    while i + len(needle) <= len(s) {
+        if slice(s, i, i + len(needle)) == needle { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn contains_str(s: str, needle: str) -> bool {
+    return index_of(s, needle) >= 0
+}
+
+// Split on a literal separator (str_split is a builtin; this one also
+// keeps empty fields, which the DSL/syslog parsers rely on).
+fn split_on(s: str, sep: str) -> list {
+    let out = []
+    let start = 0
+    let i = 0
+    while i + len(sep) <= len(s) {
+        if slice(s, i, i + len(sep)) == sep {
+            out = out + [slice(s, start, i)]
+            i = i + len(sep)
+            start = i
+        } else {
+            i = i + 1
+        }
+    }
+    out = out + [slice(s, start, len(s))]
+    return out
+}
+
+fn parse_int(s: str) -> int {
+    let neg = false
+    let i = 0
+    if ch(s, 0) == "-" { neg = true; i = 1 }
+    let v = 0
+    let any = false
+    while i < len(s) {
+        let c = ord(ch(s, i))
+        if c < 48 || c > 57 { i = len(s) } else {
+            v = v * 10 + (c - 48)
+            any = true
+            i = i + 1
+        }
+    }
+    if any == false { return 0 }
+    if neg { return 0 - v }
+    return v
+}
+
+fn is_digit(c: str) -> bool {
+    let v = ord(c)
+    return v >= 48 && v <= 57
+}
+
+// ASCII byte list of a string (bytes_of replacement; log payloads and
+// JSON emitted here are ASCII after json_escape).
+fn bytes_of_str(s: str) -> list {
+    let out = []
+    let i = 0
+    while i < len(s) {
+        out = out + [ord(ch(s, i)) & 255]
+        i = i + 1
+    }
+    return out
+}
+
+fn hex_of_bytes(data: list) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i = 0
+    while i < len(data) {
+        let b = data[i] & 255
+        out = out + ch(digits, idiv(b, 16)) + ch(digits, b % 16)
+        i = i + 1
+    }
+    return out
+}
+
+fn hex_val(c: str) -> int {
+    let v = ord(c)
+    if v >= 48 && v <= 57 { return v - 48 }
+    if v >= 97 && v <= 102 { return v - 87 }
+    if v >= 65 && v <= 70 { return v - 55 }
+    return 0
+}
+
+fn bytes_of_hex(s: str) -> list {
+    let out = []
+    let i = 0
+    while i + 1 < len(s) {
+        out = out + [hex_val(ch(s, i)) * 16 + hex_val(ch(s, i + 1))]
+        i = i + 2
+    }
+    return out
+}
+
+fn json_escape(s: str) -> str {
+    let out = ""
+    let i = 0
+    while i < len(s) {
+        let c = ch(s, i)
+        if c == "\"" { out = out + "\\\"" }
+        else if c == "\\" { out = out + "\\\\" }
+        else if c == "\n" { out = out + "\\n" }
+        else if c == "\r" { out = out + "\\r" }
+        else if c == "\t" { out = out + "\\t" }
+        else if ord(c) < 32 || ord(c) > 126 {
+            out = out + "\\u00" + hex_of_bytes([ord(c) & 255])
+        } else {
+            out = out + c
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// Records are lists of [key, value] string pairs (no dicts: the C
+// backend has no map type, and pairs keep field order stable).
+fn field_get(fields: list, key: str) -> str {
+    let i = 0
+    while i < len(fields) {
+        if fields[i][0] == key { return fields[i][1] }
+        i = i + 1
+    }
+    return ""
+}
+
+fn field_has(fields: list, key: str) -> bool {
+    let i = 0
+    while i < len(fields) {
+        if fields[i][0] == key { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn fields_to_json(fields: list) -> str {
+    let out = chr(123)
+    let i = 0
+    while i < len(fields) {
+        if i > 0 { out = out + "," }
+        out = out + "\"" + json_escape(fields[i][0]) + "\":\""
+        out = out + json_escape(fields[i][1]) + "\""
+        i = i + 1
+    }
+    return out + "}"
+}
+
+// ---------- logfmt (stdlib/logfmt.ltl, char_at -> slice) --------------
+
+fn parse_logfmt(line: str) -> list {
+    let out = []
+    let n = len(line)
+    let i = 0
+    while i < n {
+        while i < n && ch(line, i) == " " { i = i + 1 }
+        if i >= n { return out }
+        let k_start = i
+        while i < n && ch(line, i) != "=" && ch(line, i) != " " { i = i + 1 }
+        let key = slice(line, k_start, i)
+        let value = ""
+        if i < n && ch(line, i) == "=" {
+            i = i + 1
+            if i < n && ch(line, i) == "\"" {
+                i = i + 1
+                let buf = ""
+                let scanning = true
+                while scanning && i < n {
+                    let c = ch(line, i)
+                    if c == "\\" && i + 1 < n {
+                        buf = buf + ch(line, i + 1)
+                        i = i + 2
+                    } else if c == "\"" {
+                        scanning = false
+                        i = i + 1
+                    } else {
+                        buf = buf + c
+                        i = i + 1
+                    }
+                }
+                value = buf
+            } else {
+                let v_start = i
+                while i < n && ch(line, i) != " " { i = i + 1 }
+                value = slice(line, v_start, i)
+            }
+        }
+        if len(key) > 0 { out = out + [[key, value]] }
+    }
+    return out
+}
+
+// ---------- JSON (stdlib/json.ltl is @python-backed; flat parser) -----
+// Parses a JSON object into [key, value] pairs. String values are
+// unescaped; numbers/bools/null keep their literal text; nested
+// objects/arrays are captured as their raw JSON text under the key.
+
+fn json_skip_ws(s: str, i: int) -> int {
+    while i < len(s) && (ch(s, i) == " " || ch(s, i) == "\t") { i = i + 1 }
+    return i
+}
+
+// Returns [value, next_index] for a JSON string starting at the quote.
+fn json_parse_string(s: str, i: int) -> list {
+    let buf = ""
+    i = i + 1
+    while i < len(s) && ch(s, i) != "\"" {
+        if ch(s, i) == "\\" && i + 1 < len(s) {
+            let esc = ch(s, i + 1)
+            if esc == "n" { buf = buf + "\n" }
+            else if esc == "t" { buf = buf + "\t" }
+            else if esc == "r" { buf = buf + "\r" }
+            else if esc == "u" && i + 5 < len(s) {
+                buf = buf + chr(parse_int_hex(slice(s, i + 2, i + 6)))
+                i = i + 4
+            } else { buf = buf + esc }
+            i = i + 2
+        } else {
+            buf = buf + ch(s, i)
+            i = i + 1
+        }
+    }
+    return [buf, i + 1]
+}
+
+fn parse_int_hex(s: str) -> int {
+    let v = 0
+    let i = 0
+    while i < len(s) {
+        v = v * 16 + hex_val(ch(s, i))
+        i = i + 1
+    }
+    return v
+}
+
+// Returns [raw_text, next_index] for any JSON value.
+fn json_parse_value(s: str, i: int) -> list {
+    i = json_skip_ws(s, i)
+    if ch(s, i) == "\"" { return json_parse_string(s, i) }
+    if ch(s, i) == chr(123) || ch(s, i) == "[" {
+        let start = i
+        let depth = 0
+        let in_str = false
+        while i < len(s) {
+            let c = ch(s, i)
+            if in_str {
+                if c == "\\" { i = i + 1 }
+                else if c == "\"" { in_str = false }
+            } else if c == "\"" { in_str = true }
+            else if c == chr(123) || c == "[" { depth = depth + 1 }
+            else if c == "}" || c == "]" {
+                depth = depth - 1
+                if depth == 0 { return [slice(s, start, i + 1), i + 1] }
+            }
+            i = i + 1
+        }
+        return [slice(s, start, len(s)), len(s)]
+    }
+    let start = i
+    while i < len(s) && ch(s, i) != "," && ch(s, i) != "}" { i = i + 1 }
+    return [str_trim(slice(s, start, i)), i]
+}
+
+fn parse_json_object(line: str) -> list {
+    let out = []
+    let i = json_skip_ws(line, 0)
+    if ch(line, i) != chr(123) { return out }
+    i = i + 1
+    let done = false
+    while done == false {
+        i = json_skip_ws(line, i)
+        if i >= len(line) || ch(line, i) == "}" { done = true }
+        else if ch(line, i) == "," { i = i + 1 }
+        else if ch(line, i) == "\"" {
+            let kv = json_parse_string(line, i)
+            let key = kv[0]
+            i = json_skip_ws(line, kv[1])
+            if ch(line, i) == ":" { i = i + 1 }
+            let vv = json_parse_value(line, i)
+            out = out + [[key, vv[0]]]
+            i = vv[1]
+        } else {
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// ---------- syslog RFC 5424 -------------------------------------------
+// <PRI>VER TS HOST APP PROCID MSGID [SD] MSG
+
+fn severity_name(sev: int) -> str {
+    if sev <= 2 { return "fatal" }
+    if sev == 3 { return "error" }
+    if sev == 4 { return "warn" }
+    if sev == 7 { return "debug" }
+    return "info"
+}
+
+// Returns [] when the line is not RFC 5424.
+fn parse_syslog(line: str) -> list {
+    if ch(line, 0) != "<" { return [] }
+    let close = index_of(line, ">")
+    if close < 2 || close > 4 { return [] }
+    let pri = parse_int(slice(line, 1, close))
+    let rest = slice(line, close + 1, len(line))
+    // Split the six header fields; the remainder is SD + MSG.
+    let parts = []
+    let cur = rest
+    let n = 0
+    while n < 6 {
+        let sp = index_of(cur, " ")
+        if sp < 0 { return [] }
+        parts = parts + [slice(cur, 0, sp)]
+        cur = slice(cur, sp + 1, len(cur))
+        n = n + 1
+    }
+    // parts: version ts host app procid msgid ; cur: "[sd] msg" or "- msg"
+    let sd = ""
+    let msg = cur
+    if ch(cur, 0) == "[" {
+        let end = index_of(cur, "] ")
+        if end >= 0 {
+            sd = slice(cur, 1, end)
+            msg = slice(cur, end + 2, len(cur))
+        }
+    } else if starts_with(cur, "- ") {
+        msg = slice(cur, 2, len(cur))
+    } else if cur == "-" {
+        msg = ""
+    }
+    let out = [
+        ["ts", parts[1]],
+        ["level", severity_name(pri % 8)],
+        ["facility", str(idiv(pri, 8))],
+        ["host", parts[2]],
+        ["service", parts[3]],
+        ["procid", parts[4]],
+        ["msgid", parts[5]],
+        ["msg", msg]
+    ]
+    if len(sd) > 0 {
+        // sd = 'id@pen k="v" k2="v2"' -> fields "id@pen.k"
+        let sd_parts = split_on(sd, " ")
+        let sd_id = sd_parts[0]
+        let j = 1
+        while j < len(sd_parts) {
+            let kv = split_on(sd_parts[j], "=")
+            if len(kv) >= 2 {
+                let v = kv[1]
+                if len(v) >= 2 && ch(v, 0) == "\"" {
+                    v = slice(v, 1, len(v) - 1)
+                }
+                out = out + [[sd_id + "." + kv[0], v]]
+            }
+            j = j + 1
+        }
+    }
+    return out
+}
+
+fn parse_line(line: str) -> list {
+    let text = str_trim(line)
+    if ch(text, 0) == "<" {
+        let parsed = parse_syslog(text)
+        if len(parsed) > 0 { return parsed + [["_format", "syslog"]] }
+    }
+    if ch(text, 0) == chr(123) {
+        let parsed = parse_json_object(text)
+        if len(parsed) > 0 { return parsed + [["_format", "json"]] }
+    }
+    return parse_logfmt(text) + [["_format", "logfmt"]]
+}
+
+// ---------- regex subset (stdlib/regex.ltl needs regex_match) ---------
+// Supported: literals, ., ^, $, *, +, ?, [abc], [a-z], [^...],
+// \d \w \s \D \W \S and escaped literals, top-level alternation |.
+// Not supported: groups, {m,n}, backreferences (reference uses full re).
+
+fn rx_class_match(pat: str, i: int, c: str) -> list {
+    // pat[i] == "["; returns [matched_bool_as_int, index_after_"]"]
+    let j = i + 1
+    let neg = false
+    if ch(pat, j) == "^" { neg = true; j = j + 1 }
+    let matched = false
+    let first = true
+    while j < len(pat) && (ch(pat, j) != "]" || first) {
+        first = false
+        if ch(pat, j + 1) == "-" && j + 2 < len(pat) && ch(pat, j + 2) != "]" {
+            if ord(c) >= ord(ch(pat, j)) && ord(c) <= ord(ch(pat, j + 2)) {
+                matched = true
+            }
+            j = j + 3
+        } else {
+            if ch(pat, j) == c { matched = true }
+            j = j + 1
+        }
+    }
+    if neg { matched = matched == false }
+    let m = 0
+    if matched { m = 1 }
+    return [m, j + 1]
+}
+
+// One pattern atom at pat[i] against one char; [matched, next_pat_i].
+fn rx_atom(pat: str, i: int, c: str) -> list {
+    let p = ch(pat, i)
+    if p == "." { return [1, i + 1] }
+    if p == "[" { return rx_class_match(pat, i, c) }
+    if p == "\\" {
+        let esc = ch(pat, i + 1)
+        let v = ord(c)
+        let is_d = v >= 48 && v <= 57
+        let is_w = is_d || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || c == "_"
+        let is_s = c == " " || c == "\t"
+        if esc == "d" { if is_d { return [1, i + 2] } else { return [0, i + 2] } }
+        if esc == "D" { if is_d { return [0, i + 2] } else { return [1, i + 2] } }
+        if esc == "w" { if is_w { return [1, i + 2] } else { return [0, i + 2] } }
+        if esc == "W" { if is_w { return [0, i + 2] } else { return [1, i + 2] } }
+        if esc == "s" { if is_s { return [1, i + 2] } else { return [0, i + 2] } }
+        if esc == "S" { if is_s { return [0, i + 2] } else { return [1, i + 2] } }
+        if esc == c { return [1, i + 2] }
+        return [0, i + 2]
+    }
+    if p == c { return [1, i + 1] }
+    return [0, i + 1]
+}
+
+fn rx_atom_len(pat: str, i: int) -> int {
+    if ch(pat, i) == "[" {
+        let r = rx_class_match(pat, i, "x")
+        return r[1]
+    }
+    if ch(pat, i) == "\\" { return i + 2 }
+    return i + 1
+}
+
+// Backtracking match of pat[pi..] against text[ti..] (prefix match).
+fn rx_match_here(pat: str, pi: int, text: str, ti: int) -> bool {
+    if pi >= len(pat) { return true }
+    if ch(pat, pi) == "$" && pi == len(pat) - 1 {
+        return ti == len(text)
+    }
+    let next_pi = rx_atom_len(pat, pi)
+    let quant = ch(pat, next_pi)
+    if quant == "*" || quant == "+" || quant == "?" {
+        let min_count = 0
+        if quant == "+" { min_count = 1 }
+        // Greedy: consume as many as possible, then backtrack.
+        let count = 0
+        let t = ti
+        let consuming = true
+        while consuming && t < len(text) {
+            let r = rx_atom(pat, pi, ch(text, t))
+            if r[0] == 1 {
+                count = count + 1
+                t = t + 1
+                if quant == "?" { consuming = false }
+            } else {
+                consuming = false
+            }
+        }
+        let back = count
+        while back >= min_count {
+            if rx_match_here(pat, next_pi + 1, text, ti + back) {
+                return true
+            }
+            back = back - 1
+        }
+        return false
+    }
+    if ti >= len(text) { return false }
+    let r = rx_atom(pat, pi, ch(text, ti))
+    if r[0] == 0 { return false }
+    return rx_match_here(pat, next_pi, text, ti + 1)
+}
+
+fn rx_search_one(pat: str, text: str) -> bool {
+    if ch(pat, 0) == "^" {
+        return rx_match_here(slice(pat, 1, len(pat)), 0, text, 0)
+    }
+    let start = 0
+    while start <= len(text) {
+        if rx_match_here(pat, 0, text, start) { return true }
+        start = start + 1
+    }
+    return false
+}
+
+fn regex_search(pat: str, text: str) -> bool {
+    let alternatives = split_on(pat, "|")
+    let i = 0
+    while i < len(alternatives) {
+        if rx_search_one(alternatives[i], text) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------- Aho-Corasick (stdlib/aho_corasick.ltl, dict-free) ---------
+// Automaton as parallel lists: goto[node] = [[char, child], ...],
+// fail[node] = int, output[node] = [pattern_id, ...].
+
+fn ac_child(goto: list, node: int, c: str) -> int {
+    let edges = goto[node]
+    let i = 0
+    while i < len(edges) {
+        if edges[i][0] == c { return edges[i][1] }
+        i = i + 1
+    }
+    return -1
+}
+
+fn ac_build(patterns: list) -> list {
+    let goto = [[]]
+    let fail = [0]
+    let output = [[]]
+    let pi = 0
+    while pi < len(patterns) {
+        let p = patterns[pi]
+        let node = 0
+        let j = 0
+        while j < len(p) {
+            let c = ch(p, j)
+            let nxt = ac_child(goto, node, c)
+            if nxt < 0 {
+                nxt = len(goto)
+                goto[node] = goto[node] + [[c, nxt]]
+                goto = goto + [[]]
+                fail = fail + [0]
+                output = output + [[]]
+            }
+            node = nxt
+            j = j + 1
+        }
+        if len(p) > 0 { output[node] = output[node] + [pi] }
+        pi = pi + 1
+    }
+    // BFS fail pointers.
+    let queue = []
+    let root_edges = goto[0]
+    let k = 0
+    while k < len(root_edges) {
+        fail[root_edges[k][1]] = 0
+        queue = queue + [root_edges[k][1]]
+        k = k + 1
+    }
+    while len(queue) > 0 {
+        let node = queue[0]
+        queue = slice(queue, 1, len(queue))
+        let edges = goto[node]
+        let i = 0
+        while i < len(edges) {
+            let c = edges[i][0]
+            let child = edges[i][1]
+            let fallback = fail[node]
+            while fallback > 0 && ac_child(goto, fallback, c) < 0 {
+                fallback = fail[fallback]
+            }
+            let target = ac_child(goto, fallback, c)
+            if target < 0 || target == child { target = 0 }
+            fail[child] = target
+            output[child] = output[child] + output[target]
+            queue = queue + [child]
+            i = i + 1
+        }
+    }
+    return [goto, fail, output]
+}
+
+fn ac_contains_any(auto: list, text: str) -> bool {
+    let goto = auto[0]
+    let fail = auto[1]
+    let output = auto[2]
+    let node = 0
+    let i = 0
+    while i < len(text) {
+        let c = ch(text, i)
+        while node > 0 && ac_child(goto, node, c) < 0 {
+            node = fail[node]
+        }
+        let nxt = ac_child(goto, node, c)
+        if nxt < 0 { node = 0 } else { node = nxt }
+        if len(output[node]) > 0 { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------- filter DSL -------------------------------------------------
+
+fn dsl_term_matches(term: str, fields: list, line: str) -> bool {
+    if starts_with(term, "ac:") {
+        let patterns = split_on(slice(term, 3, len(term)), ",")
+        return ac_contains_any(ac_build(patterns), line)
+    }
+    if starts_with(term, "re:") {
+        return regex_search(slice(term, 3, len(term)), line)
+    }
+    let ne = index_of(term, "!=")
+    let re_op = index_of(term, "~=")
+    let eq = index_of(term, "=")
+    if ne > 0 {
+        let field = slice(term, 0, ne)
+        let value = slice(term, ne + 2, len(term))
+        return field_get(fields, field) != value
+    }
+    if re_op > 0 {
+        let field = slice(term, 0, re_op)
+        let value = slice(term, re_op + 2, len(term))
+        return regex_search(value, field_get(fields, field))
+    }
+    if eq > 0 {
+        let field = slice(term, 0, eq)
+        let value = slice(term, eq + 1, len(term))
+        return field_get(fields, field) == value
+    }
+    return contains_str(line, term)
+}
+
+fn dsl_matches(dsl: str, fields: list, line: str) -> bool {
+    if len(str_trim(dsl)) == 0 { return true }
+    let normalized = dsl
+    // Normalise " && " to " AND " by rebuilding term list manually.
+    let terms = split_on(normalized, " AND ")
+    let i = 0
+    while i < len(terms) {
+        let sub = split_on(terms[i], " && ")
+        let j = 0
+        while j < len(sub) {
+            let term = str_trim(sub[j])
+            let negated = false
+            if starts_with(term, "NOT ") {
+                negated = true
+                term = str_trim(slice(term, 4, len(term)))
+            }
+            let matched = dsl_term_matches(term, fields, line)
+            if matched == negated { return false }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// ---------- 1-minute rollups -------------------------------------------
+// Window from an ISO-8601 ts/timestamp/time field, truncated to the
+// minute; anything else lands in "unknown" (the reference also
+// converts epoch timestamps).
+
+fn window_start(fields: list) -> str {
+    let raw = field_get(fields, "ts")
+    if len(raw) == 0 { raw = field_get(fields, "timestamp") }
+    if len(raw) == 0 { raw = field_get(fields, "time") }
+    if len(raw) >= 16 && ch(raw, 4) == "-" && ch(raw, 13) == ":" {
+        return slice(raw, 0, 16) + ":00Z"
+    }
+    return "unknown"
+}
+
+// counts: list of [key, count]; returns updated list.
+fn count_add(counts: list, key: str) -> list {
+    let i = 0
+    while i < len(counts) {
+        if counts[i][0] == key {
+            counts[i] = [key, counts[i][1] + 1]
+            return counts
+        }
+        i = i + 1
+    }
+    return counts + [[key, 1]]
+}
+
+fn counts_to_json(counts: list) -> str {
+    let out = chr(123)
+    let i = 0
+    while i < len(counts) {
+        if i > 0 { out = out + "," }
+        out = out + "\"" + json_escape(counts[i][0]) + "\":"
+        out = out + str(counts[i][1])
+        i = i + 1
+    }
+    return out + "}"
+}
+
+// records: list of field-pair-lists. Returns list of rollup pair-lists:
+// [window, count, by_level_counts, by_service_counts, records]
+fn rollup_records(records: list) -> list {
+    let windows = []
+    let i = 0
+    while i < len(records) {
+        let w = window_start(records[i])
+        let found = -1
+        let j = 0
+        while j < len(windows) {
+            if windows[j][0] == w { found = j }
+            j = j + 1
+        }
+        if found < 0 {
+            windows = windows + [[w, [records[i]]]]
+        } else {
+            windows[found] = [w, windows[found][1] + [records[i]]]
+        }
+        i = i + 1
+    }
+    let out = []
+    let k = 0
+    while k < len(windows) {
+        let lines = windows[k][1]
+        let by_level = []
+        let by_service = []
+        let m = 0
+        while m < len(lines) {
+            by_level = count_add(by_level, field_get(lines[m], "level"))
+            let svc = field_get(lines[m], "service")
+            if len(svc) == 0 { svc = field_get(lines[m], "app") }
+            by_service = count_add(by_service, svc)
+            m = m + 1
+        }
+        out = out + [[windows[k][0], len(lines), by_level, by_service, lines]]
+        k = k + 1
+    }
+    return out
+}
+
+fn rollup_to_json(rollup: list) -> str {
+    let lines_json = "["
+    let lines = rollup[4]
+    let i = 0
+    while i < len(lines) {
+        if i > 0 { lines_json = lines_json + "," }
+        lines_json = lines_json + fields_to_json(lines[i])
+        i = i + 1
+    }
+    lines_json = lines_json + "]"
+    return chr(123) + "\"by_level\":" + counts_to_json(rollup[2])
+        + ",\"by_service\":" + counts_to_json(rollup[3])
+        + ",\"count\":" + str(rollup[1])
+        + ",\"lines\":" + lines_json
+        + ",\"window_start\":\"" + json_escape(rollup[0]) + "\"}"
+}
+
+fn rollups_to_jsonl(rollups: list) -> str {
+    let out = ""
+    let i = 0
+    while i < len(rollups) {
+        out = out + rollup_to_json(rollups[i]) + "\n"
+        i = i + 1
+    }
+    return out
+}
+
+// ---------- gzip (stored DEFLATE blocks) -------------------------------
+// stdlib/compress.ltl is a sketch (RLE/LZ77 stubs); a stored-block
+// gzip member is valid gzip that any gunzip reads, just uncompressed.
+// The reference implementation emits real DEFLATE via zlib.
+
+fn crc32(data: list) -> int {
+    let crc = 4294967295
+    let i = 0
+    while i < len(data) {
+        crc = crc ^ data[i]
+        let k = 0
+        while k < 8 {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return crc ^ 4294967295
+}
+
+fn le_bytes(v: int, n: int) -> list {
+    let out = []
+    let i = 0
+    while i < n {
+        out = out + [v & 255]
+        v = v >> 8
+        i = i + 1
+    }
+    return out
+}
+
+fn gzip_stored(data: list) -> list {
+    // header: magic, deflate, no flags, mtime 0, xfl 0, os 255
+    let out = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255]
+    let offset = 0
+    let done = false
+    while done == false {
+        let take = len(data) - offset
+        if take > 65535 { take = 65535 }
+        let last = 0
+        if offset + take >= len(data) { last = 1; done = true }
+        out = out + [last]
+        out = out + le_bytes(take, 2)
+        out = out + le_bytes(65535 - take, 2)
+        let i = 0
+        while i < take {
+            out = out + [data[offset + i]]
+            i = i + 1
+        }
+        offset = offset + take
+    }
+    out = out + le_bytes(crc32(data), 4)
+    out = out + le_bytes(len(data) % 4294967296, 4)
+    return out
+}
+
+// ---------- Parquet (stdlib/parquet.ltl framing + footer) --------------
+// PLAIN encoding, required fields, one row group, Thrift-compact
+// FileMetaData. Columns: window_start, count, by_level, by_service,
+// lines (JSON text) — identical schema to the reference writer.
+
+fn pq_varint(n: int) -> list {
+    let out = []
+    let go = true
+    while go {
+        let b = n & 127
+        n = n >> 7
+        if n > 0 { out = out + [b | 128] } else { out = out + [b]; go = false }
+    }
+    return out
+}
+
+fn pq_zz(n: int) -> int {
+    if n >= 0 { return n * 2 }
+    return (0 - n) * 2 - 1
+}
+
+fn pq_field(last: int, fid: int, ctype: int) -> list {
+    let delta = fid - last
+    if delta > 0 && delta <= 15 {
+        return [delta * 16 + ctype]
+    }
+    return [ctype, idiv(fid, 256), fid % 256]
+}
+
+fn pq_i32(last: int, fid: int, value: int) -> list {
+    return pq_field(last, fid, 5) + pq_varint(pq_zz(value))
+}
+
+fn pq_i64(last: int, fid: int, value: int) -> list {
+    return pq_field(last, fid, 6) + pq_varint(pq_zz(value))
+}
+
+fn pq_binary(last: int, fid: int, data: list) -> list {
+    return pq_field(last, fid, 8) + pq_varint(len(data)) + data
+}
+
+fn pq_list_header(last: int, fid: int, elem_type: int, size: int) -> list {
+    if size < 15 {
+        return pq_field(last, fid, 9) + [size * 16 + elem_type]
+    }
+    return pq_field(last, fid, 9) + [240 + elem_type] + pq_varint(size)
+}
+
+fn pq_plain_byte_array(values: list) -> list {
+    let out = []
+    let i = 0
+    while i < len(values) {
+        let data = bytes_of_str(values[i])
+        out = out + le_bytes(len(data), 4) + data
+        i = i + 1
+    }
+    return out
+}
+
+fn pq_page_header(num_values: int, page_size: int) -> list {
+    let inner = pq_i32(0, 1, num_values) + pq_i32(1, 2, 0)
+    inner = inner + pq_i32(2, 3, 3) + pq_i32(3, 4, 3) + [0]
+    let out = pq_i32(0, 1, 0) + pq_i32(1, 2, page_size)
+    out = out + pq_i32(2, 3, page_size)
+    out = out + pq_field(3, 5, 12) + inner + [0]
+    return out
+}
+
+fn parquet_bytes(rollups: list) -> list {
+    let col_names = ["window_start", "count", "by_level", "by_service", "lines"]
+    let col_types = [6, 2, 6, 6, 6]
+    // Column values as strings (count handled separately).
+    let columns = [[], [], [], [], []]
+    let i = 0
+    while i < len(rollups) {
+        let r = rollups[i]
+        let lines_json = "["
+        let lines = r[4]
+        let j = 0
+        while j < len(lines) {
+            if j > 0 { lines_json = lines_json + "," }
+            lines_json = lines_json + fields_to_json(lines[j])
+            j = j + 1
+        }
+        lines_json = lines_json + "]"
+        columns[0] = columns[0] + [r[0]]
+        columns[2] = columns[2] + [counts_to_json(r[2])]
+        columns[3] = columns[3] + [counts_to_json(r[3])]
+        columns[4] = columns[4] + [lines_json]
+        i = i + 1
+    }
+    let body = [80, 65, 82, 49]
+    let offsets = []
+    let sizes = []
+    let c = 0
+    while c < 5 {
+        let page = []
+        if c == 1 {
+            let k = 0
+            while k < len(rollups) {
+                page = page + le_bytes(rollups[k][1], 8)
+                k = k + 1
+            }
+        } else {
+            page = pq_plain_byte_array(columns[c])
+        }
+        let header = pq_page_header(len(rollups), len(page))
+        offsets = offsets + [len(body)]
+        sizes = sizes + [len(header) + len(page)]
+        body = body + header + page
+        c = c + 1
+    }
+    // Schema: root + 5 required elements.
+    let schema = pq_list_header(0, 2, 12, 6)
+    schema = schema + pq_binary(0, 4, bytes_of_str("schema"))
+    schema = schema + pq_i32(4, 5, 5) + [0]
+    c = 0
+    while c < 5 {
+        let elem = pq_i32(0, 1, col_types[c]) + pq_i32(1, 3, 0)
+        elem = elem + pq_binary(3, 4, bytes_of_str(col_names[c]))
+        if col_types[c] == 6 { elem = elem + pq_i32(4, 6, 0) }
+        schema = schema + elem + [0]
+        c = c + 1
+    }
+    // Row group.
+    let cols = pq_list_header(0, 1, 12, 5)
+    let total_size = 0
+    c = 0
+    while c < 5 {
+        let meta = pq_i32(0, 1, col_types[c])
+        meta = meta + pq_list_header(1, 2, 5, 2)
+        meta = meta + pq_varint(pq_zz(0)) + pq_varint(pq_zz(3))
+        meta = meta + pq_list_header(2, 3, 8, 1)
+        meta = meta + pq_varint(len(col_names[c])) + bytes_of_str(col_names[c])
+        meta = meta + pq_i32(3, 4, 0)
+        meta = meta + pq_i64(4, 5, len(rollups))
+        meta = meta + pq_i64(5, 6, sizes[c])
+        meta = meta + pq_i64(6, 7, sizes[c])
+        meta = meta + pq_i64(7, 9, offsets[c]) + [0]
+        cols = cols + pq_field(0, 3, 12) + meta + [0]
+        total_size = total_size + sizes[c]
+        c = c + 1
+    }
+    let row_group = cols + pq_i64(1, 2, total_size)
+    row_group = row_group + pq_i64(2, 3, len(rollups)) + [0]
+    // FileMetaData footer.
+    let footer = pq_i32(0, 1, 1) + schema
+    footer = footer + pq_i64(2, 3, len(rollups))
+    footer = footer + pq_list_header(3, 4, 12, 1) + row_group
+    footer = footer + pq_binary(4, 6, bytes_of_str("lt-logs (lateralus)"))
+    footer = footer + [0]
+    return body + footer + le_bytes(len(footer), 4) + [80, 65, 82, 49]
+}
+
+// ---------- ChaCha20-Poly1305 (stdlib/chacha20.ltl + poly1305.ltl) -----
+
+fn cc_rotl(v: int, r: int) -> int {
+    let x = v & 4294967295
+    return ((x << r) | (x >> (32 - r))) & 4294967295
+}
+
+fn cc_read32(buf: list, i: int) -> int {
+    return buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+}
+
+fn cc_quarter(s: list, a: int, b: int, c: int, d: int) -> list {
+    s[a] = (s[a] + s[b]) & 4294967295
+    s[d] = cc_rotl(s[d] ^ s[a], 16)
+    s[c] = (s[c] + s[d]) & 4294967295
+    s[b] = cc_rotl(s[b] ^ s[c], 12)
+    s[a] = (s[a] + s[b]) & 4294967295
+    s[d] = cc_rotl(s[d] ^ s[a], 8)
+    s[c] = (s[c] + s[d]) & 4294967295
+    s[b] = cc_rotl(s[b] ^ s[c], 7)
+    return s
+}
+
+fn chacha20_block(key: list, nonce: list, counter: int) -> list {
+    let state = [
+        1634760805, 857760878, 2036477234, 1797285236,
+        cc_read32(key, 0), cc_read32(key, 4),
+        cc_read32(key, 8), cc_read32(key, 12),
+        cc_read32(key, 16), cc_read32(key, 20),
+        cc_read32(key, 24), cc_read32(key, 28),
+        counter & 4294967295,
+        cc_read32(nonce, 0), cc_read32(nonce, 4), cc_read32(nonce, 8)
+    ]
+    let work = []
+    let i = 0
+    while i < 16 { work = work + [state[i]]; i = i + 1 }
+    let r = 0
+    while r < 10 {
+        work = cc_quarter(work, 0, 4, 8, 12)
+        work = cc_quarter(work, 1, 5, 9, 13)
+        work = cc_quarter(work, 2, 6, 10, 14)
+        work = cc_quarter(work, 3, 7, 11, 15)
+        work = cc_quarter(work, 0, 5, 10, 15)
+        work = cc_quarter(work, 1, 6, 11, 12)
+        work = cc_quarter(work, 2, 7, 8, 13)
+        work = cc_quarter(work, 3, 4, 9, 14)
+        r = r + 1
+    }
+    let out = []
+    let k = 0
+    while k < 16 {
+        out = out + le_bytes((work[k] + state[k]) & 4294967295, 4)
+        k = k + 1
+    }
+    return out
+}
+
+fn chacha20_xor(key: list, nonce: list, counter: int, data: list) -> list {
+    let out = []
+    let offset = 0
+    while offset < len(data) {
+        let ks = chacha20_block(key, nonce, counter)
+        counter = counter + 1
+        let take = len(data) - offset
+        if take > 64 { take = 64 }
+        let j = 0
+        while j < take {
+            out = out + [data[offset + j] ^ ks[j]]
+            j = j + 1
+        }
+        offset = offset + take
+    }
+    return out
+}
+
+fn poly1305_mac(key: list, msg: list) -> list {
+    // r clamped, per RFC 8439 section 2.5.2 (stdlib/poly1305.ltl).
+    let rb = []
+    let i = 0
+    while i < 16 { rb = rb + [key[i]]; i = i + 1 }
+    rb[3] = rb[3] & 15
+    rb[7] = rb[7] & 15
+    rb[11] = rb[11] & 15
+    rb[15] = rb[15] & 15
+    rb[4] = rb[4] & 252
+    rb[8] = rb[8] & 252
+    rb[12] = rb[12] & 252
+    let r = 0
+    i = 15
+    while i >= 0 { r = r * 256 + rb[i]; i = i - 1 }
+    let s = 0
+    i = 31
+    while i >= 16 { s = s * 256 + key[i]; i = i - 1 }
+    let prime = 1361129467683753853853498429727072845819
+    let acc = 0
+    let offset = 0
+    while offset < len(msg) {
+        let take = len(msg) - offset
+        if take > 16 { take = 16 }
+        let block_val = 0
+        let j = take - 1
+        while j >= 0 {
+            block_val = block_val * 256 + msg[offset + j]
+            j = j - 1
+        }
+        let pow = 1
+        let e = 0
+        while e < take { pow = pow * 256; e = e + 1 }
+        acc = ((acc + block_val + pow) * r) % prime
+        offset = offset + take
+    }
+    let tag = (acc + s) % 340282366920938463463374607431768211456
+    return le_bytes(tag, 16)
+}
+
+fn pad16_len(n: int) -> int {
+    if n % 16 == 0 { return 0 }
+    return 16 - (n % 16)
+}
+
+// RFC 8439 AEAD with empty AAD. Returns ciphertext + tag.
+fn aead_seal(key: list, nonce: list, plaintext: list) -> list {
+    let block0 = chacha20_block(key, nonce, 0)
+    let poly_key = slice(block0, 0, 32)
+    let ciphertext = chacha20_xor(key, nonce, 1, plaintext)
+    let mac_data = ciphertext
+    let pad = pad16_len(len(ciphertext))
+    let i = 0
+    while i < pad { mac_data = mac_data + [0]; i = i + 1 }
+    mac_data = mac_data + le_bytes(0, 8)
+    mac_data = mac_data + le_bytes(len(ciphertext), 8)
+    let tag = poly1305_mac(poly_key, mac_data)
+    return ciphertext + tag
+}
+
+// ---------- main --------------------------------------------------------
+// stdin via input() until EOF (Python target). No argv builtin exists,
+// so CONFIG_* above stands in for --filter/--format/--key.
+
+fn emit_payload(rollups: list) -> list {
+    if CONFIG_FORMAT == "parquet" {
+        return parquet_bytes(rollups)
+    }
+    let jsonl = bytes_of_str(rollups_to_jsonl(rollups))
+    if CONFIG_FORMAT == "jsonl" {
+        return jsonl
+    }
+    return gzip_stored(jsonl)
+}
+
+fn main() {
+    let records = []
+    let reading = true
+    while reading {
+        try {
+            let line = input()
+            if len(str_trim(line)) > 0 {
+                let fields = parse_line(line)
+                if dsl_matches(CONFIG_FILTER, fields, str_trim(line)) {
+                    records = records + [fields]
+                }
+            }
+        } recover * (e) {
+            reading = false
+        }
+    }
+    let payload = emit_payload(rollup_records(records))
+    if len(CONFIG_KEY_HEX) == 64 {
+        let key = bytes_of_hex(CONFIG_KEY_HEX)
+        let nonce = bytes_of_hex(CONFIG_NONCE_HEX)
+        let envelope = bytes_of_str("LTLE1") + nonce
+        envelope = envelope + aead_seal(key, nonce, payload)
+        print(hex_of_bytes(envelope))
+    } else if CONFIG_FORMAT == "jsonl" {
+        print(rollups_to_jsonl(rollup_records(records)))
+    } else {
+        print(hex_of_bytes(payload))
+    }
+}
+
+main()
