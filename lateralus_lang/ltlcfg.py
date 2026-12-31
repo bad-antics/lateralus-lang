@@ -320,6 +320,15 @@ def _parse_value(raw: str, type_hint: Optional[str] = None) -> Any:
     # Environment variable substitution
     raw = _substitute_env(raw)
 
+    if type_hint in ("int", "float", "bool", "str"):
+        if raw.startswith('"""') and raw.endswith('"""'):
+            raw = raw[3:-3]
+        elif len(raw) >= 2 and raw[0] in ('"', "'") and raw[-1] == raw[0]:
+            raw = raw[1:-1]
+        return raw if type_hint == "str" else ConfigType.coerce(raw, type_hint)
+    if type_hint and type_hint.startswith("list"):
+        return ConfigType.coerce(raw, type_hint)
+
     # Triple-quoted strings
     if raw.startswith('"""') and raw.endswith('"""'):
         return raw[3:-3]
@@ -354,10 +363,6 @@ def _parse_value(raw: str, type_hint: Optional[str] = None) -> Any:
     # Hex integer
     if re.match(r'^0x[0-9a-fA-F]+$', raw):
         return int(raw, 16)
-
-    # Apply type coercion if hint given
-    if type_hint:
-        return ConfigType.coerce(raw, type_hint)
 
     return raw
 
