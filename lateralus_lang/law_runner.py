@@ -376,10 +376,16 @@ def run_law(
             if a != b:
                 # Shrink: find smaller input where fn != oracle
                 def _pred(*xs):
+                    nonlocal a, b
                     try:
-                        return fn(*xs) == oracle(*xs)
+                        actual, expected = fn(*xs), oracle(*xs)
+                        if actual == expected:
+                            return True
                     except Exception:
-                        return False
+                        # Only shrink to inputs that reproduce an output mismatch.
+                        return True
+                    a, b = actual, expected
+                    return False
                 shrunk = _shrink_counterexample(_pred, args, spec)
                 return LawResult(
                     name=name, passed=False, trials=trial_num,
