@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from typing import Optional
 
@@ -316,8 +317,8 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
     if diff:
         import difflib
         d = difflib.unified_diff(
-            original.splitlines(keepends=True),
-            formatted.splitlines(keepends=True),
+            StringIO(original).readlines(),
+            StringIO(formatted).readlines(),
             fromfile=str(path),
             tofile=str(path),
         )
