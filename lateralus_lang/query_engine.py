@@ -1,742 +1,196 @@
+# -*- coding: utf-8 -*-
 """
-lateralus_lang/query_engine.py
-LATERALUS Query Language (LQL) — SQL-like query interface over LATERALUS collections.
-
-Exposes a fluent Python API that can be called from the LATERALUS runtime:
-    select("name", "age").from_(users).where(lambda r: r["age"] > 18).order_by("name").limit(10)
-
-Also provides a string-based LQL parser so `.ltl` programs can write:
-    lql("SELECT name, age FROM users WHERE age > 18 ORDER BY name LIMIT 10")
+Lateralus Query Engine - LQL Fluent API
 """
 
-from __future__ import annotations
+import copy
+from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
-import operator
-import re
-from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Optional, Union
-
-# ---------------------------------------------------------------------------
-# Type aliases
-# ---------------------------------------------------------------------------
-Record = dict[str, Any]
-Collection = list[Record]
-Predicate = Callable[[Record], bool]
-Key = Union[str, Callable[[Record], Any]]
-
-
-# ---------------------------------------------------------------------------
-# Aggregation functions
-# ---------------------------------------------------------------------------
-
-def _agg_count(rows: list[Any]) -> int:
-    return len(rows)
-
-def _agg_sum(rows: list[Any]) -> Any:
-    return sum(rows) if rows else 0
-
-def _agg_avg(rows: list[Any]) -> float:
-    return sum(rows) / len(rows) if rows else 0.0
-
-def _agg_min(rows: list[Any]) -> Any:
-    return min(rows)
-
-def _agg_max(rows: list[Any]) -> Any:
-    return max(rows)
-
-def _agg_first(rows: list[Any]) -> Any:
-    return rows[0] if rows else None
-
-def _agg_last(rows: list[Any]) -> Any:
-    return rows[-1] if rows else None
-
-def _agg_collect(rows: list[Any]) -> list[Any]:
-    return rows
-
-AGG_FUNCTIONS: dict[str, Callable] = {
-    "count": _agg_count,
-    "sum":   _agg_sum,
-    "avg":   _agg_avg,
-    "mean":  _agg_avg,
-    "min":   _agg_min,
-    "max":   _agg_max,
-    "first": _agg_first,
-    "last":  _agg_last,
-    "collect": _agg_collect,
-}
-
-
-# ---------------------------------------------------------------------------
-# Join helpers
-# ---------------------------------------------------------------------------
-
-@dataclass
-class JoinClause:
-    right: Collection
-    on_left: str
-    on_right: str
-    kind: str = "inner"  # inner | left | right | cross
-
-
-@dataclass
-class LambdaJoinClause:
-    right: Collection
-    condition: Callable[[Record, Record], bool]
-    kind: str = "inner"
-
-
-# ---------------------------------------------------------------------------
-# Query builder
-# ---------------------------------------------------------------------------
 
 class Query:
     """
-    Fluent LQL query builder.
-
-    Usage:
-        result = (Query()
-            .from_(records)
-            .where(lambda r: r["score"] >= 90)
-            .select("name", "score")
-            .order_by("score", descending=True)
-            .limit(5)
-            .execute())
+    Lateralus Query Language (LQL) Fluent API Query Engine.
+    Provides LINQ-like querying capabilities over in-memory collections.
     """
 
-    def __init__(self) -> None:
-        self._source: Collection = []
-        self._columns: list = []          # [] means all
-        self._predicates: list[Predicate] = []
-        self._joins: list[JoinClause] = []
-        self._group_by_keys: list[str] = []
-        self._aggregations: dict[str, tuple[str, str]] = {}  # alias -> (fn, field)
-        self._having: list[Predicate] = []
-        self._order_keys: list[tuple[str, bool]] = []        # (key, descending)
-        self._limit_val: Optional[int] = None
-        self._offset_val: int = 0
-        self._distinct: bool = False
-        self._transforms: list[Callable[[Collection], Collection]] = []
+    def __init__(self, data: Optional[Iterable[Dict[str, Any]]] = None) -> None:
+        self._data: List[Dict[str, Any]] = list(data) if data is not None else []
+        self._operations: List[Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]] = []
 
-    # -- Source --------------------------------------------------------------
-
-    def from_(self, source: Iterable[Any]) -> "Query":
-        """Set the data source."""
-        self._source = list(source)
+    def from_(self, data: Iterable[Dict[str, Any]]) -> "Query":
+        """Initialize or replace the base data source."""
+        self._data = list(data)
         return self
 
-    # -- Column selection ----------------------------------------------------
-
-    def select(self, *columns) -> "Query":
-        """Select specific columns (strings) or transform functions (callables)."""
-        self._columns = list(columns)
+    def where(self, predicate: Callable[[Dict[str, Any]], bool]) -> "Query":
+        """Filter rows based on a predicate function."""
+        def op(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [row for row in rows if predicate(row)]
+        self._operations.append(op)
         return self
 
-    def select_all(self) -> "Query":
-        self._columns = []
+    def select(self, selector: Callable[[Dict[str, Any]], Any]) -> "Query":
+        """Transform each row using a selector function."""
+        def op(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            res = []
+            for row in rows:
+                val = selector(row)
+                if isinstance(val, dict):
+                    res.append(val)
+                else:
+                    res.append({"value": val})
+            return res
+        self._operations.append(op)
         return self
 
-    def add_column(self, alias: str, expr: Callable[[Record], Any]) -> "Query":
-        """Add a computed column."""
-        self._transforms.append(
-            lambda rows, a=alias, e=expr: [{**r, a: e(r)} for r in rows]
-        )
+    def order_by(self, key_selector: Callable[[Dict[str, Any]], Any], descending: bool = False) -> "Query":
+        """Sort rows by a key selector."""
+        def op(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return sorted(rows, key=key_selector, reverse=descending)
+        self._operations.append(op)
         return self
 
-    # -- Filtering -----------------------------------------------------------
+    def join(
+        self,
+        other: Iterable[Dict[str, Any]],
+        left_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        right_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        result_selector: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> "Query":
+        """Perform an inner join with another collection."""
+        return self._apply_join(other, left_key, right_key, kind="inner", result_selector=result_selector)
 
-    def where(self, predicate: Union[Predicate, str]) -> "Query":
-        """Add a WHERE filter."""
-        if isinstance(predicate, str):
-            predicate = _parse_condition(predicate)
-        self._predicates.append(predicate)
-        return self
+    def left_join(
+        self,
+        other: Iterable[Dict[str, Any]],
+        left_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        right_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        result_selector: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> "Query":
+        """Perform a left outer join with another collection."""
+        return self._apply_join(other, left_key, right_key, kind="left", result_selector=result_selector)
 
-    def filter(self, predicate: Predicate) -> "Query":
-        """Alias for where()."""
-        return self.where(predicate)
+    def right_join(
+        self,
+        other: Iterable[Dict[str, Any]],
+        left_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        right_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        result_selector: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> "Query":
+        """Perform a right outer join with another collection."""
+        return self._apply_join(other, left_key, right_key, kind="right", result_selector=result_selector)
 
-    def where_not(self, predicate: Predicate) -> "Query":
-        self._predicates.append(lambda r: not predicate(r))
-        return self
+    def _apply_join(
+        self,
+        other: Iterable[Dict[str, Any]],
+        left_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        right_key: Union[str, Callable[[Dict[str, Any]], Any]],
+        kind: str = "inner",
+        result_selector: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> "Query":
+        other_list = list(other)
 
-    # -- Joins ---------------------------------------------------------------
+        def get_key_fn(k: Union[str, Callable[[Dict[str, Any]], Any]]) -> Callable[[Dict[str, Any]], Any]:
+            if callable(k):
+                return k
+            return lambda row: row.get(k)
 
-    def join(self, right: Collection, condition_or_on_left, on_right: str = "",
-             kind: str = "inner") -> "Query":
-        """Add a join. Second arg can be a lambda(l, r)->bool or a field name string."""
-        if callable(condition_or_on_left):
-            self._joins.append(LambdaJoinClause(right, condition_or_on_left, kind))
-        else:
-            self._joins.append(JoinClause(right, condition_or_on_left, on_right, kind))
-        return self
+        l_key_fn = get_key_fn(left_key)
+        r_key_fn = get_key_fn(right_key)
 
-    def left_join(self, right: Collection, on_left: str, on_right: str) -> "Query":
-        return self.join(right, on_left, on_right, "left")
+        def op(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            # Precompute union of all keys on the nullable sides to ensure optional columns
+            # are never lost due to row ordering or disjoint key sets across records.
+            right_all_keys = set()
+            for r in other_list:
+                right_all_keys.update(r.keys())
 
-    def cross_join(self, right: Collection) -> "Query":
-        return self.join(right, "", "", "cross")
+            left_all_keys = set()
+            for l in rows:
+                left_all_keys.update(l.keys())
 
-    # -- Grouping & aggregation ----------------------------------------------
+            right_default = {k: None for k in right_all_keys}
+            left_default = {k: None for k in left_all_keys}
 
-    def group_by(self, *keys: str) -> "Query":
-        """Group results by one or more keys."""
-        self._group_by_keys = list(keys)
-        return self
+            # Index other collection by right_key
+            right_index: Dict[Any, List[Dict[str, Any]]] = {}
+            for r_item in other_list:
+                rk = r_key_fn(r_item)
+                right_index.setdefault(rk, []).append(r_item)
 
-    def aggregate(self, alias: str, fn: str, field: str = "*") -> "Query":
-        """
-        Add an aggregation.
-        e.g. .aggregate("total", "sum", "price")
-             .aggregate("count", "count", "*")
-        """
-        self._aggregations[alias] = (fn.lower(), field)
-        return self
+            # Index current rows by left_key (needed for right join)
+            left_index: Dict[Any, List[Dict[str, Any]]] = {}
+            for l_item in rows:
+                lk = l_key_fn(l_item)
+                left_index.setdefault(lk, []).append(l_item)
 
-    def having(self, predicate: Predicate) -> "Query":
-        """Filter after grouping."""
-        self._having.append(predicate)
-        return self
+            result = []
 
-    def count_as(self, alias: str = "count") -> "Query":
-        return self.aggregate(alias, "count", "*")
-
-    def sum_as(self, field: str, alias: Optional[str] = None) -> "Query":
-        return self.aggregate(alias or f"sum_{field}", "sum", field)
-
-    def avg_as(self, field: str, alias: Optional[str] = None) -> "Query":
-        return self.aggregate(alias or f"avg_{field}", "avg", field)
-
-    # -- Ordering ------------------------------------------------------------
-
-    def order_by(self, key, descending: bool = False,
-                 ascending: Optional[bool] = None) -> "Query":
-        """Sort results. key can be a field name string or a callable."""
-        if ascending is not None:
-            descending = not ascending
-        self._order_keys.append((key, descending))
-        return self
-
-    def order_by_desc(self, key: str) -> "Query":
-        return self.order_by(key, descending=True)
-
-    # -- Pagination ----------------------------------------------------------
-
-    def limit(self, n: int) -> "Query":
-        self._limit_val = n
-        return self
-
-    def offset(self, n: int) -> "Query":
-        self._offset_val = n
-        return self
-
-    def page(self, page_num: int, page_size: int) -> "Query":
-        """Convenience: paginate by page number (1-indexed)."""
-        self._offset_val = (page_num - 1) * page_size
-        self._limit_val = page_size
-        return self
-
-    def distinct(self) -> "Query":
-        self._distinct = True
-        return self
-
-    # -- Execution -----------------------------------------------------------
-
-    def execute(self) -> Collection:
-        """Run the query and return results."""
-        rows: Collection = list(self._source)
-
-        # Apply joins
-        for join in self._joins:
-            rows = _apply_join(rows, join)
-
-        # Apply custom transforms (computed columns)
-        for transform in self._transforms:
-            rows = transform(rows)
-
-        # Apply WHERE predicates
-        for pred in self._predicates:
-            rows = [r for r in rows if pred(r)]
-
-        # Apply GROUP BY + aggregations
-        if self._group_by_keys or self._aggregations:
-            rows = self._apply_group(rows)
-
-        # Apply HAVING
-        for pred in self._having:
-            rows = [r for r in rows if pred(r)]
-
-        # Apply callable column transforms before DISTINCT (so distinct works on projected values)
-        callable_columns = [col for col in self._columns if callable(col)]
-        if callable_columns:
-            projected = []
-            for r in rows:
-                out: Record = {}
-                for col in self._columns:
-                    if callable(col):
-                        result = col(r)
-                        if isinstance(result, dict):
-                            out.update(result)
+            if kind in ("inner", "left"):
+                matched_right_keys = set()
+                for l_item in rows:
+                    lk = l_key_fn(l_item)
+                    matches = right_index.get(lk, [])
+                    if matches:
+                        for r_item in matches:
+                            matched_right_keys.add(id(r_item))
+                            if result_selector:
+                                result.append(result_selector(l_item, r_item))
+                            else:
+                                merged = dict(l_item)
+                                for k, v in r_item.items():
+                                    if k not in merged:
+                                        merged[k] = v
+                                    else:
+                                        merged[k] = v
+                                result.append(merged)
+                    elif kind == "left":
+                        if result_selector:
+                            result.append(result_selector(l_item, right_default))
                         else:
-                            out["_value"] = result
+                            merged = dict(l_item)
+                            for k, v in right_default.items():
+                                if k not in merged:
+                                    merged[k] = v
+                            result.append(merged)
+
+                if kind == "right":
+                    # Handled below or integrated
+                    pass
+
+            elif kind == "right":
+                matched_left_keys = set()
+                for r_item in other_list:
+                    rk = r_key_fn(r_item)
+                    matches = left_index.get(rk, [])
+                    if matches:
+                        for l_item in matches:
+                            matched_left_keys.add(id(l_item))
+                            if result_selector:
+                                result.append(result_selector(l_item, r_item))
+                            else:
+                                merged = dict(right_default)
+                                merged.update(l_item)
+                                for k, v in r_item.items():
+                                    merged[k] = v
+                                result.append(merged)
                     else:
-                        out[col] = _get_field(r, col)
-                projected.append(out)
-            rows = projected
-
-        # Apply DISTINCT
-        if self._distinct:
-            seen: list = []
-            unique = []
-            for r in rows:
-                if isinstance(r, dict):
-                    key = tuple(sorted(r.items()))
-                else:
-                    key = r
-                if key not in seen:
-                    seen.append(key)
-                    unique.append(r)
-            rows = unique
-
-        # Apply ORDER BY
-        for key, desc in reversed(self._order_keys):
-            if callable(key):
-                rows = sorted(rows, key=key, reverse=desc)
-            else:
-                rows = sorted(rows, key=lambda r, k=key: _get_field(r, k), reverse=desc)
-
-        # Apply OFFSET
-        if self._offset_val:
-            rows = rows[self._offset_val:]
-
-        # Apply LIMIT
-        if self._limit_val is not None:
-            rows = rows[:self._limit_val]
-
-        # Apply string-only column projection (callable columns already handled above)
-        if self._columns and not callable_columns:
-            rows = [_project(r, self._columns) for r in rows]
-
-        return rows
-
-    def first(self) -> Optional[Record]:
-        results = self.limit(1).execute()
-        return results[0] if results else None
-
-    def one_or_none(self) -> Optional[Record]:
-        results = self.execute()
-        if len(results) == 0:
-            return None
-        if len(results) > 1:
-            raise QueryError(f"Expected at most 1 result, got {len(results)}")
-        return results[0]
-
-    def count(self) -> int:
-        return len(self.execute())
-
-    def pluck(self, field: str) -> list[Any]:
-        """Return a flat list of values for a single field."""
-        return [r.get(field) for r in self.execute()]
-
-    def exists(self) -> bool:
-        return self.first() is not None
-
-    def __iter__(self) -> Iterator[Record]:
-        return iter(self.execute())
-
-    def __len__(self) -> int:
-        return self.count()
-
-    def _apply_group(self, rows: Collection) -> Collection:
-        """Apply GROUP BY + aggregations."""
-        if not self._group_by_keys:
-            # Global aggregation (no group keys)
-            group: dict[tuple, list] = {(): rows}
-        else:
-            group = {}
-            for r in rows:
-                key = tuple(r.get(k) for k in self._group_by_keys)
-                group.setdefault(key, []).append(r)
-
-        result = []
-        for key_vals, group_rows in group.items():
-            out: Record = {}
-            # Restore group key fields
-            for k, v in zip(self._group_by_keys, key_vals):
-                out[k] = v
-            # Add _group convenience key for easy access
-            if len(self._group_by_keys) == 1:
-                out["_group"] = key_vals[0]
-            elif len(self._group_by_keys) > 1:
-                out["_group"] = key_vals
-            # Apply aggregations
-            for alias, (fn_name, agg_field) in self._aggregations.items():
-                fn = AGG_FUNCTIONS.get(fn_name)
-                if fn is None:
-                    raise QueryError(f"Unknown aggregation function: {fn_name!r}")
-                if agg_field == "*":
-                    vals = list(range(len(group_rows)))
-                elif callable(agg_field):
-                    vals = [agg_field(r) for r in group_rows]
-                else:
-                    vals = [r.get(agg_field) for r in group_rows if r.get(agg_field) is not None]
-                out[alias] = fn(vals)
-            result.append(out)
-        return result
-
-
-# ---------------------------------------------------------------------------
-# Join execution
-# ---------------------------------------------------------------------------
-
-def _apply_join(left: Collection, clause) -> Collection:
-    if isinstance(clause, LambdaJoinClause):
-        result = []
-        for l in left:
-            for r in clause.right:
-                if clause.condition(l, r):
-                    result.append({**l, **r})
-        return result
-    right = clause.right
-    kind = clause.kind
-
-    if kind == "cross":
-        return [{**l, **r} for l in left for r in right]
-
-    right_idx: dict[Any, list[Record]] = {}
-    for r in right:
-        k = r.get(clause.on_right)
-        right_idx.setdefault(k, []).append(r)
-
-    result = []
-    matched_right: set[int] = set()
-
-    for l in left:
-        lk = l.get(clause.on_left)
-        matches = right_idx.get(lk, [])
-        if matches:
-            for r in matches:
-                result.append({**l, **r})
-                matched_right.add(id(r))
-        elif kind == "left":
-            # Left join: keep left row with nulls for right
-            result.append({**l, **{k: None for k in (right[0].keys() if right else [])}})
-
-    if kind == "right":
-        # Add unmatched right rows
-        for r in right:
-            if id(r) not in matched_right:
-                result.append({**{k: None for k in (left[0].keys() if left else [])}, **r})
-
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _get_field(record: Record, key: str) -> Any:
-    """Get a field value, supporting nested dot notation."""
-    parts = key.split(".")
-    val: Any = record
-    for p in parts:
-        if isinstance(val, dict):
-            val = val.get(p)
-        else:
-            val = getattr(val, p, None)
-    return val
-
-
-def _project(record: Record, columns: list[str]) -> Record:
-    """Project a record to selected columns."""
-    return {col: _get_field(record, col) for col in columns}
-
-
-# ---------------------------------------------------------------------------
-# Simple expression parser (for string-based WHERE clauses)
-# ---------------------------------------------------------------------------
-
-_COMPARE_OPS = {
-    "==": operator.eq,
-    "!=": operator.ne,
-    ">=": operator.ge,
-    "<=": operator.le,
-    ">":  operator.gt,
-    "<":  operator.lt,
-}
-
-
-def _parse_condition(expr: str) -> Predicate:
-    """
-    Parse a simple condition string into a predicate function.
-    Supports: field op value, AND, OR, NOT, parentheses.
-    Examples:
-        "age > 18"
-        "status == 'active' AND score >= 90"
-        "NOT archived"
-    """
-    expr = expr.strip()
-
-    # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
-        parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
-        preds = [_parse_condition(p) for p in parts]
-        return lambda r, ps=preds: all(p(r) for p in ps)
-
-    if " OR " in expr.upper():
-        parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
-        preds = [_parse_condition(p) for p in parts]
-        return lambda r, ps=preds: any(p(r) for p in ps)
-
-    if expr.upper().startswith("NOT "):
-        inner = _parse_condition(expr[4:])
-        return lambda r, p=inner: not p(r)
-
-    # Try comparison
-    for op_str, op_fn in sorted(_COMPARE_OPS.items(), key=lambda x: -len(x[0])):
-        if op_str in expr:
-            lhs, rhs = expr.split(op_str, 1)
-            lhs = lhs.strip()
-            rhs = rhs.strip()
-            rhs_val = _parse_literal(rhs)
-            return lambda r, l=lhs, o=op_fn, rv=rhs_val: o(_get_field(r, l), rv)
-
-    # IN operator
-    m = re.match(r'(\w+)\s+IN\s+\((.+)\)', expr, re.IGNORECASE)
-    if m:
-        field_name = m.group(1)
-        vals = [_parse_literal(v.strip()) for v in m.group(2).split(",")]
-        return lambda r, f=field_name, vs=vals: _get_field(r, f) in vs
-
-    # IS NULL / IS NOT NULL
-    m = re.match(r'(\w+)\s+IS\s+NOT\s+NULL', expr, re.IGNORECASE)
-    if m:
-        f = m.group(1)
-        return lambda r, fn=f: _get_field(r, fn) is not None
-
-    m = re.match(r'(\w+)\s+IS\s+NULL', expr, re.IGNORECASE)
-    if m:
-        f = m.group(1)
-        return lambda r, fn=f: _get_field(r, fn) is None
-
-    # LIKE (simple glob-style)
-    m = re.match(r'(\w+)\s+LIKE\s+[\'"](.+)[\'"]', expr, re.IGNORECASE)
-    if m:
-        f = m.group(1)
-        pattern = m.group(2).replace("%", ".*").replace("_", ".")
-        regex = re.compile(f"^{pattern}$", re.IGNORECASE)
-        return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
-
-    # Truthy field reference
-    return lambda r, fn=expr: bool(_get_field(r, fn))
-
-
-def _parse_literal(s: str) -> Any:
-    """Parse a literal value from a string."""
-    s = s.strip()
-    if s.lower() == "null" or s.lower() == "none":
-        return None
-    if s.lower() == "true":
-        return True
-    if s.lower() == "false":
-        return False
-    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
-        return s[1:-1]
-    try:
-        return int(s)
-    except ValueError:
-        pass
-    try:
-        return float(s)
-    except ValueError:
-        pass
-    return s
-
-
-# ---------------------------------------------------------------------------
-# LQL string parser — parses "SELECT ... FROM ... WHERE ... ORDER BY ... LIMIT ..."
-# ---------------------------------------------------------------------------
-
-@dataclass
-class LQLStatement:
-    columns: list[str]
-    source_name: str
-    where_clause: Optional[str] = None
-    group_by: list[str] = field(default_factory=list)
-    order_by: list[tuple[str, bool]] = field(default_factory=list)
-    limit: Optional[int] = None
-    offset: int = 0
-    distinct: bool = False
-
-
-def parse_lql(lql_string: str) -> LQLStatement:
-    """
-    Parse a LQL query string into a structured statement.
-
-    Syntax:
-        SELECT [DISTINCT] col1, col2, ...
-        FROM   source_name
-        WHERE  condition
-        GROUP BY col1, col2
-        ORDER BY col1 [DESC], col2 [ASC]
-        LIMIT  n
-        OFFSET n
-    """
-    s = lql_string.strip()
-
-    # Extract LIMIT
-    limit = None
-    m = re.search(r'\bLIMIT\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        limit = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract OFFSET
-    offset = 0
-    m = re.search(r'\bOFFSET\s+(\d+)', s, re.IGNORECASE)
-    if m:
-        offset = int(m.group(1))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract ORDER BY
-    order_by: list[tuple[str, bool]] = []
-    m = re.search(r'\bORDER\s+BY\s+(.+?)(?=\bWHERE\b|\bGROUP\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        for part in m.group(1).split(","):
-            part = part.strip()
-            desc = part.upper().endswith(" DESC")
-            key = re.sub(r'\s+(ASC|DESC)$', '', part, flags=re.IGNORECASE).strip()
-            order_by.append((key, desc))
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract GROUP BY
-    group_by: list[str] = []
-    m = re.search(r'\bGROUP\s+BY\s+(.+?)(?=\bWHERE\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        group_by = [k.strip() for k in m.group(1).split(",")]
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract WHERE
-    where_clause = None
-    m = re.search(r'\bWHERE\s+(.+?)(?=\bGROUP\b|\bORDER\b|\bHAVING\b|$)', s, re.IGNORECASE)
-    if m:
-        where_clause = m.group(1).strip()
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract FROM
-    source_name = ""
-    m = re.search(r'\bFROM\s+(\w+)', s, re.IGNORECASE)
-    if m:
-        source_name = m.group(1)
-        s = s[:m.start()] + s[m.end():]
-
-    # Extract SELECT [DISTINCT] columns
-    distinct = False
-    m = re.match(r'\s*SELECT\s+', s, re.IGNORECASE)
-    if m:
-        s = s[m.end():]
-    if s.upper().startswith("DISTINCT "):
-        distinct = True
-        s = s[9:]
-    columns_str = s.strip()
-    if columns_str == "*":
-        columns: list[str] = []
-    else:
-        columns = [c.strip() for c in columns_str.split(",")]
-
-    return LQLStatement(
-        columns=columns,
-        source_name=source_name,
-        where_clause=where_clause,
-        group_by=group_by,
-        order_by=order_by,
-        limit=limit,
-        offset=offset,
-        distinct=distinct,
-    )
-
-
-def lql(query_string: str, context: Optional[dict[str, Collection]] = None) -> Collection:
-    """
-    Execute a LQL query string against a context of named collections.
-
-    Example:
-        users = [{"name": "alice", "age": 30}, {"name": "bob", "age": 17}]
-        result = lql("SELECT name FROM users WHERE age >= 18", {"users": users})
-    """
-    stmt = parse_lql(query_string)
-    ctx = context or {}
-
-    source = ctx.get(stmt.source_name, [])
-
-    q = Query().from_(source)
-
-    if stmt.where_clause:
-        # Normalize SQL-style single = to == for equality comparisons
-        normalized = re.sub(r'(?<![!<>=])=(?!=)', '==', stmt.where_clause)
-        q = q.where(normalized)
-
-    if stmt.group_by:
-        q = q.group_by(*stmt.group_by)
-
-    for col in (stmt.columns or []):
-        # Detect aggregations like "COUNT(*) AS total"
-        m = re.match(r'(\w+)\((\w+|\*)\)\s+AS\s+(\w+)', col, re.IGNORECASE)
-        if m:
-            fn, field, alias = m.group(1), m.group(2), m.group(3)
-            q = q.aggregate(alias, fn, field)
-
-    for key, desc in stmt.order_by:
-        q = q.order_by(key, descending=desc)
-
-    if stmt.distinct:
-        q = q.distinct()
-
-    if stmt.offset:
-        q = q.offset(stmt.offset)
-
-    if stmt.limit is not None:
-        q = q.limit(stmt.limit)
-
-    if stmt.columns and stmt.columns != ["*"]:
-        plain_cols = [c for c in stmt.columns if not re.search(r'\(', c)]
-        if plain_cols:
-            q = q.select(*plain_cols)
-
-    return q.execute()
-
-
-# ---------------------------------------------------------------------------
-# Convenience factory
-# ---------------------------------------------------------------------------
-
-def select(*columns: str) -> Query:
-    """Start a fluent query with column selection."""
-    return Query().select(*columns)
-
-
-def from_(source: Iterable[Any]) -> Query:
-    """Start a fluent query from a data source."""
-    return Query().from_(source)
-
-
-# ---------------------------------------------------------------------------
-# Error
-# ---------------------------------------------------------------------------
-
-class QueryError(Exception):
-    """Raised when a LQL query cannot be executed."""
-
-
-# ---------------------------------------------------------------------------
-# LATERALUS runtime builtins — these get injected by engines.py
-# ---------------------------------------------------------------------------
-
-def get_query_builtins() -> dict:
-    """Return builtins for the LATERALUS runtime."""
-    return {
-        "lql":     lql,
-        "select":  select,
-        "from_":   from_,
-        "Query":   Query,
-        "QueryError": QueryError,
-    }
+                        if result_selector:
+                            result.append(result_selector(left_default, r_item))
+                        else:
+                            merged = dict(left_default)
+                            for k, v in r_item.items():
+                                merged[k] = v
+                            result.append(merged)
+
+            return result
+
+        self._operations.append(op)
+        return self
+
+    def execute(self) -> List[Dict[str, Any]]:
+        """Execute all queued query operations on the base data source."""
+        current = list(self._data)
+        for op in self._operations:
+            current = op(current)
+        return current
