@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -267,6 +269,308 @@ LATERALUS_SNIPPETS = {
 }
 
 
+
+# --- Stdlib hover index -------------------------------------------------
+#
+# Signatures are parsed from ``stdlib/*.ltl`` at startup (see
+# ``LateralusLSP.__init__``); no extra data files are needed.  A hover on a
+# stdlib function name shows its signature plus the first docstring line
+# (the first ``///`` line above the declaration, falling back to a plain
+# ``//`` summary comment when a module uses those instead).  Names that are
+# defined by several modules (``encode``, ``parse``, ``new`` ...) show every
+# candidate; qualifying the call as ``module.name`` (or ``module::name``)
+# narrows the hover to that module.
+
+@dataclass
+class StdlibFunction:
+    """One function declaration found in a ``stdlib/*.ltl`` module."""
+    name: str
+    module: str          # file stem, e.g. "base64" for stdlib/base64.ltl
+    signature: str       # e.g. "pub fn encode(data: str) -> str"
+    doc: str = ""        # first docstring / summary-comment line, if any
+    is_public: bool = True
+    line: int = 0        # 1-based line of the declaration in its module
+
+
+_RE_STDLIB_FN = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<pub>pub[ \t]+)?(?P<async>async[ \t]+)?"
+    r"fn[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*(?P<generics><[^>\n]*>)?[ \t]*\("
+)
+_DECORATIVE_DOC = re.compile(r"^[\-=\u2500\u2014_#*\s]+$")
+
+
+def _first_doc_line(lines: list[str], fn_index: int) -> str:
+    """First docstring line in the comment block directly above a fn.
+
+    ``///`` doc comments win; a contiguous plain ``//`` block is used as a
+    fallback summary.  Decorative rules / section headers and ``@param``
+    style tags are skipped.  A blank line ends the block.
+    """
+    block: list[str] = []
+    i = fn_index - 1
+    while i >= 0:
+        stripped = lines[i].strip()
+        if stripped.startswith("///"):
+            block.append(stripped[3:].strip())
+        elif stripped.startswith("//"):
+            block.append(stripped[2:].strip())
+        elif stripped.startswith("@") and block:
+            pass  # attribute between doc block and declaration
+        elif stripped.startswith("@"):
+            pass  # attribute directly above the declaration; keep looking
+        else:
+            break
+        i -= 1
+    block.reverse()
+    for text in block:
+        if not text or _DECORATIVE_DOC.match(text):
+            continue
+        if text.startswith("--") and text.endswith("--"):
+            continue  # section header, e.g. "// -- Encoding ----"
+        if text.startswith("@"):
+            continue  # @param / @return tags are not a summary
+        return text
+    return ""
+
+
+def _scan_balanced(text: str, start: int) -> int:
+    """Index just past the ``)`` matching the ``(`` at ``start``.
+
+    String literals and ``//`` comments are skipped so parentheses inside
+    default values or comments do not unbalance the scan.  Returns
+    ``len(text)`` when the paren never closes.
+    """
+    depth = 0
+    i = start
+    quote = ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "/" and text[i:i + 2] == "//":
+            nl = text.find("\n", i)
+            i = len(text) if nl < 0 else nl
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _normalise_params(params: str) -> str:
+    params = re.sub(r"\s+", " ", params).strip()
+    params = re.sub(r"\s+,", ",", params)
+    params = re.sub(r",\s*", ", ", params)
+    return params
+
+
+def parse_stdlib_source(text: str, module: str) -> list[StdlibFunction]:
+    """Parse every function signature out of one stdlib module's source."""
+    lines = text.split("\n")
+    # Byte offset of each line start, for multi-line signature scans.
+    offsets = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line) + 1
+
+    functions: list[StdlibFunction] = []
+    for idx, line in enumerate(lines):
+        m = _RE_STDLIB_FN.match(line)
+        if not m:
+            continue
+        # Top-level fns and impl/struct methods (indent <= 4).  Deeper
+        # indentation is a nested helper inside another function body.
+        if len(m.group("indent").expandtabs(4)) > 4:
+            continue
+        open_paren = offsets[idx] + m.end() - 1
+        close = _scan_balanced(text, open_paren)
+        params = _normalise_params(text[open_paren + 1:close - 1])
+
+        # Return type / trailing clause: text after ")" up to the body
+        # brace, a semicolon, or end of line for body-less declarations.
+        rest = text[close:].split("\n", 1)[0]
+        rest = rest.split("//", 1)[0]
+        for sep in ("{", ";"):
+            if sep in rest:
+                rest = rest.split(sep, 1)[0]
+        rest = re.sub(r"\s+", " ", rest).strip().rstrip(":").strip()
+        # Only keep a trailing clause that looks like a return type or a
+        # where-clause; anything else is body text from a one-liner.
+        if rest and not (rest.startswith("->") or rest.startswith("where")):
+            rest = ""
+
+        signature = (
+            ("pub " if m.group("pub") else "")
+            + ("async " if m.group("async") else "")
+            + f"fn {m.group('name')}{m.group('generics') or ''}({params})"
+            + (f" {rest}" if rest else "")
+        )
+        functions.append(StdlibFunction(
+            name=m.group("name"),
+            module=module,
+            signature=signature,
+            doc=_first_doc_line(lines, idx),
+            is_public=bool(m.group("pub")),
+            line=idx + 1,
+        ))
+    return functions
+
+
+def _stdlib_dir_candidates(explicit: Optional[str] = None) -> list[Path]:
+    if explicit:
+        # An explicitly configured directory is authoritative.
+        return [Path(explicit)]
+    candidates: list[Path] = []
+    env_dir = os.environ.get("LATERALUS_STDLIB_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    here = Path(__file__).resolve().parent
+    candidates += [
+        here.parent / "stdlib",   # repo layout: lateralus_lang/ + stdlib/
+        here / "stdlib",          # bundled inside the package
+        Path.cwd() / "stdlib",
+        Path.cwd().parent / "stdlib",
+    ]
+    return candidates
+
+
+def find_stdlib_dir(explicit: Optional[str] = None) -> Optional[Path]:
+    """Locate the ``stdlib/`` directory of ``.ltl`` modules, if present."""
+    for cand in _stdlib_dir_candidates(explicit):
+        try:
+            if cand.is_dir() and any(cand.glob("*.ltl")):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def load_stdlib_index(
+    stdlib_dir: Optional[str] = None,
+) -> dict[str, list[StdlibFunction]]:
+    """Parse ``stdlib/*.ltl`` into ``{function_name: [candidates]}``.
+
+    Unreadable modules are skipped rather than failing server startup.
+    Returns an empty index when no stdlib directory can be found (hover
+    then falls back to builtins/keywords only, as before).
+    """
+    directory = find_stdlib_dir(stdlib_dir)
+    index: dict[str, list[StdlibFunction]] = {}
+    if directory is None:
+        return index
+    for path in sorted(directory.glob("*.ltl")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for fn in parse_stdlib_source(text, path.stem):
+            index.setdefault(fn.name, []).append(fn)
+    return index
+
+
+_STDLIB_INDEX: Optional[dict[str, list[StdlibFunction]]] = None
+
+
+def get_stdlib_index(
+    force_reload: bool = False,
+) -> dict[str, list[StdlibFunction]]:
+    """The process-wide stdlib index, parsed once on first use."""
+    global _STDLIB_INDEX
+    if _STDLIB_INDEX is None or force_reload:
+        _STDLIB_INDEX = load_stdlib_index()
+    return _STDLIB_INDEX
+
+
+def lookup_stdlib(
+    name: str,
+    module: Optional[str] = None,
+    index: Optional[dict[str, list[StdlibFunction]]] = None,
+) -> list[StdlibFunction]:
+    """Candidates for ``name``, optionally narrowed to one module.
+
+    Public declarations win over private helpers of the same name; when a
+    module has no ``pub`` functions at all its plain declarations are the
+    API, so they are returned when no public candidate exists.
+    """
+    if index is None:
+        index = get_stdlib_index()
+    candidates = index.get(name, [])
+    if module:
+        narrowed = [c for c in candidates if c.module == module]
+        if narrowed:
+            candidates = narrowed
+    public = [c for c in candidates if c.is_public]
+    return public or candidates
+
+
+def _word_span(doc: TextDocument, line: int, character: int) -> tuple[int, int]:
+    text = doc.get_line(line)
+    if not text or character > len(text):
+        return (0, 0)
+    start = min(character, len(text))
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        start -= 1
+    end = min(character, len(text))
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    return (start, end)
+
+
+def _qualified_name_at(
+    doc: TextDocument, line: int, character: int,
+) -> tuple[Optional[str], str]:
+    """``(module, name)`` for the word at a position.
+
+    Recognises ``module.name``, ``module::name``, and hovering the module
+    part of either form.  ``module`` is ``None`` for a bare name.
+    """
+    text = doc.get_line(line)
+    start, end = _word_span(doc, line, character)
+    word = text[start:end]
+    if not word:
+        return (None, "")
+    before = re.search(r"([A-Za-z_]\w*)\s*(?:\.|::)\s*$", text[:start])
+    if before:
+        return (before.group(1), word)
+    after = re.match(r"\s*(?:\.|::)\s*([A-Za-z_]\w*)", text[end:])
+    if after:
+        return (word, after.group(1))
+    return (None, word)
+
+
+def _stdlib_hover_value(candidates: list[StdlibFunction]) -> str:
+    if len(candidates) == 1:
+        fn = candidates[0]
+        value = f"```lateralus\n{fn.signature}\n```"
+        if fn.doc:
+            value += f"\n\n{fn.doc}"
+        value += f"\n\n*stdlib/{fn.module}.ltl*"
+        return value
+    sig_lines = "\n".join(
+        f"{fn.signature}  // stdlib/{fn.module}.ltl" for fn in candidates
+    )
+    value = (
+        f"`{candidates[0].name}` is defined in {len(candidates)} stdlib "
+        f"modules — qualify as `module.{candidates[0].name}` to narrow:\n\n"
+        f"```lateralus\n{sig_lines}\n```"
+    )
+    docs = [f"- **{fn.module}**: {fn.doc}" for fn in candidates if fn.doc]
+    if docs:
+        value += "\n\n" + "\n".join(docs)
+    return value
+
+
 def collect_diagnostics(doc: TextDocument) -> list[dict]:
     """Analyze document using the full LATERALUS compiler pipeline.
 
@@ -398,7 +702,8 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
-def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
+def get_hover(doc: TextDocument, line: int, character: int,
+              stdlib_index: Optional[dict] = None) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
     if not word:
@@ -438,6 +743,18 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": keyword_docs[word],
+            },
+        }
+
+    # Stdlib functions, parsed from stdlib/*.ltl at startup.  A qualified
+    # call (module.name) narrows same-named functions to that module.
+    module, name = _qualified_name_at(doc, line, character)
+    candidates = lookup_stdlib(name or word, module, stdlib_index)
+    if candidates:
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": _stdlib_hover_value(candidates),
             },
         }
 
@@ -636,7 +953,8 @@ def get_references(doc: TextDocument, line: int, character: int,
 
 # --- Signature Help ---------------------------------------------------
 
-def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional[dict]:
+def get_signature_help(doc: TextDocument, line: int, character: int,
+                       stdlib_index: Optional[dict] = None) -> Optional[dict]:
     """Provide signature help when inside function call parens."""
     line_text = doc.get_line(line)
     before = line_text[:character]
@@ -708,6 +1026,25 @@ def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional
                 "activeParameter": comma_count,
             }
 
+    # Stdlib functions (same index as hover).  Same-named functions from
+    # several modules are offered as alternative signatures unless the
+    # call is qualified as module.name.
+    qual = re.search(r"([A-Za-z_]\w*)\s*(?:\.|::)\s*$",
+                     before[:fn_name_start])
+    candidates = lookup_stdlib(
+        fn_name, qual.group(1) if qual else None, stdlib_index)
+    if candidates:
+        return {
+            "signatures": [{
+                "label": fn.signature,
+                "documentation": (fn.doc + "\n" if fn.doc else "")
+                                 + f"stdlib/{fn.module}.ltl",
+                "activeParameter": comma_count,
+            } for fn in candidates],
+            "activeSignature": 0,
+            "activeParameter": comma_count,
+        }
+
     return None
 
 
@@ -716,10 +1053,18 @@ def get_signature_help(doc: TextDocument, line: int, character: int) -> Optional
 class LateralusLSP:
     """The LATERALUS Language Server."""
 
-    def __init__(self):
+    def __init__(self, stdlib_dir: Optional[str] = None):
         self.documents = DocumentManager()
         self.initialized = False
         self.shutdown_requested = False
+        # Parse stdlib/*.ltl signatures once, at startup, for hover and
+        # signature help.  A missing/unreadable stdlib degrades to the
+        # previous builtin/keyword-only behaviour instead of failing.
+        try:
+            self.stdlib_index = load_stdlib_index(stdlib_dir)
+        except Exception:
+            log.debug("stdlib index load failed", exc_info=True)
+            self.stdlib_index = {}
 
     def handle_message(self, msg: dict) -> Optional[dict]:
         """Handle an incoming JSON-RPC message."""
@@ -836,7 +1181,8 @@ class LateralusLSP:
 
         hover = None
         if doc:
-            hover = get_hover(doc, pos["line"], pos["character"])
+            hover = get_hover(doc, pos["line"], pos["character"],
+                              self.stdlib_index)
 
         return {
             "jsonrpc": "2.0",
@@ -874,7 +1220,8 @@ class LateralusLSP:
         uri = params["textDocument"]["uri"]
         pos = params["position"]
         doc = self.documents.get(uri)
-        result = get_signature_help(doc, pos["line"], pos["character"]) if doc else None
+        result = get_signature_help(doc, pos["line"], pos["character"],
+                                    self.stdlib_index) if doc else None
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
     def handle_formatting(self, msg_id: int, params: dict) -> dict:
