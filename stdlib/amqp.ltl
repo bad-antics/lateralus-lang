@@ -115,19 +115,25 @@ pub fn protocol_header() -> list {
 }
 
 // -- Frame envelope -------------------------------------------------
+// NOTE: the channel parameter is spelled `chan` here, not `channel`:
+// the parser reads a bare `channel` in expression position as the v1.6
+// `channel<T>(capacity)` concurrency primitive (parser.py, ChannelExpr),
+// so `enc_u16(channel)` inside frame() evaluated to a Channel object
+// and raised `TypeError` instead of encoding the channel id. Renaming
+// the parameter is the minimal fix; the parser-side fix is a follow-up.
 
-pub fn frame(ftype: int, channel: int, payload: list) -> list {
+pub fn frame(ftype: int, chan: int, payload: list) -> list {
     return enc_u8(ftype)
-         + enc_u16(channel)
+         + enc_u16(chan)
          + enc_u32(len(payload))
          + payload
          + enc_u8(frame_end())
 }
 
-pub fn method_frame(channel: int, class_id: int, method_id: int,
+pub fn method_frame(chan: int, class_id: int, method_id: int,
                     args: list) -> list {
     let payload = enc_u16(class_id) + enc_u16(method_id) + args
-    return frame(frame_method(), channel, payload)
+    return frame(frame_method(), chan, payload)
 }
 
 /// Parse one frame starting at `i`.  Returns nil if the buffer is
@@ -212,13 +218,13 @@ pub fn content_header(body_size: int) -> list {
 }
 
 /// Build a full publish triple of frames for one body payload.
-pub fn publish_frames(channel: int, exchange: str, routing_key: str,
+pub fn publish_frames(chan: int, exchange: str, routing_key: str,
                        mandatory: bool, immediate: bool,
                        body: list) -> list {
-    let method = method_frame(channel, class_basic(), method_basic_publish(),
+    let method = method_frame(chan, class_basic(), method_basic_publish(),
                               basic_publish_args(exchange, routing_key,
                                                   mandatory, immediate))
-    let header = frame(frame_header(), channel, content_header(len(body)))
-    let body_frame = frame(frame_body(), channel, body)
+    let header = frame(frame_header(), chan, content_header(len(body)))
+    let body_frame = frame(frame_body(), chan, body)
     return method + header + body_frame
 }
