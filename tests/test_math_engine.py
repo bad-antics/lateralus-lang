@@ -243,6 +243,19 @@ class TestDual:
         assert result.val == pytest.approx(math.e)
         assert result.dot == pytest.approx(math.e)
 
+    def test_abs_signed_zero_and_signs(self):
+        assert abs(Dual(-3.0, 2.0)).val == 3.0
+        assert abs(Dual(-3.0, 2.0)).dot == -2.0
+        assert abs(Dual(3.0, 2.0)).val == 3.0
+        assert abs(Dual(3.0, 2.0)).dot == 2.0
+        assert abs(Dual(-0.0, 1.0)).val == 0.0
+        assert abs(Dual(0.0, -1.0)).dot == 0.0
+
+    def test_abs_nan_residual_propagates(self):
+        result = abs(Dual(2.0, 1.0) - Dual(math.nan, 0.0))
+        assert math.isnan(result.val)
+        assert math.isnan(result.dot)
+
 
 # -------------------------------------------------------------------------
 # Statistics

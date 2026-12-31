@@ -575,11 +575,13 @@ class Dual:
         return Dual(-self.val, -self.dot)
 
     def __abs__(self):
+        if math.isnan(self.val):
+            return Dual(math.nan, math.nan)
         if self.val > 0:
             return Dual(self.val, self.dot)
         elif self.val < 0:
             return Dual(-self.val, -self.dot)
-        return Dual(0, 0)  # not differentiable at 0
+        return Dual(0.0, 0.0)  # not differentiable at 0
 
     def __repr__(self):
         return f"Dual({self.val}, {self.dot})"
