@@ -217,11 +217,15 @@ def match_pattern(value: Any, pattern: Pattern) -> MatchResult:
     # --- Range pattern ----------------------------------------------------
     if kind == PatternKind.RANGE:
         start, end, inclusive = pattern.value
-        if value < start:
-            return MATCH_FAILURE
-        if inclusive and value > end:
-            return MATCH_FAILURE
-        if not inclusive and value >= end:
+        try:
+            if value < start:
+                return MATCH_FAILURE
+            if inclusive and value > end:
+                return MATCH_FAILURE
+            if not inclusive and value >= end:
+                return MATCH_FAILURE
+        except TypeError:
+            # Incompatible ordering is a miss, so later arms can still match.
             return MATCH_FAILURE
         return MATCH_SUCCESS
 
