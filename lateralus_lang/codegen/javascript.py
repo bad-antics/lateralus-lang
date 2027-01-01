@@ -234,7 +234,7 @@ const __ltl = {
   forEach:  (arr, fn) => { arr.forEach(fn); return arr; },
   flat_map: (arr, fn) => arr.flatMap(fn),
   zip:      (...arrays) => arrays[0].map((_, i) => arrays.map(a => a[i])),
-  sort:     (arr, fn) => [...arr].sort(fn),
+  sort:     (arr, fn) => typeof fn === "function" ? [...arr].sort(fn) : [...arr].sort((a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))),
   sort_by:  (arr, key) => [...arr].sort((a, b) => a[key] < b[key] ? -1 : 1),
   reverse:  (arr) => [...arr].reverse(),
   take:     (arr, n) => arr.slice(0, n),
