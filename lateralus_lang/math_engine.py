@@ -701,8 +701,18 @@ def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
     if n != len(y):
         raise ValueError("x and y must have same length")
     mx, my = mean(x), mean(y)
-    ss_xx = sum((xi - mx) ** 2 for xi in x)
-    ss_xy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
+    # Scale deviations before squaring so large coordinate magnitudes do not
+    # overflow ss_xx or ss_xy.  Dividing both sums by the same factor leaves
+    # their ratio (the slope) unchanged.
+    max_dev = max(
+        max((abs(xi - mx) for xi in x), default=0.0),
+        max((abs(yi - my) for yi in y), default=0.0),
+    )
+    if max_dev == 0:
+        raise ValueError("all x values are identical — infinite slope")
+    inv = 1.0 / max_dev
+    ss_xx = sum(((xi - mx) * inv) ** 2 for xi in x)
+    ss_xy = sum(((xi - mx) * inv) * ((yi - my) * inv) for xi, yi in zip(x, y))
     if ss_xx == 0:
         raise ValueError("all x values are identical — infinite slope")
     slope = ss_xy / ss_xx
