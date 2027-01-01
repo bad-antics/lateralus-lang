@@ -128,6 +128,8 @@ demonstrates the WASM backend actually works end to end.
 - **$25** — port any idiomatic 50-line Python/Go/Rust program to
   Lateralus (must compile with `lateralus c` and beat the original
   on wall time)
+- **$25** — port the egg-drop puzzle solver to Lateralus (must include
+  test cases for 2 eggs/100 floors and 3 eggs/100 floors)
 - **$10** — open a high-signal bug report with a minimal reproducer
 
 Drop them in `BOUNTIES-LOG.md` when claimed; we'll review and pay weekly.
