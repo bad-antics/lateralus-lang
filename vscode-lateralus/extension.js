@@ -23,6 +23,11 @@ let outputChannel;
 /** @type {vscode.StatusBarItem} */
 let statusBarItem;
 
+/** @type {vscode.StatusBarItem} */
+let runStatusBarItem;
+
+const RUN_IDLE_TEXT = "$(play) LTL run";
+
 /**
  * Find the Python interpreter to use for the LSP server.
  * Checks: 1) config setting, 2) python3, 3) python
@@ -1005,6 +1010,87 @@ function updateStatus(state) {
     statusBarItem.show();
 }
 
+// --- Run Current File -----------------------------------------------------
+
+function setRunStatus(text, tooltip) {
+    runStatusBarItem.text = text;
+    runStatusBarItem.tooltip = tooltip;
+    runStatusBarItem.show();
+}
+
+function restoreRunStatusSoon() {
+    setTimeout(() => {
+        if (runStatusBarItem) setRunStatus(RUN_IDLE_TEXT, "Run current file with lateralus");
+    }, 4000);
+}
+
+function runCurrentFile() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== "lateralus" || editor.document.isUntitled) {
+        vscode.window.showWarningMessage(
+            "Lateralus: open a saved .ltl file to run it."
+        );
+        return;
+    }
+
+    const filePath = editor.document.uri.fsPath;
+    outputChannel.clear();
+    outputChannel.show();
+    outputChannel.appendLine(`$ lateralus run ${filePath}`);
+    setRunStatus("$(sync~spin) LTL running", "Running current file with lateralus");
+
+    let settled = false;
+    const settle = (text, tooltip) => {
+        if (settled) return;
+        settled = true;
+        if (runStatusBarItem) setRunStatus(text, tooltip);
+        restoreRunStatusSoon();
+    };
+
+    // On Windows the CLI is often a .cmd shim, so the spawn needs a shell. That
+    // also means Node concatenates the arguments without quoting them, which
+    // breaks any path containing spaces. Quote the path ourselves in that case.
+    const isWindows = process.platform === "win32";
+    const quotedPath = `"${filePath.replace(/"/g, '\\"')}"`;
+
+    let child;
+    try {
+        child = isWindows
+            ? spawn(`lateralus run ${quotedPath}`, { shell: true, windowsHide: true })
+            : spawn("lateralus", ["run", filePath], { windowsHide: true });
+    } catch (err) {
+        outputChannel.appendLine(`[lateralus] Failed to launch: ${err.message}`);
+        vscode.window.showErrorMessage(`Lateralus: failed to launch CLI — ${err.message}`);
+        settle("$(error) LTL launch failed", `lateralus could not be started: ${err.message}`);
+        return;
+    }
+
+    child.stdout.on("data", (chunk) => outputChannel.append(chunk.toString()));
+    child.stderr.on("data", (chunk) => outputChannel.append(chunk.toString()));
+
+    child.on("error", (err) => {
+        outputChannel.appendLine(`[lateralus] Run error: ${err.message}`);
+        vscode.window.showErrorMessage(
+            `Lateralus: could not run "${filePath}" — ${err.message}`
+        );
+        settle("$(error) LTL run failed", `Run failed: ${err.message}`);
+    });
+
+    child.on("close", (code, signal) => {
+        if (signal) {
+            outputChannel.appendLine(`[lateralus] Run terminated by signal ${signal}`);
+            settle(`$(error) LTL ${signal}`, `Run terminated by signal ${signal}`);
+            return;
+        }
+        outputChannel.appendLine(`[lateralus] Run exited with code ${code}`);
+        if (code === 0) {
+            settle("$(check) LTL pass", "Run succeeded");
+        } else {
+            settle(`$(error) LTL exit ${code}`, `Run failed with exit code ${code}`);
+        }
+    });
+}
+
 // --- Extension Lifecycle --------------------------------------------------
 
 function activate(context) {
@@ -1015,6 +1101,12 @@ function activate(context) {
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "lateralus.restartServer";
     context.subscriptions.push(statusBarItem);
+
+    // Run-file status bar button
+    runStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+    runStatusBarItem.command = "lateralus.runFile";
+    setRunStatus(RUN_IDLE_TEXT, "Run current file with lateralus");
+    context.subscriptions.push(runStatusBarItem);
 
     // Diagnostics collection
     diagnosticCollection = vscode.languages.createDiagnosticCollection("lateralus");
@@ -1096,6 +1188,9 @@ function activate(context) {
         vscode.commands.registerCommand("lateralus.showOutput", () => {
             outputChannel.show();
         }),
+        vscode.commands.registerCommand("lateralus.runFile", () => {
+            runCurrentFile();
+        }),
         vscode.commands.registerCommand("lateralus.formatDocument", () => {
             vscode.commands.executeCommand("editor.action.formatDocument");
         }),
@@ -1166,6 +1261,10 @@ function deactivate() {
     stopServer();
     if (outputChannel) outputChannel.dispose();
     if (statusBarItem) statusBarItem.dispose();
+    if (runStatusBarItem) {
+        runStatusBarItem.dispose();
+        runStatusBarItem = null;
+    }
 }
 
 module.exports = { activate, deactivate };
