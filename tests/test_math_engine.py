@@ -15,6 +15,7 @@ from lateralus_lang.math_engine import (
     correlation,
     derivative,
     dual_exp,
+    gradient,
     dual_sin,
     linear_regression,
     mean,
@@ -296,3 +297,16 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+# -------------------------------------------------------------------------
+# gradient()
+# -------------------------------------------------------------------------
+
+class TestGradient:
+    def test_gradient_constant_branch(self):
+        def f(x, y):
+            return max(0.0, x + y)
+
+        assert gradient(f, [2.0, 1.0]) == [1.0, 1.0]
+        assert gradient(f, [-2.0, 1.0]) == [0.0, 0.0]
