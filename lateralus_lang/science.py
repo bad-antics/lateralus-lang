@@ -307,9 +307,11 @@ def moving_average(data: list[float], window: int) -> list[float]:
 
 
 def convolve(signal: list[float], kernel: list[float]) -> list[float]:
-    """Linear convolution."""
+    """Linear convolution, returning no samples if either input is empty."""
     n = len(signal)
     m = len(kernel)
+    if n == 0 or m == 0:
+        return []
     result = [0.0] * (n + m - 1)
     for i in range(n):
         for j in range(m):
