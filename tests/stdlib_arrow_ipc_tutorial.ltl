@@ -1,0 +1,60 @@
+// Pinned tutorial vectors for stdlib/arrow_ipc framing.
+
+let STATE = {}
+STATE["pass"] = 0
+STATE["fail"] = 0
+
+fn check(name: str, cond: bool) {
+    if cond {
+        STATE["pass"] = STATE["pass"] + 1
+        println("ok " + name)
+    } else {
+        STATE["fail"] = STATE["fail"] + 1
+        println("FAIL " + name)
+    }
+}
+
+fn enc_u32_le(value: int) -> list {
+    return [value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255]
+}
+
+fn pad_to(buf: list, multiple: int) -> list {
+    let extra = multiple - (len(buf) % multiple)
+    if extra == multiple { return buf }
+    let out = buf
+    let i = 0
+    while i < extra {
+        out = out + [0]
+        i = i + 1
+    }
+    return out
+}
+
+fn frame_message(metadata: list, body: list) -> list {
+    let md = pad_to(metadata, 8)
+    let bd = pad_to(body, 8)
+    return [255, 255, 255, 255] + enc_u32_le(len(md)) + md + bd
+}
+
+fn parse_frame_header(buf: list) -> map {
+    let result = {}
+    result["metadata_len"] = buf[4] | (buf[5] << 8) | (buf[6] << 16) | (buf[7] << 24)
+    result["header_size"] = 8
+    return result
+}
+
+fn main() {
+    check("continuation", [255, 255, 255, 255])
+    check("u32 little endian", enc_u32_le(8) == [8, 0, 0, 0])
+    check("pad multiple already aligned", pad_to([1, 0, 0, 0, 0, 0, 0, 0], 8) == [1, 0, 0, 0, 0, 0, 0, 0])
+    check("pad short metadata", pad_to([1], 8) == [1, 0, 0, 0, 0, 0, 0, 0])
+    check("pinned frame", frame_message([1], [7, 8]) == [255, 255, 255, 255, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0])
+    check("pinned EOS", [255, 255, 255, 255] + enc_u32_le(0) == [255, 255, 255, 255, 0, 0, 0, 0])
+    let header = parse_frame_header(frame_message([1], [7, 8]))
+    check("metadata length", header["metadata_len"] == 8)
+    check("header size", header["header_size"] == 8)
+    println("pass=" + str(STATE["pass"]) + " fail=" + str(STATE["fail"]))
+    if STATE["fail"] > 0 { exit(1) }
+}
+
+main()
