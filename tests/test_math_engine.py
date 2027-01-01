@@ -16,6 +16,8 @@ from lateralus_lang.math_engine import (
     derivative,
     dual_exp,
     dual_sin,
+    dual_sqrt,
+    gradient,
     linear_regression,
     mean,
     median,
@@ -242,6 +244,23 @@ class TestDual:
         result = dual_exp(x)
         assert result.val == pytest.approx(math.e)
         assert result.dot == pytest.approx(math.e)
+
+    def test_dual_sqrt_positive(self):
+        x = Dual(0.25, 1.0)
+        result = dual_sqrt(x)
+        assert result.val == pytest.approx(0.5)
+        assert result.dot == pytest.approx(1.0)
+
+    def test_dual_sqrt_zero_nonzero_tangent_raises(self):
+        with pytest.raises(ValueError, match="undefined at zero"):
+            derivative(dual_sqrt, 0.0)
+        with pytest.raises(ValueError, match="undefined at zero"):
+            gradient(lambda x, y: (dual_sqrt(x) - 1) * (dual_sqrt(x) - 1) + y, [0.0, 2.0])
+
+    def test_dual_sqrt_zero_zero_tangent_ok(self):
+        result = dual_sqrt(Dual(0.0, 0.0))
+        assert result.val == 0.0
+        assert result.dot == 0.0
 
 
 # -------------------------------------------------------------------------

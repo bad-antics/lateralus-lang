@@ -628,7 +628,11 @@ def dual_sqrt(x: Dual) -> Dual:
     if x.val < 0:
         raise ValueError("dual_sqrt: negative argument")
     s = math.sqrt(x.val)
-    return Dual(s, x.dot / (2 * s) if s != 0 else 0)
+    if s == 0:
+        if x.dot != 0:
+            raise ValueError("dual_sqrt: derivative undefined at zero")
+        return Dual(0.0, 0.0)
+    return Dual(s, x.dot / (2 * s))
 
 
 def derivative(fn: Callable[[Dual], Dual], x: float) -> float:
