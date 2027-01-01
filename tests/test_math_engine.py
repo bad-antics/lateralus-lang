@@ -252,6 +252,17 @@ class TestStatistics:
     def test_mean(self):
         assert mean([1, 2, 3, 4, 5]) == pytest.approx(3.0)
 
+    @pytest.mark.parametrize("large", [1e308, -1e308])
+    def test_mean_when_sum_overflows(self, large):
+        assert mean([large, large, -large]) == large / 3
+        assert mean([large, large]) == large
+        assert mean([large, large, -large, -large]) == 0.0
+
+    def test_mean_nonfinite_inputs(self):
+        assert mean([math.inf, 1.0]) == math.inf
+        assert math.isnan(mean([math.inf, -math.inf]))
+        assert math.isnan(mean([math.nan, 1.0]))
+
     def test_median_odd(self):
         assert median([1, 3, 5]) == 3
 

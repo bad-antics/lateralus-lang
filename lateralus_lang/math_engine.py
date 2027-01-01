@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import statistics
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -655,7 +656,11 @@ def gradient(fn: Callable, point: List[float]) -> List[float]:
 def mean(data: List[float]) -> float:
     if not data:
         raise ValueError("mean of empty dataset")
-    return sum(data) / len(data)
+    total = sum(data)
+    if isinstance(total, float) and math.isinf(total) and all(map(math.isfinite, data)):
+        # The sum overflowed even though the mean is representable.
+        return statistics.mean(data)
+    return total / len(data)
 
 
 def median(data: List[float]) -> float:
