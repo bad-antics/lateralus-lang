@@ -2128,6 +2128,32 @@ function renderOutput(linesArr, lineCount, elapsed, offline) {
     return html;
 }
 
+// ── local wasm path: Pyodide worker compiles lateralus_lang → wasm ──
+var wasmWorker = null;
+var wasmMsgId = 0;
+function runViaWasm(code) {
+    return new Promise(function(resolve, reject) {
+        if (!window.Worker) { reject(new Error('no Worker support')); return; }
+        if (!wasmWorker) {
+            try { wasmWorker = new Worker('wasm-worker.js'); }
+            catch (e) { reject(e); return; }
+        }
+        var msgId = ++wasmMsgId;
+        var timer = setTimeout(function() {
+            reject(new Error('wasm worker timeout (pyodide CDN unreachable?)'));
+        }, 20000);
+        function onMsg(ev) {
+            if (!ev.data || ev.data.id !== msgId) return;
+            clearTimeout(timer);
+            wasmWorker.removeEventListener('message', onMsg);
+            if (ev.data.error) reject(new Error(ev.data.error));
+            else resolve(ev.data);
+        }
+        wasmWorker.addEventListener('message', onMsg);
+        wasmWorker.postMessage({ id: msgId, code: code });
+    });
+}
+
 async function runCode() {
     var code = editor.value;
     if (!code.trim()) {
@@ -2137,6 +2163,26 @@ async function runCode() {
 
     output.innerHTML = '<span class="info">Compiling...</span>';
     var lineCount = code.split('\n').length;
+
+    // Default: run locally in the browser via the wasm worker (no server).
+    // Falls back to /api/run, then to the offline simulation.
+    try {
+        var wasmStart = Date.now();
+        var wasmResult = await runViaWasm(code);
+        var elapsed = wasmResult.ms || (Date.now() - wasmStart);
+        var html = '<span class="sep">----------------------------------------</span>\n';
+        html += '<span class="info">  Compiled main.ltl (' + lineCount + ' lines) — wasm in-browser</span>\n';
+        html += '<span class="sep">----------------------------------------</span>\n\n';
+        (wasmResult.output || []).forEach(function(line) {
+            html += escHtml(String(line)) + '\n';
+        });
+        html += '\n<span class="sep">----------------------------------------</span>\n';
+        html += '<span class="info">  Process exited (' + elapsed + 'ms) -- 0 errors, 0 warnings</span>';
+        output.innerHTML = html;
+        return;
+    } catch (wasmErr) {
+        // fall through to the server API below
+    }
 
     // Try API first, fall back to simulation
     try {
