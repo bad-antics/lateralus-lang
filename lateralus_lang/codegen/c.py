@@ -615,6 +615,14 @@ class CTranspiler(ASTVisitor):
             elif isinstance(node, FnDecl):
                 self._emit_fn_forward(node)
 
+        # Record top-level constant/global types so expression type
+        # inference can resolve module-scope identifiers (e.g. `const N = 5`).
+        # Without this they were inferred as ltl_value_t, breaking typed
+        # operations such as stringifying a const int (#3452).
+        for node in ast.body:
+            if isinstance(node, LetDecl) and getattr(node, "value", None) is not None:
+                self._globals[self._mangle(node.name)] = self._infer_ctype_from_expr(node.value)
+
         w.line()
         w.comment("═══ Struct Definitions ═══")
         w.line()
@@ -681,6 +689,11 @@ class CTranspiler(ASTVisitor):
             # Look up known function return types
             if nm in self._fn_return_types:
                 return self._fn_return_types[nm]
+            # Look up top-level constant/global types (e.g. `const N = 5`),
+            # emitted as globals but otherwise inferred as ltl_value_t, which
+            # caused ltl_value_to_str(N) on a raw int64_t (#3452).
+            if nm in self._globals:
+                return self._globals[nm]
         if isinstance(node, BinOp):
             op = getattr(node, "op", "+")
             if op in ("+", "-", "*", "/", "%"):
