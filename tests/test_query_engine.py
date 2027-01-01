@@ -387,3 +387,24 @@ class TestEdgeCases:
                   .where(lambda n: n > 3)
                   .execute())
         assert result == [4, 5]
+
+
+def test_lql_tabs_around_and_or_operators():
+    """Regression #3503: tab-separated AND/OR must behave like spaces."""
+    from lateralus_lang.query_engine import lql
+
+    data = {"items": [
+        {"id": 1, "qty": 3, "active": 1},
+        {"id": 2, "qty": 3, "active": 0},
+        {"id": 3, "qty": 0, "active": 1},
+    ]}
+
+    for op in (" AND ", "\tAND\t"):
+        q = "SELECT id FROM items WHERE qty = 3" + op + "active = 1"
+        ids = [r["id"] for r in lql(q, data)]
+        assert ids == [1], f"AND {op!r}: expected [1], got {ids}"
+
+    for op in (" OR ", "\tOR\t"):
+        q = "SELECT id FROM items WHERE qty = 3" + op + "active = 1"
+        ids = [r["id"] for r in lql(q, data)]
+        assert ids == [1, 2, 3], f"OR {op!r}: expected [1, 2, 3], got {ids}"

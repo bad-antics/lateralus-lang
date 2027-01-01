@@ -476,14 +476,16 @@ def _parse_condition(expr: str) -> Predicate:
     """
     expr = expr.strip()
 
-    # Try AND / OR splitting (simple, not nested)
-    if " AND " in expr.upper():
-        parts = re.split(r'\bAND\b', expr, flags=re.IGNORECASE)
+    # Try AND / OR splitting (simple, not nested).
+    # Match any whitespace (spaces, tabs) around the operator so that
+    # column-aligned queries with tab separators work the same as spaces.
+    if re.search(r'\s+AND\s+', expr, flags=re.IGNORECASE):
+        parts = re.split(r'\s+AND\s+', expr, flags=re.IGNORECASE)
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: all(p(r) for p in ps)
 
-    if " OR " in expr.upper():
-        parts = re.split(r'\bOR\b', expr, flags=re.IGNORECASE)
+    if re.search(r'\s+OR\s+', expr, flags=re.IGNORECASE):
+        parts = re.split(r'\s+OR\s+', expr, flags=re.IGNORECASE)
         preds = [_parse_condition(p) for p in parts]
         return lambda r, ps=preds: any(p(r) for p in ps)
 
