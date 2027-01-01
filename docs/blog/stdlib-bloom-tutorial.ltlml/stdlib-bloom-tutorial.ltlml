@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deduplicating a Reading List with stdlib.bloom</title>
+  <link rel="stylesheet" href="../ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="../index.ltlml">Home</a>
+    <a href="../tutorial.ltlml">Tutorial</a>
+    <a href="../cookbook.ltlml">Cookbook</a>
+    <a href="../language-spec.ltlml">Spec</a>
+    <a href="../quick-reference.ltlml">Quick Ref</a>
+    <a href="../architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+<script id="ltlml-source" type="text/ltlml">
+# Deduplicating a Reading List with stdlib.bloom
+
+@meta {
+  title: "Deduplicating a Reading List with stdlib.bloom"
+  date: "2027-01-02"
+  author: "zhujonas"
+  tags: ["stdlib", "bloom", "tutorial"]
+  reading_time: "6 min"
+}
+
+@heading level=1 {
+  Deduplicating a Reading List with stdlib.bloom
+}
+
+@subtitle {
+  A tiny probabilistic filter that remembers what you have already read
+}
+
+---
+
+@heading level=2 {
+  The problem
+}
+
+@paragraph {
+  You keep a reading list fed by several feeds. The same article keeps
+  arriving under slightly different URLs, and you only want to show
+  each one once. Storing every title or URL you have ever seen works,
+  but the list grows forever. A Bloom filter is the classic trade:
+  a small bit array that answers "have I probably seen this before?"
+  with no false negatives and a tunable false-positive rate.
+}
+
+@heading level=2 {
+  How stdlib.bloom works
+}
+
+@paragraph {
+  `stdlib/bloom.ltl` is a classical bit-array Bloom filter. It hashes
+  each key with two FNV-1a variants from `stdlib/hash.ltl` and uses
+  double hashing to derive all `k` positions, so it needs no external
+  hash dependency. `new_filter(m, k)` creates a filter with `m` bits
+  and `k` hashes. `optimal_params(n, fp_per_1000)` picks `m` and `k`
+  for an expected count of `n` insertions and a target false-positive
+  rate (for example, pass `10` for roughly 1%).
+}
+
+@heading level=2 {
+  Runnable example: dedupe as you read
+}
+
+@paragraph {
+  Size the filter for the number of articles you expect, then add
+  each new title only the first time the filter says it is absent:
+}
+
+@code lang=lateralus {
+import bloom
+
+fn main() {
+  // Expect about 1000 articles, target ~1% false positives.
+  let params = bloom_optimal_params(1000, 10)
+  let seen = bloom_new_filter(params[0], params[1])
+
+  let incoming = [
+    "Neural ODEs, explained",
+    "Pipelines all the way down",
+    "Neural ODEs, explained",
+    "Bloom filters in 10 minutes"
+  ]
+
+  let i = 0
+  while i < len(incoming) {
+    let title = incoming[i]
+    if bloom_contains_key(seen, title) {
+      print("skip duplicate: " + title)
+    } else {
+      bloom_add(seen, title)
+      print("new: " + title)
+    }
+    i = i + 1
+  }
+}
+}
+
+@paragraph {
+  The first and third entries print as new and duplicate
+  respectively. A title that was never added can still (rarely)
+  report as present — that is the false-positive trade you chose
+  with `optimal_params`. A title that was added always reports
+  as present: there are no false negatives.
+}
+
+@heading level=2 {
+  Pinned test vector
+}
+
+@paragraph {
+  The behaviours above are pinned by the existing tests in
+  `tests/stdlib_spiral_wave_3.ltl`. Treat these as the regression
+  vector for any change to `stdlib/bloom.ltl`:
+}
+
+@code lang=text {
+filter: bloom_new_filter(256, 4)
+add: "alpha", "beta", "gamma"
+contains(alpha) == true
+contains(beta)  == true
+contains(gamma) == true
+
+filter: bloom_new_filter(2048, 5)
+add: "present-0" .. "present-19" (20 items)
+probe: "absent-0" .. "absent-49" (50 probes)
+expected false positives: < 5
+
+optimal_params(1000, 10): m > 1000 and k >= 1
+}
+
+@paragraph {
+  Two more helpers are worth knowing: `bloom_union(a, b)` merges two
+  filters with the same `m` and `k` (it returns `nil` if they
+  differ), and `bloom_fill_ppt(f)` reports how full the filter is in
+  parts per thousand — a cheap way to notice when it is time to
+  rebuild it with more bits.
+}
+
+@heading level=2 {
+  Caveats
+}
+
+@paragraph {
+  A Bloom filter cannot delete a single entry, and it can only say
+  "probably present" or "definitely absent". Use it as a cheap
+  first check in front of the real store, not as the store itself.
+}
+
+</script>
+</body>
+</html>
