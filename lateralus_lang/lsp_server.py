@@ -482,7 +482,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         if m:
             indent, name = m.group(1), m.group(2)
             kind = _SK_METHOD if len(indent) > 0 and current_container else _SK_FUNCTION
-            sym = _make_symbol(name, kind, i, 0, i, len(line))
+            sym = _make_symbol(name, kind, line, i, m.span(2)[0], m.span(2)[1])
             if current_container and len(indent) > 0:
                 current_container.setdefault("children", []).append(sym)
             else:
@@ -492,7 +492,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Structs
         m = _RE_STRUCT.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_CLASS, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_CLASS, line, i, m.span(2)[0], m.span(2)[1])
             symbols.append(sym)
             current_container = sym
             continue
@@ -500,7 +500,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Enums
         m = _RE_ENUM.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_ENUM, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_ENUM, line, i, m.span(2)[0], m.span(2)[1])
             symbols.append(sym)
             current_container = sym
             continue
@@ -508,7 +508,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Traits
         m = _RE_TRAIT.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_INTERFACE, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_INTERFACE, line, i, m.span(2)[0], m.span(2)[1])
             symbols.append(sym)
             current_container = sym
             continue
@@ -516,7 +516,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Impl blocks
         m = _RE_IMPL.match(line)
         if m:
-            sym = _make_symbol(f"impl {m.group(2)}", _SK_CLASS, i, 0, i, len(line))
+            sym = _make_symbol(f"impl {m.group(2)}", _SK_CLASS, line, i, m.span(2)[0], m.span(2)[1])
             symbols.append(sym)
             current_container = sym
             continue
@@ -524,25 +524,25 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Let bindings (top-level only)
         m = _RE_LET.match(line)
         if m and not m.group(1):  # no indent = top-level
-            symbols.append(_make_symbol(m.group(2), _SK_VARIABLE, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_VARIABLE, line, i, m.span(2)[0], m.span(2)[1]))
             continue
 
         # Constants
         m = _RE_CONST.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_CONSTANT, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_CONSTANT, line, i, m.span(2)[0], m.span(2)[1]))
             continue
 
         # Type aliases
         m = _RE_TYPE.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_CLASS, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_CLASS, line, i, m.span(2)[0], m.span(2)[1]))
             continue
 
         # Imports
         m = _RE_IMPORT.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_MODULE, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_MODULE, line, i, m.span(2)[0], m.span(2)[1]))
             continue
 
         # End of container block
@@ -552,18 +552,34 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
     return symbols
 
 
-def _make_symbol(name: str, kind: int, start_line: int, start_char: int,
-                 end_line: int, end_char: int) -> dict:
+def _utf16_len(s: str) -> int:
+    """Length of *s* in UTF-16 code units (LSP character positions)."""
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
+
+
+def _utf16_offset(s: str, pos: int) -> int:
+    """UTF-16 code-unit offset of Python char position *pos* in *s*."""
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in s[:pos])
+
+
+def _make_symbol(name: str, kind: int, line: str, line_idx: int,
+                 sel_start: int, sel_end: int) -> dict:
+    """Build a DocumentSymbol.
+
+    *range* covers the full declaration (column 0 to end of line).
+    *selectionRange* covers exactly the identifier at sel_start..sel_end.
+    Character positions are UTF-16 code units per the LSP spec.
+    """
     return {
         "name": name,
         "kind": kind,
         "range": {
-            "start": {"line": start_line, "character": start_char},
-            "end": {"line": end_line, "character": end_char},
+            "start": {"line": line_idx, "character": 0},
+            "end": {"line": line_idx, "character": _utf16_len(line)},
         },
         "selectionRange": {
-            "start": {"line": start_line, "character": start_char},
-            "end": {"line": start_line, "character": start_char + len(name)},
+            "start": {"line": line_idx, "character": _utf16_offset(line, sel_start)},
+            "end": {"line": line_idx, "character": _utf16_offset(line, sel_end)},
         },
     }
 

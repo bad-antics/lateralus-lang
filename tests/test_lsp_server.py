@@ -310,6 +310,46 @@ class TestDocumentSymbols:
 
 # --- Go-to-Definition -------------------------------------------------
 
+
+    def test_selection_range_points_to_identifier(self):
+        """Regression #3584: selectionRange must target the identifier, not the declaration prefix."""
+        source = "pub fn hello() {\n}\nconst PI = 3.14\n"
+        syms = get_document_symbols(self._doc(source))
+        names = [s["name"] for s in syms]
+        assert names == ["hello", "PI"], f"Expected ['hello', 'PI'], got {names}"
+        for s in syms:
+            r = s["selectionRange"]
+            line = source.splitlines()[r["start"]["line"]]
+            a, b = r["start"]["character"], r["end"]["character"]
+            assert line[a:b] == s["name"], (
+                f"selectionRange for {s['name']!r} covers {line[a:b]!r}, "
+                f"expected {s['name']!r}"
+            )
+            assert s["range"]["start"]["character"] == 0
+
+    def test_selection_range_impl_block(self):
+        """impl Point: selectionRange targets 'Point', range covers the full line."""
+        source = "impl Point {\n    fn dist(self) -> float\n}\n"
+        syms = get_document_symbols(self._doc(source))
+        impl_sym = [s for s in syms if s["name"] == "impl Point"]
+        assert impl_sym, "impl Point symbol not found"
+        s = impl_sym[0]
+        r = s["selectionRange"]
+        line = source.splitlines()[r["start"]["line"]]
+        a, b = r["start"]["character"], r["end"]["character"]
+        assert line[a:b] == "Point", f"Expected 'Point', got {line[a:b]!r}"
+        assert s["range"]["start"]["character"] == 0
+
+    def test_selection_range_utf16_code_units(self):
+        """Non-BMP identifiers must use UTF-16 code units for LSP positions."""
+        source = "const \U00010400x = 1\n"
+        syms = get_document_symbols(self._doc(source))
+        assert syms, "no symbols found"
+        s = syms[0]
+        r = s["selectionRange"]
+        assert r["start"]["character"] == 6, f"Expected 6, got {r['start']['character']}"
+        assert r["end"]["character"] == 9, f"Expected 9, got {r['end']['character']}"
+
 class TestDefinition:
     """Tests for textDocument/definition."""
 
