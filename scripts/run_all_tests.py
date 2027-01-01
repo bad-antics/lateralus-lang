@@ -250,9 +250,13 @@ def main():
     else:
         print_report(results, args.suite)
 
-    # Exit with error if any failures
+    # Exit with error if any failures.  Check both the parsed counts
+    # and the subprocess status so that a pytest that fails to start
+    # (e.g. missing module) is not reported as success.
     has_failures = any(
-        r.get("failed", 0) > 0 or r.get("errors", 0) > 0
+        r.get("failed", 0) > 0
+        or r.get("errors", 0) > 0
+        or r.get("status") == "failed"
         for r in results.values()
         if isinstance(r, dict) and "status" in r
     )
