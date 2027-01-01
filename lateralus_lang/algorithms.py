@@ -192,10 +192,66 @@ def power_mod(base: int, exp: int, modulus: int) -> int:
     return pow(base, exp, modulus)
 
 
+# --- Font switching optimization --------------------------------------
+
+def min_font_switches(masks: list) -> int:
+    """
+    Given a list of face-availability bit masks per position,
+    return the minimum number of font switches needed.
+
+    Each mask is a bitmask where bit i represents face i.
+    A mask of 0 means no face is available (error).
+
+    Example:
+        [3, 2, 3] -> 0 switches (B/B/B, since 3=both, 2=B)
+        [1, 3, 2] -> 1 switch (A/A/B or A/B/B)
+        [1, 0, 2] -> error (position 1 uncovered)
+    """
+    if not masks:
+        return 0
+
+    # Check for uncovered positions
+    for mask in masks:
+        if mask == 0:
+            raise ValueError("Uncovered position: no face available")
+
+    # DP: dp[face] = min switches to reach current position with last face = face
+    # Initialize with first position
+    dp = {}
+    first_mask = masks[0]
+    for face in range(32):
+        if first_mask & (1 << face):
+            dp[face] = 0
+
+    # Process remaining positions
+    for i in range(1, len(masks)):
+        mask = masks[i]
+        new_dp = {}
+
+        # Find minimum value in current dp
+        min_prev = min(dp.values()) if dp else 0
+
+        for face in range(32):
+            if mask & (1 << face):
+                # This face is available at position i
+                if face in dp:
+                    # Same face as before, no switch needed
+                    new_dp[face] = dp[face]
+                else:
+                    # Different face, need one switch from best previous
+                    new_dp[face] = min_prev + 1
+
+        dp = new_dp
+
+    # Return minimum across all possible last faces
+    return min(dp.values()) if dp else 0
+
+
 __all__ = [
     'bubble_sort', 'insertion_sort', 'merge_sorted', 'merge_sort', 'quick_sort',
     'binary_search', 'linear_search', 'find_min_index', 'find_max_index',
     'unique', 'flatten', 'chunk', 'interleave', 'rotate', 'sliding_window',
     'is_palindrome', 'count_occurrences', 'caesar_cipher',
     'gcd', 'lcm', 'is_prime', 'primes_up_to', 'fibonacci_sequence', 'power_mod',
+    'min_font_switches',
 ]
