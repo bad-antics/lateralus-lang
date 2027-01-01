@@ -101,6 +101,10 @@ class LateralusProfiler:
         # Profile compilation and execution
         start = time.perf_counter()
 
+        # Start from a clean profile: a disabled cProfile keeps every entry it
+        # recorded, so without the clear a second profile_file() call would
+        # attribute the first file's calls to the second file's report.
+        self.profiler.clear()
         self.profiler.enable()
         try:
             result = compiler.run(source, target=Target.PYTHON)
