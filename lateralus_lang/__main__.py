@@ -247,11 +247,22 @@ def main(argv=None) -> int:
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry", default=None,
+                       help="Registry URL (default: [registry] url in "
+                            "lateralus.toml, $LATERALUS_REGISTRY, or "
+                            "the public registry)")
 
     # publish  (v1.7)
     pub_p = sub.add_parser("publish", help="Publish package to registry")
     pub_p.add_argument("--dry-run", action="store_true",
                        help="Preview without uploading")
+    pub_p.add_argument("--registry", default=None,
+                       help="Registry URL (default: [registry] url in "
+                            "lateralus.toml, $LATERALUS_REGISTRY, or "
+                            "the public registry)")
+    pub_p.add_argument("--force", action="store_true",
+                       help="Overwrite an existing release (releases are "
+                            "immutable by default)")
 
     # serve  (v2.2)
     serve_p = sub.add_parser("serve", help="Serve .ltlml docs as HTML pages")
@@ -711,6 +722,27 @@ print(f"\n  {_passed} passed  {_failed} failed")
             print("No lateralus.toml found. Run 'lateralus init' first.",
                   file=sys.stderr)
             return 1
+        # Registry dependencies are fetched, SHA-256-verified, unpacked
+        # into vendor/, and pinned in lateralus-lock.json.  Path/git
+        # dependencies keep the original manifest-only behaviour.
+        if not getattr(ns, "path", None) and not getattr(ns, "git", None):
+            from .registry import RegistryError, add_dependency
+            try:
+                result = add_dependency(
+                    manifest_path.parent,
+                    ns.package,
+                    spec=getattr(ns, "version", "*"),
+                    registry_url=getattr(ns, "registry", None),
+                    dev=getattr(ns, "dev", False),
+                )
+            except RegistryError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            print(f"Added {result['name']}@{result['version']}")
+            print(f"  Integrity: {result['integrity']}")
+            print(f"  Unpacked:  vendor/{result['name']}/ "
+                  f"({len(result['files'])} files)")
+            return 0
         manifest = ProjectManifest.from_file(manifest_path)
         dep = Dependency(
             name=ns.package,
@@ -744,8 +776,21 @@ print(f"\n  {_passed} passed  {_failed} failed")
             if len(bundle.files) > 10:
                 print(f"    ... and {len(bundle.files) - 10} more")
         else:
-            print(f"Publishing {bundle.name}@{bundle.version}")
-            print("  (Registry not yet available — use --dry-run to preview)")
+            from .registry import RegistryError, publish_package
+            try:
+                result = publish_package(
+                    manifest_path.parent,
+                    registry_url=getattr(ns, "registry", None),
+                    force=getattr(ns, "force", False),
+                )
+            except RegistryError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            print(f"Published {result['name']}@{result['version']}")
+            print(f"  Registry:  {result['registry']}")
+            print(f"  Tarball:   {result['file']} "
+                  f"({result['size']:,} bytes)")
+            print(f"  SHA-256:   {result['sha256']}")
         return 0
 
     elif ns.cmd == "serve":
