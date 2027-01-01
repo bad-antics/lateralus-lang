@@ -1,12 +1,12 @@
 """Regression test for the navigation bar inserted by scripts/build_docs.py."""
 
-from html.parser import HTMLParser
-from pathlib import Path
-from shutil import copyfile
 import subprocess
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from shutil import copyfile
 from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[1]
