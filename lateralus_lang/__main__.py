@@ -240,18 +240,33 @@ def main(argv=None) -> int:
     init_p.add_argument("--template", default="default",
                         choices=["default", "lib", "app"])
 
-    # add  (v1.7)
+    # add  (v1.7; registry fetch + vendor/ unpack: package-registry-mvp)
     add_p = sub.add_parser("add", help="Add a dependency to the project")
-    add_p.add_argument("package")
-    add_p.add_argument("--version", default="*")
+    add_p.add_argument("package", help="Package name, optionally name@version-spec")
+    add_p.add_argument("--version", default=None,
+                       help="Version spec to resolve (default: from name@spec or *)")
     add_p.add_argument("--path", default=None)
     add_p.add_argument("--git", default=None)
     add_p.add_argument("--dev", action="store_true")
+    add_p.add_argument("--registry", default=None,
+                       help="Registry URL or local directory "
+                            "(default: [registry] url in lateralus.toml)")
+    add_p.add_argument("--vendor-dir", default="vendor",
+                       help="Directory to unpack into (default: vendor/)")
+    add_p.add_argument("--sha256", default=None,
+                       help="Expected SHA-256 pin for the tarball")
+    add_p.add_argument("--force", action="store_true",
+                       help="Accept a changed SHA-256 pin vs lateralus-lock.json")
 
-    # publish  (v1.7)
+    # publish  (v1.7; static registry upload: package-registry-mvp)
     pub_p = sub.add_parser("publish", help="Publish package to registry")
     pub_p.add_argument("--dry-run", action="store_true",
-                       help="Preview without uploading")
+                       help="Pack and report the SHA-256 pin without uploading")
+    pub_p.add_argument("--registry", default=None,
+                       help="Registry URL or local directory "
+                            "(default: [registry] url in lateralus.toml)")
+    pub_p.add_argument("--out", default=None,
+                       help="Also write the packed tarball to this file")
 
     # serve  (v2.2)
     serve_p = sub.add_parser("serve", help="Serve .ltlml docs as HTML pages")
@@ -705,47 +720,71 @@ print(f"\n  {_passed} passed  {_failed} failed")
         return 0
 
     elif ns.cmd == "add":
+        import pathlib
+
         from .package_manager import Dependency, ProjectManifest, _find_manifest
-        manifest_path = _find_manifest()
-        if not manifest_path:
-            print("No lateralus.toml found. Run 'lateralus init' first.",
-                  file=sys.stderr)
+        # --path/--git keep the original manifest-only behaviour;
+        # anything else fetches from the registry into vendor/.
+        if getattr(ns, "path", None) or getattr(ns, "git", None):
+            manifest_path = _find_manifest()
+            if not manifest_path:
+                print("No lateralus.toml found. Run 'lateralus init' first.",
+                      file=sys.stderr)
+                return 1
+            manifest = ProjectManifest.from_file(manifest_path)
+            dep = Dependency(
+                name=ns.package,
+                version=getattr(ns, "version", None) or "*",
+                path=getattr(ns, "path", None),
+                git=getattr(ns, "git", None),
+            )
+            if getattr(ns, "dev", False):
+                manifest.dev_dependencies[ns.package] = dep
+            else:
+                manifest.dependencies[ns.package] = dep
+            manifest.save(manifest_path)
+            print(f"Added {ns.package}@{dep.version}")
+            return 0
+        from .registry import RegistryError, add_package
+        try:
+            result = add_package(
+                ns.package, pathlib.Path.cwd(),
+                registry_url=getattr(ns, "registry", None),
+                version_spec=getattr(ns, "version", None),
+                vendor_dir=getattr(ns, "vendor_dir", "vendor"),
+                expected_sha256=getattr(ns, "sha256", None),
+                force=getattr(ns, "force", False),
+            )
+        except RegistryError as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 1
-        manifest = ProjectManifest.from_file(manifest_path)
-        dep = Dependency(
-            name=ns.package,
-            version=getattr(ns, "version", "*"),
-            path=getattr(ns, "path", None),
-            git=getattr(ns, "git", None),
-        )
-        if getattr(ns, "dev", False):
-            manifest.dev_dependencies[ns.package] = dep
-        else:
-            manifest.dependencies[ns.package] = dep
-        manifest.save(manifest_path)
-        print(f"Added {ns.package}@{dep.version}")
+        print(f"Added {result.name}@{result.version} -> {result.vendor_path}")
+        print(f"  sha256: {result.sha256}")
         return 0
 
     elif ns.cmd == "publish":
-        from .package_manager import PackageBundle, ProjectManifest, _find_manifest
-        manifest_path = _find_manifest()
-        if not manifest_path:
-            print("No lateralus.toml found.", file=sys.stderr)
+        import pathlib
+
+        from .registry import RegistryError, publish
+        try:
+            result = publish(
+                pathlib.Path.cwd(),
+                registry_url=getattr(ns, "registry", None),
+                dry_run=getattr(ns, "dry_run", False),
+                out=(pathlib.Path(ns.out)
+                     if getattr(ns, "out", None) else None),
+            )
+        except RegistryError as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 1
-        manifest = ProjectManifest.from_file(manifest_path)
-        bundle = PackageBundle.create(manifest_path.parent, manifest)
-        if getattr(ns, "dry_run", False):
-            print(f"Would publish {bundle.name}@{bundle.version}")
-            print(f"  Files: {len(bundle.files)}")
-            print(f"  Size:  {bundle.size:,} bytes")
-            print(f"  Integrity: {bundle.integrity}")
-            for f in bundle.files[:10]:
-                print(f"    {f}")
-            if len(bundle.files) > 10:
-                print(f"    ... and {len(bundle.files) - 10} more")
-        else:
-            print(f"Publishing {bundle.name}@{bundle.version}")
-            print("  (Registry not yet available — use --dry-run to preview)")
+        verb = "Would publish" if result.dry_run else "Published"
+        if result.already_published:
+            verb = "Already published (identical bytes)"
+        print(f"{verb} {result.name}@{result.version} -> {result.registry}")
+        print(f"  Tarball: {result.tarball}")
+        print(f"  Files:   {len(result.files)}")
+        print(f"  Size:    {result.size:,} bytes")
+        print(f"  SHA-256: {result.sha256}")
         return 0
 
     elif ns.cmd == "serve":
