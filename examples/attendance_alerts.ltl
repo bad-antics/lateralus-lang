@@ -1,0 +1,100 @@
+// examples/attendance_alerts.ltl - rolling attendance alerts with excused sessions
+//
+// Lateralus port of examples/attendance_alerts.py (recurring $25 port bounty,
+// issue #3128). P = present, A = absent, E = excused. A rolling window over
+// the last four non-excused lessons fires an alert at the lesson where
+// attendance first drops below 75 percent; excused lessons are skipped
+// entirely and never displace a counted lesson.
+
+module examples.attendance_alerts
+
+fn attendance_alerts(lessons) {
+    let WINDOW = 4        // window size in counted (non-excused) lessons
+    let TARGET_NUM = 3    // alert when present * 4 < 3 * WINDOW (under 75%)
+    let bits = [0, 0, 0, 0]   // present-bits of the last WINDOW non-excused lessons (ring)
+    let alerts = []
+    let below = 0
+    let counted = 0
+    let present = 0
+    let i = 0
+    while i < len(lessons) {
+        let c = lessons[i]
+        if c != "E" {
+            let slot = counted % WINDOW
+            present = present - bits[slot]
+            if c == "P" {
+                bits[slot] = 1
+                present = present + 1
+            } else {
+                bits[slot] = 0
+            }
+            counted = counted + 1
+            if counted >= WINDOW {
+                let now_below = 0
+                if present * 4 < TARGET_NUM * WINDOW {
+                    now_below = 1
+                }
+                if now_below == 1 and below == 0 {
+                    alerts = push(alerts, i + 1)
+                }
+                below = now_below
+            }
+        }
+        i = i + 1
+    }
+    return alerts
+}
+
+@test
+fn test_spec_sample() {
+    // Spec example: alerts at original lesson positions 6 and 12.
+    let got = attendance_alerts("PPEAPAEPPPAA")
+    assert(len(got) == 2, "expected two alerts")
+    assert(got[0] == 6, "first alert at 6")
+    assert(got[1] == 12, "second alert at 12")
+}
+
+@test
+fn test_all_excused() {
+    // An all-excused sequence produces no alerts.
+    assert(len(attendance_alerts("EEEEEEEEEEEE")) == 0, "all-excused must stay silent")
+}
+
+@test
+fn test_all_present() {
+    assert(len(attendance_alerts("PPPPPPPP")) == 0, "full attendance never alerts")
+}
+
+@test
+fn test_all_absent() {
+    // First full window is 0/4: one alert at the fourth lesson.
+    let got = attendance_alerts("AAAA")
+    assert(len(got) == 1 and got[0] == 4, "all-absent alerts once at 4")
+}
+
+@test
+fn test_too_few_counted() {
+    // Fewer than WINDOW counted lessons: no alert can fire.
+    assert(len(attendance_alerts("PEAPE")) == 0, "short sequence stays silent")
+}
+
+@test
+fn test_drop_then_recover() {
+    // Drops below target once at position 6, then attendance recovers.
+    let got = attendance_alerts("PPPPAAAAPPPP")
+    assert(len(got) == 1 and got[0] == 6, "drop-then-recover alerts once at 6")
+}
+
+fn main() {
+    let lessons = "PPEAPAEPPPAA"
+    println("lessons: " + lessons)
+    let alerts = attendance_alerts(lessons)
+    println("alert count: " + str(len(alerts)))
+    let j = 0
+    while j < len(alerts) {
+        println("alert at position " + str(alerts[j]))
+        j = j + 1
+    }
+}
+
+main()
