@@ -261,6 +261,34 @@ class TestNotebookExport:
         assert "# Hello World" in md
         assert "```" in md or "let x = 42" in md
 
+    def test_markdown_preserves_error_order_after_reload(self, tmp_path):
+        cell = self.nb.add_code("parse(row)")
+        cell.add_output(NotebookOutput.stream("reading row"))
+        trace = ["at parse(row)", "ValueError: invalid row"]
+        cell.add_output(NotebookOutput.error("ValueError", "invalid row", trace))
+        self.nb.add_markdown("## Next")
+        path = tmp_path / "failed.ltlnb"
+        self.nb.save(path)
+
+        md = Notebook.load(path).export_markdown()
+        block = "```\nat parse(row)\nValueError: invalid row\n```"
+        assert md.index("reading row") < md.index(block) < md.index("## Next")
+        assert md.count("ValueError: invalid row") == 1
+
+    @pytest.mark.parametrize("message, expected", [
+        ("bad input", "ValueError: bad input"),
+        ("", "ValueError"),
+    ])
+    def test_markdown_error_without_traceback(self, message, expected):
+        cell = self.nb.add_code("parse(row)")
+        cell.add_output(NotebookOutput.error("ValueError", message, []))
+        assert f"```\n{expected}\n```" in self.nb.export_markdown()
+
+    def test_markdown_error_with_embedded_fence(self):
+        cell = self.nb.add_code("parse(row)")
+        cell.add_output(NotebookOutput.error("Error", "bad input", ["```", "Error: bad input"]))
+        assert "````\n```\nError: bad input\n````" in self.nb.export_markdown()
+
     def test_export_ltl(self):
         ltl = self.nb.export_ltl()
         assert "let x = 42" in ltl
