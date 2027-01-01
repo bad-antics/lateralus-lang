@@ -1,6 +1,8 @@
 """
 tests/test_optimizer.py — Tests for the LATERALUS code optimizer
 """
+import pytest
+
 from lateralus_lang.optimizer import (
     ALGEBRAIC_IDENTITIES,
     SIDE_EFFECT_FUNCTIONS,
@@ -385,21 +387,19 @@ class TestAlgebraicSimplification:
         r = apply_algebraic_simplification(">>", "x", 0)
         assert r == ("identity", "x")
 
-    def test_and_true(self):
-        r = apply_algebraic_simplification("and", "x", True)
-        assert r == ("identity", "x")
-
-    def test_and_false(self):
-        r = apply_algebraic_simplification("and", "x", False)
-        assert r == ("const", False)
-
-    def test_or_true(self):
-        r = apply_algebraic_simplification("or", "x", True)
-        assert r == ("const", True)
-
-    def test_or_false(self):
-        r = apply_algebraic_simplification("or", "x", False)
-        assert r == ("identity", "x")
+    @pytest.mark.parametrize("op", ["and", "or"])
+    @pytest.mark.parametrize("right", [False, True])
+    @pytest.mark.parametrize("left", [False, True, 0, 1, "", "ok", None])
+    def test_boolean_rewrites_preserve_operand_types(self, op, right, left):
+        optimizer = Optimizer(level=OptLevel.O2)
+        rewrite = optimizer.optimize_algebraic(op, left, right)
+        if isinstance(left, bool):
+            folded, expected = optimizer.optimize_constant(op, left, right)
+            assert folded
+            assert rewrite is not None
+            assert rewrite[1] is expected
+        else:
+            assert rewrite is None
 
     def test_no_simplification(self):
         r = apply_algebraic_simplification("+", "x", "y", same_operand=False)

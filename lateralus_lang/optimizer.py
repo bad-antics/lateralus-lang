@@ -363,15 +363,16 @@ def apply_algebraic_simplification(
     if op in ("<<", ">>") and right == 0:
         return ("identity", left)
 
-    # Boolean with constants
-    if op == "and" and right is False:
-        return ("const", False)
-    if op == "and" and right is True:
-        return ("identity", left)
-    if op == "or" and right is True:
-        return ("const", True)
-    if op == "or" and right is False:
-        return ("identity", left)
+    # Logical operators return an operand. These identities require a Boolean left value.
+    if isinstance(left, bool):
+        if op == "and" and right is False:
+            return ("const", False)
+        if op == "and" and right is True:
+            return ("identity", left)
+        if op == "or" and right is True:
+            return ("const", True)
+        if op == "or" and right is False:
+            return ("identity", left)
 
     return None
 
