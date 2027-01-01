@@ -96,6 +96,19 @@ class TestBasicQuery:
     def test_first_none_when_empty(self):
         result = Query().from_([]).first()
         assert result is None
+    def test_first_does_not_mutate_limit_zero(self):
+        # #2983 — previewing the first row must not override limit(0).
+        q = Query().from_(USERS).limit(0)
+        assert q.execute() == []
+        assert q.first() is None
+        assert q.execute() == []
+
+    def test_first_preserves_existing_limit(self):
+        # #2983 — first() must not clobber a user-set limit(1).
+        q = Query().from_(USERS).limit(1)
+        assert q.first()["id"] == 1
+        assert len(q.execute()) == 1
+
 
     def test_exists_true(self):
         exists = Query().from_(USERS).where(lambda u: u["dept"] == "mgmt").exists()

@@ -11,6 +11,7 @@ Also provides a string-based LQL parser so `.ltl` programs can write:
 
 from __future__ import annotations
 
+import copy
 import operator
 import re
 from dataclasses import dataclass, field
@@ -319,7 +320,12 @@ class Query:
         return rows
 
     def first(self) -> Optional[Record]:
-        results = self.limit(1).execute()
+        # Apply the 'first' cap on a copy so the query's own limit/offset
+        # (e.g. limit(0)) are not mutated by previewing the first row.
+        probe = copy.copy(self)
+        if probe._limit_val is None:
+            probe._limit_val = 1
+        results = probe.execute()
         return results[0] if results else None
 
     def one_or_none(self) -> Optional[Record]:
