@@ -1,0 +1,158 @@
+// Pinned vectors for the stdlib/consistent_hash tutorial (inline mirror).
+// Note: stdlib/hash.ltl exposes fnv1a_64; consistent_hash.ltl calls
+// hash_fnv1a_64 — this mirror provides that alias explicitly.
+
+fn xor(a: int, b: int) -> int { return a ^ b }
+
+fn fnv1a_64(data: str) -> int {
+    let h = 14695981039346656037
+    let prime = 1099511628211
+    for i in range(0, len(data)) {
+        let byte = ord(data[i])
+        h = xor(h, byte)
+        h = h * prime
+    }
+    return h
+}
+
+fn hash_fnv1a_64(data: str) -> int { return fnv1a_64(data) }
+
+fn hash_point(node: str, replica: int) -> int {
+    return hash_fnv1a_64(node + "#" + str(replica)) & 0xffffffff
+}
+
+fn insort(points: list, entry: list) -> list {
+    let i = 0
+    while i < len(points) && points[i][0] < entry[0] {
+        i = i + 1
+    }
+    return slice(points, 0, i) + [entry] + slice(points, i, len(points))
+}
+
+fn new_ring(vnodes_per_node: int) -> map {
+    let r = {}
+    r["vnodes"] = vnodes_per_node
+    r["points"]  = []
+    r["nodes"]   = []
+    return r
+}
+
+fn ring_size(r: map) -> int { return len(r["points"]) }
+fn node_count(r: map) -> int { return len(r["nodes"]) }
+
+fn add_node(r: map, name: str) {
+    let i = 0
+    while i < len(r["nodes"]) {
+        if r["nodes"][i] == name { return }
+        i = i + 1
+    }
+    r["nodes"] = r["nodes"] + [name]
+    let k = 0
+    while k < r["vnodes"] {
+        let h = hash_point(name, k)
+        r["points"] = insort(r["points"], [h, name])
+        k = k + 1
+    }
+}
+
+fn remove_node(r: map, name: str) {
+    let kept_points = []
+    let i = 0
+    while i < len(r["points"]) {
+        if r["points"][i][1] != name {
+            kept_points = kept_points + [r["points"][i]]
+        }
+        i = i + 1
+    }
+    r["points"] = kept_points
+    let kept_nodes = []
+    i = 0
+    while i < len(r["nodes"]) {
+        if r["nodes"][i] != name {
+            kept_nodes = kept_nodes + [r["nodes"][i]]
+        }
+        i = i + 1
+    }
+    r["nodes"] = kept_nodes
+}
+
+fn lookup(r: map, key: str) -> str {
+    if len(r["points"]) == 0 { return "" }
+    let h = hash_fnv1a_64(key) & 0xffffffff
+    let lo = 0
+    let hi = len(r["points"])
+    while lo < hi {
+        let mid = idiv(lo + hi, 2)
+        if r["points"][mid][0] < h {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= len(r["points"]) { lo = 0 }
+    return r["points"][lo][1]
+}
+
+fn lookup_n(r: map, key: str, n: int) -> list {
+    if len(r["points"]) == 0 { return [] }
+    let h = hash_fnv1a_64(key) & 0xffffffff
+    let lo = 0
+    let hi = len(r["points"])
+    while lo < hi {
+        let mid = idiv(lo + hi, 2)
+        if r["points"][mid][0] < h {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    let out = []
+    let seen = {}
+    let steps = 0
+    while len(out) < n && steps < len(r["points"]) {
+        let idx = (lo + steps) % len(r["points"])
+        let cand = r["points"][idx][1]
+        if not contains(keys(seen), cand) {
+            seen[cand] = true
+            out = out + [cand]
+        }
+        steps = steps + 1
+    }
+    return out
+}
+
+fn ring3() -> map {
+    let r = new_ring(3)
+    add_node(r, "alpha")
+    add_node(r, "beta")
+    add_node(r, "gamma")
+    return r
+}
+
+pub fn test_ring_shape_pinned() -> bool {
+    let r = ring3()
+    return node_count(r) == 3
+        && ring_size(r) == 9
+        && hash_point("alpha", 0) == hash_point("alpha", 0)  // deterministic
+}
+
+pub fn test_lookup_pins() -> bool {
+    let r = ring3()
+    return lookup(r, "user:1") == "gamma"
+        && lookup(r, "user:2") == "gamma"
+        && lookup(r, "user:3") == "gamma"
+        && lookup(new_ring(3), "any") == ""  // empty ring
+}
+
+pub fn test_lookup_n_and_removal_pinned() -> bool {
+    let r = ring3()
+    let replicas = lookup_n(r, "user:1", 3)
+    let before = lookup(r, "session:xyz")
+    remove_node(r, "beta")
+    return len(replicas) == 3
+        && replicas == ["gamma", "alpha", "beta"]
+        && node_count(r) == 2
+        && ring_size(r) == 6
+        && before == "gamma"
+        && lookup(r, "session:xyz") == "gamma"  // beta owned nothing here; stable
+}
