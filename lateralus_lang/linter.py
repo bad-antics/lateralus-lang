@@ -563,9 +563,9 @@ class LateralusLinter:
         """Warn about deeply nested code (more than 4 levels)."""
         if not line.strip():
             return
-        # Count leading spaces to determine nesting depth
-        indent = len(line) - len(line.lstrip())
-        depth = indent // 4  # assuming 4-space indentation
+        # Match the formatter's default width of four spaces per tab.
+        prefix = line[:len(line) - len(line.lstrip())]
+        depth = len(prefix.replace("\t", "    ")) // 4
         if depth >= 5 and not line.strip().startswith("//"):
             self.issues.append(LintIssue(
                 rule="deep-nesting",
