@@ -296,3 +296,24 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+def test_linear_regression_duplicated_observations_preserve_slope():
+    """Regression #3577: duplicating observations must not change the fit.
+
+    With x = [-2**511, 2**511] and y = [-1, 1], the unscaled squared
+    deviations overflow to infinity, so ss_xy / ss_xx silently returns 0.
+    Scaling both sums by the same factor before dividing keeps the ratio
+    exact and leaves the slope unchanged.
+    """
+    from lateralus_lang.math_engine import linear_regression
+
+    a = 2.0 ** 511
+    x, y = [-a, a], [-1.0, 1.0]
+    expected = (2.0 ** -511, 0.0)
+
+    assert linear_regression(x, y) == expected
+    # Duplicating every observation gives each point the same relative
+    # weight, so the least-squares line must be identical.
+    assert linear_regression(x * 2, y * 2) == expected
+    assert linear_regression(x * 3, y * 3) == expected
