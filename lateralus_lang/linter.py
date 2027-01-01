@@ -94,6 +94,8 @@ LATERALUS_KEYWORDS = {
     "enum", "trait", "impl", "pub", "type", "where", "self",
 }
 
+_BINDING = re.compile(r"(?:let|const)\s+(?:mut\s+)?(\w+)")
+
 
 class LateralusLinter:
     """Static analysis for LATERALUS source code."""
@@ -182,7 +184,7 @@ class LateralusLinter:
     def _collect_definitions(self, line: str, lineno: int):
         """Track variable and function definitions."""
         # let/const declarations
-        m = re.match(r"(?:let|const)\s+(\w+)", line)
+        m = _BINDING.match(line)
         if m:
             self.defined_vars[m.group(1)] = lineno
 
@@ -200,16 +202,14 @@ class LateralusLinter:
 
     def _collect_usages(self, line: str):
         """Track variable and function usages."""
-        # Simple identifier extraction
-        identifiers = set(re.findall(r"\b([a-zA-Z_]\w*)\b", line))
+        # Scan only the expression after a let/const binding so that an
+        # optional mutable modifier is not mistaken for the binding name.
+        binding = _BINDING.match(line)
+        usage_text = line[binding.end():] if binding else line
+        identifiers = set(re.findall(r"\b([a-zA-Z_]\w*)\b", usage_text))
         identifiers -= LATERALUS_KEYWORDS
         identifiers -= LATERALUS_BUILTINS
 
-        # Remove definition names from usages on the same line
-        if line.startswith("let ") or line.startswith("const "):
-            m = re.match(r"(?:let|const)\s+(\w+)", line)
-            if m:
-                identifiers.discard(m.group(1))
         if line.startswith("fn "):
             m = re.match(r"fn\s+(\w+)", line)
             if m:
@@ -439,7 +439,7 @@ class LateralusLinter:
 
     def _check_shadowed_variable(self, line: str, lineno: int, filename: str):
         """Warn when a variable shadows an outer-scope variable."""
-        m = re.match(r"(?:let|const)\s+(?:mut\s+)?(\w+)", line)
+        m = _BINDING.match(line)
         if m:
             name = m.group(1)
             if name in self.defined_vars and name != "_":

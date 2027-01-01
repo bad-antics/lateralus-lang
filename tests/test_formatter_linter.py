@@ -190,6 +190,24 @@ println(y)
         unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
         assert len(unused_issues) == 0
 
+    def test_mutable_binding_names_are_tracked(self):
+        source = "let mut remaining = 3\nlet mut total = 0\nprintln(remaining)"
+        for strict in (False, True):
+            linter = LateralusLinter(strict=strict)
+            result = linter.lint(source)
+            unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
+            assert [i.message.split("'")[1] for i in unused_issues] == ["total"]
+
+    def test_all_unused_mutable_bindings_are_reported(self):
+        source = "let mut remaining = 3\nlet mut total = 0"
+        for strict in (False, True):
+            linter = LateralusLinter(strict=strict)
+            result = linter.lint(source)
+            unused_issues = [i for i in result.issues if i.rule == "unused-variable"]
+            assert [i.message.split("'")[1] for i in unused_issues] == [
+                "remaining", "total"
+            ]
+
     def test_test_function_not_unused(self):
         source = "fn test_something() { assert_eq(1, 1) }"
         result = self.linter.lint(source)
