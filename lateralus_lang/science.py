@@ -340,7 +340,11 @@ def upsample(data: list[float], factor: int) -> list[float]:
 
 def normal_pdf(x: float, mu: float = 0, sigma: float = 1) -> float:
     """Normal (Gaussian) probability density function."""
-    z = (x - mu) / sigma
+    # Divide each operand by sigma before subtracting so that large x and
+    # mu with opposite signs do not overflow the difference.  (x/sigma) -
+    # (mu/sigma) is algebraically identical to (x - mu) / sigma but each
+    # term is already scaled down, keeping the subtraction in range.
+    z = (x / sigma) - (mu / sigma)
     return math.exp(-0.5 * z * z) / (sigma * math.sqrt(2 * math.pi))
 
 

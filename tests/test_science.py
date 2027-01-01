@@ -271,3 +271,19 @@ class TestInterpolation:
     def test_lagrange_single_point(self):
         points = [(3, 7)]
         assert lagrange_interpolate(points, 3) == 7
+
+
+def test_normal_pdf_large_opposite_signs_no_overflow():
+    """Regression #3490: x - mu must not overflow before division by sigma."""
+    import math
+
+    from lateralus_lang.science import normal_pdf
+
+    sigma = 2.0 ** 1022
+    expected = math.exp(-8) / math.sqrt(2 * math.pi) / sigma
+
+    for x, mu in [(2 * sigma, -2 * sigma), (-2 * sigma, 2 * sigma)]:
+        assert normal_pdf(x, mu, sigma) == expected, (
+            f"normal_pdf({x!r}, {mu!r}, {sigma!r}) = "
+            f"{normal_pdf(x, mu, sigma)!r}, expected {expected!r}"
+        )
