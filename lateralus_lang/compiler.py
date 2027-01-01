@@ -220,7 +220,7 @@ class Compiler:
 
         if target == Target.PYTHON:
             try:
-                py_src = transpile_to_python(ast)
+                py_src = transpile_to_python(ir_module)
             except Exception as exc:
                 reporter.add_exception(exc, Severity.FATAL)
                 return self._failed(reporter, filename, target, t0, ir_module=ir_module)
@@ -419,48 +419,14 @@ class Compiler:
     def _failed(reporter: ErrorReporter, filename: str, target: Target,
                 t0: float, ir_module: Optional[IRModule] = None) -> CompileResult:
         elapsed = (time.monotonic() - t0) * 1000
-        errs  = [c for c in reporter.all()
-                 if c.severity in (Severity.FATAL, Severity.ERROR)]
-        warns = [c for c in reporter.all() if c.severity == Severity.WARNING]
         return CompileResult(ok=False, target=target, source_file=filename,
                              ir_module=ir_module, elapsed_ms=elapsed,
-                             errors=errs, warnings=warns)
+                             errors=reporter.all(), warnings=[])
 
     @staticmethod
     def _success(reporter: ErrorReporter, filename: str, target: Target,
                  t0: float) -> CompileResult:
         elapsed = (time.monotonic() - t0) * 1000
-        warns = [c for c in reporter.all() if c.severity == Severity.WARNING]
         return CompileResult(ok=True, target=target, source_file=filename,
-                             elapsed_ms=elapsed, warnings=warns)
-
-
-# -----------------------------------------------------------------------------
-# Module-level convenience
-# -----------------------------------------------------------------------------
-
-_default_compiler: Optional[Compiler] = None
-
-
-def get_compiler(verbose: bool = False) -> Compiler:
-    global _default_compiler
-    if _default_compiler is None:
-        _default_compiler = Compiler(verbose=verbose)
-    return _default_compiler
-
-
-def compile_file(path: str, target: Target = Target.BYTECODE) -> CompileResult:
-    return get_compiler().compile_file(path, target)
-
-
-def compile_source(source: str, filename: str = "<source>",
-                   target: Target = Target.BYTECODE) -> CompileResult:
-    return get_compiler().compile_source(source, filename, target)
-
-
-def run_file(path: str) -> CompileResult:
-    return get_compiler().run_file(path)
-
-
-def run_source(source: str, filename: str = "<source>") -> CompileResult:
-    return get_compiler().run_source(source, filename)
+                             elapsed_ms=elapsed,
+                             errors=[], warnings=reporter.all())
