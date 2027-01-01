@@ -166,6 +166,10 @@ class ConfigSchema:
 
         for section_name, section_schema in self._sections.items():
             section_data = config.get(section_name, {})
+            if not section_schema.allow_extra:
+                for name in section_data:
+                    if name not in section_schema.fields:
+                        errors.append(f"[{section_name}] Unknown field '{name}'")
 
             for field_name, field_schema in section_schema.fields.items():
                 if field_name not in section_data:
