@@ -603,6 +603,9 @@ class Dual:
     def __ge__(self, other):
         return self.val >= _as_dual(other).val
 
+    def __bool__(self):
+        return bool(self.val)
+
 
 def _as_dual(v) -> Dual:
     return v if isinstance(v, Dual) else Dual(float(v), 0.0)
