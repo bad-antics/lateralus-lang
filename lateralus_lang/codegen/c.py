@@ -185,6 +185,7 @@ _TYPE_MAP: Dict[str, str] = {
     "none":   "void",
     "nil":    "void",
     "any":    "ltl_value_t",
+    "list":   "ltl_list_t*",
     "void":   "void",
     # v1.6 fixed-width integer types
     "u8":     "uint8_t",
@@ -840,6 +841,7 @@ class CTranspiler(ASTVisitor):
         self._local_vars = set()
         self._local_types = {}
         self._list_elem_types = {}
+        self._local_types["__return__"] = ret
 
         # Register parameter types so inference can see them inside the body
         for p in node.params:
@@ -957,6 +959,14 @@ class CTranspiler(ASTVisitor):
     def _visit_ReturnStmt(self, node: ReturnStmt):
         if node.value:
             val = self._visit_expr(node.value)
+            src = self._infer_ctype_from_expr(node.value)
+            ret = self._local_types.get("__return__", "ltl_value_t")
+            if src == "ltl_value_t" and ret == "int64_t":
+                val = f"ltl_unbox_int({val})"
+            elif src == "ltl_value_t" and ret == "double":
+                val = f"ltl_unbox_float({val})"
+            elif src == "ltl_value_t" and ret == "bool":
+                val = f"ltl_unbox_bool({val})"
             self._w.line(f"return {val};")
         else:
             self._w.line("return;")

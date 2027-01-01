@@ -87,6 +87,23 @@ class TestBasicTranspilation:
         c_src = check_c('let msg = "hello world"')
         assert '"hello world"' in c_src
 
+    def test_untyped_list_parameter_uses_ltl_list_t(self):
+        src = """
+fn head(xs: list) -> int {
+    return xs[0]
+}
+
+fn main() {
+    let x = head([7, 8])
+}
+"""
+        c_src = check_c(src)
+        assert "ltl_list_t* xs" in c_src
+        assert "list xs" not in c_src
+        assert "ltl_unbox_int(xs->items[0])" in c_src
+        result = gcc_syntax_check(c_src)
+        assert result.returncode == 0, result.stderr
+
     def test_bool_literals(self):
         c_src = check_c("let a = true\nlet b = false")
         assert "true" in c_src
