@@ -574,8 +574,12 @@ class Lexer:
 
     def _read_char(self, line: int, col: int) -> None:
         self._advance()   # opening '
+        if self._pos >= len(self._src):
+            raise LexError("Unterminated char literal", self._file, line, col)
         if self._cur() == "\\":
             self._advance()
+            if self._pos >= len(self._src):
+                raise LexError("Unterminated char literal", self._file, line, col)
             esc = self._advance()
             ch = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\",
                   "'": "'", "0": "\0"}.get(esc, esc)
