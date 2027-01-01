@@ -6,12 +6,14 @@ import math
 import pytest
 
 from lateralus_lang.math_engine import (
+    MATH_BUILTINS,
     Dual,
     Interval,
     LTLNumber,
     Matrix,
     Vector,
     bisection,
+    cbrt,
     correlation,
     derivative,
     dual_exp,
@@ -276,6 +278,28 @@ class TestStatistics:
         slope, intercept = linear_regression(x, y)
         assert slope == pytest.approx(2.0, abs=0.1)
         assert intercept == pytest.approx(0.0, abs=0.5)
+
+
+# -------------------------------------------------------------------------
+# cbrt — negative inputs must stay on the real line
+# -------------------------------------------------------------------------
+
+class TestCbrt:
+    def test_cbrt_positive(self):
+        assert cbrt(27.0) == pytest.approx(3.0)
+
+    def test_cbrt_negative(self):
+        # x ** (1/3) on a negative float returns a complex number in
+        # Python; cbrt(-8) must return the real root -2.0 instead.
+        result = cbrt(-8.0)
+        assert isinstance(result, float)
+        assert result == pytest.approx(-2.0)
+
+    def test_cbrt_zero(self):
+        assert cbrt(0.0) == pytest.approx(0.0)
+
+    def test_cbrt_registered_in_builtins(self):
+        assert MATH_BUILTINS["cbrt"](-8.0) == pytest.approx(-2.0)
 
 
 # -------------------------------------------------------------------------
