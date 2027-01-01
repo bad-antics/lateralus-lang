@@ -5,6 +5,9 @@ Tests for lateralus_lang.reactive — Signals, Observables, Subjects, Store
 
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -142,6 +145,101 @@ class TestEffect:
         x.set(2)
         assert 1 in log
         assert 2 in log
+
+    def test_effect_sees_both_computed_values_from_the_same_write(self):
+        units = Signal(1)
+        double = Computed(lambda: 2 * units())
+        triple = Computed(lambda: 3 * units())
+        seen = []
+        effect = Effect(lambda: seen.append((double(), triple())))
+
+        units.set(2)
+        assert seen == [(2, 3), (4, 6)]
+
+        with batch():
+            units.set(3)
+            units.set(4)
+            assert seen == [(2, 3), (4, 6)]
+        assert seen == [(2, 3), (4, 6), (8, 12)]
+        effect.dispose()
+
+    def test_failing_effect_does_not_strand_another_branch(self):
+        units = Signal(1)
+        double = Computed(lambda: 2 * units())
+        triple = Computed(lambda: 3 * units())
+        seen = []
+
+        def record(value):
+            if value in (4, 6):
+                raise ValueError("rejected")
+            seen.append(value)
+
+        first = Effect(lambda: record(double()))
+        second = Effect(lambda: record(triple()))
+        with pytest.raises(ValueError, match="rejected"):
+            units.set(2)
+        seen.clear()
+        units.set(5)
+        assert sorted(seen) == [10, 15]
+        first.dispose()
+        second.dispose()
+
+    def test_effect_recovers_after_computed_raises(self):
+        units = Signal(1)
+        inverse = Computed(lambda: 1 / units())
+        double = Computed(lambda: 2 * units())
+        seen = []
+        effect = Effect(lambda: seen.append((inverse(), double())))
+
+        with pytest.raises(ZeroDivisionError):
+            units.set(0)
+        units.set(2)
+        assert seen == [(1, 2), (0.5, 4)]
+        effect.dispose()
+
+    def test_effect_recovers_after_raising_before_reading_its_inputs(self):
+        units = Signal(1)
+        double = Computed(lambda: 2 * units())
+        triple = Computed(lambda: 3 * units())
+        seen = []
+        ready = True
+
+        def record():
+            if not ready:
+                raise OSError("unavailable")
+            seen.append((double(), triple()))
+
+        effect = Effect(record)
+        ready = False
+        with pytest.raises(OSError, match="unavailable"):
+            units.set(2)
+        ready = True
+        units.set(3)
+        assert seen == [(2, 3), (6, 9)]
+        effect.dispose()
+
+    def test_nested_write_does_not_run_unrelated_pending_effects(self):
+        trigger = Signal(0)
+        left = Signal(0)
+        right = Signal(0)
+        events = []
+
+        def update(target):
+            events.append("begin")
+            target.set(trigger())
+            events.append("end")
+
+        effects = [
+            Effect(lambda: events.append(left())),
+            Effect(lambda: events.append(right())),
+            Effect(lambda: update(left)),
+            Effect(lambda: update(right)),
+        ]
+        events.clear()
+        trigger.set(1)
+        assert events == ["begin", 1, "end", "begin", 1, "end"]
+        for effect in effects:
+            effect.dispose()
 
     def test_effect_dispose_stops_reruns(self):
         x = Signal(0)
@@ -416,6 +514,36 @@ class TestStore:
 # ---------------------------------------------------------------------------
 
 class TestBatch:
+    def test_batch_does_not_capture_another_threads_write(self):
+        units = Signal(1)
+        seen = []
+        effect = Effect(lambda: seen.append(units()))
+        with ThreadPoolExecutor(max_workers=1) as worker, batch():
+            worker.submit(units.set, 2).result()
+            assert seen == [1, 2]
+        effect.dispose()
+
+    def test_write_during_flush_does_not_repeat_a_pending_effect(self):
+        left = Signal(0)
+        right = Signal(0)
+        seen = []
+
+        def mirror(source, target):
+            value = source()
+            seen.append(value)
+            if value == 1:
+                target.set(2)
+
+        first = Effect(lambda: mirror(left, right))
+        second = Effect(lambda: mirror(right, left))
+        seen.clear()
+        with batch():
+            left.set(1)
+            right.set(1)
+        assert seen == [1, 2]
+        first.dispose()
+        second.dispose()
+
     def test_batch_suppresses_intermediate_notifications(self):
         a = Signal(0)
         b = Signal(0)
