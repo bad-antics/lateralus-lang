@@ -1,0 +1,112 @@
+// ===================================================================
+// tests/port_pid_controller_sim.ltl -- Tests for fixed-point PID port
+// Mirrors examples/ports/pid_controller_sim/pid_controller_sim.ltl
+// ===================================================================
+
+fn check(name: str, cond: bool) -> int {
+    if cond {
+        println("  ok  " + name)
+        return 1
+    }
+    println("  FAIL " + name)
+    return 0
+}
+
+fn div_trunc(a: int, b: int) -> int {
+    if a < 0 {
+        return 0 - int((0 - a) / b)
+    }
+    return int(a / b)
+}
+
+fn clamp_i(val: int, lo: int, hi: int) -> int {
+    if val < lo { return lo }
+    if val > hi { return hi }
+    return val
+}
+
+fn simulate_pid(steps: int, sp: int, kp: int, ki: int, kd: int, u_max: int) -> int {
+    let mod_v = 1000000007
+    let mut y = 0
+    let mut v = 0
+    let mut integral = 0
+    let mut prev_err = sp
+    let mut max_y = 0
+    let mut sat_ticks = 0
+    let mut settle_tick = 0
+    let mut itae = 0
+    let int_limit = u_max * 20
+    let band = 500
+    let mut t = 0
+    while t < steps {
+        let err = sp - y
+        let deriv = err - prev_err
+        prev_err = err
+        let u_raw = div_trunc(kp * err + ki * integral + kd * deriv, 1000)
+        let u = clamp_i(u_raw, 0 - u_max, u_max)
+        if u != u_raw {
+            sat_ticks = sat_ticks + 1
+        }
+        let mut can_int = false
+        if u == u_raw {
+            can_int = true
+        } else if u == u_max {
+            if err < 0 {
+                can_int = true
+            }
+        } else if u == 0 - u_max {
+            if err > 0 {
+                can_int = true
+            }
+        }
+        if can_int {
+            integral = clamp_i(integral + err, 0 - int_limit, int_limit)
+        }
+        let mut dist = 0
+        if t % 5000 == 1200 {
+            dist = -6000
+        } else if t % 7500 == 3700 {
+            dist = 4000
+        }
+        let acc = div_trunc(u + dist - div_trunc(v * 120, 1000) - div_trunc(y * 80, 1000), 4)
+        v = v + acc
+        y = y + div_trunc(v, 10)
+        if y > max_y {
+            max_y = y
+        }
+        let mut abs_err = err
+        if abs_err < 0 {
+            abs_err = 0 - abs_err
+        }
+        if abs_err > band {
+            settle_tick = t
+        }
+        itae = (itae + (t + 1) * abs_err) % mod_v
+        t = t + 1
+    }
+    return ((y % mod_v) + (max_y % mod_v) * 3 + sat_ticks * 7 + settle_tick * 11 + itae) % mod_v
+}
+
+fn main() {
+    println("-- port_pid_controller_sim --")
+    let mut passed = 0
+    let total = 10
+    passed = passed + check("clamp below low", clamp_i(-15, -10, 10) == -10)
+    passed = passed + check("clamp above high", clamp_i(25, -10, 10) == 10)
+    passed = passed + check("clamp in range", clamp_i(4, -10, 10) == 4)
+
+    passed = passed + check("zero steps boundary", simulate_pid(0, 100000, 240, 35, 180, 50000) == 0)
+    passed = passed + check("zero setpoint before disturbance", simulate_pid(1000, 0, 240, 35, 180, 50000) == 0)
+    passed = passed + check("zero setpoint after t=1200 disturbance", simulate_pid(1500, 0, 240, 35, 180, 50000) == 529452661)
+
+    passed = passed + check("step response 100 ticks", simulate_pid(100, 100000, 240, 35, 180, 50000) == 619411471)
+    passed = passed + check("disturbance pulse at t=1200 (1500 ticks)", simulate_pid(1500, 100000, 240, 35, 180, 50000) == 155961966)
+    passed = passed + check("disturbance pulse at t=3700 (4000 ticks)", simulate_pid(4000, 100000, 240, 35, 180, 50000) == 175891860)
+    passed = passed + check("saturated low u_max anti-windup", simulate_pid(500, 100000, 500, 100, 100, 10000) == 659341039)
+
+    let failed = total - passed
+    println("Results: " + passed as str + " passed, " + failed as str + " failed")
+    assert(failed == 0)
+}
+
+main()

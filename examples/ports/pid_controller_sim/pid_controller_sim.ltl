@@ -1,0 +1,88 @@
+// examples/ports/pid_controller_sim/pid_controller_sim.ltl
+// Fixed-point discrete PID controller simulation with anti-windup,
+// actuator saturation, and periodic load disturbances.
+// Transpiles cleanly via `lateralus c` with zero external dependencies.
+
+fn div_trunc(a: int, b: int) -> int {
+    if a < 0 {
+        return 0 - int((0 - a) / b)
+    }
+    return int(a / b)
+}
+
+fn clamp_i(val: int, lo: int, hi: int) -> int {
+    if val < lo { return lo }
+    if val > hi { return hi }
+    return val
+}
+
+fn simulate_pid(steps: int, sp: int, kp: int, ki: int, kd: int, u_max: int) -> int {
+    let mod_v = 1000000007
+    let mut y = 0
+    let mut v = 0
+    let mut integral = 0
+    let mut prev_err = sp
+    let mut max_y = 0
+    let mut sat_ticks = 0
+    let mut settle_tick = 0
+    let mut itae = 0
+    let int_limit = u_max * 20
+    let band = 500
+    let mut t = 0
+    while t < steps {
+        let err = sp - y
+        let deriv = err - prev_err
+        prev_err = err
+        let u_raw = div_trunc(kp * err + ki * integral + kd * deriv, 1000)
+        let u = clamp_i(u_raw, 0 - u_max, u_max)
+        if u != u_raw {
+            sat_ticks = sat_ticks + 1
+        }
+        let mut can_int = false
+        if u == u_raw {
+            can_int = true
+        } else if u == u_max {
+            if err < 0 {
+                can_int = true
+            }
+        } else if u == 0 - u_max {
+            if err > 0 {
+                can_int = true
+            }
+        }
+        if can_int {
+            integral = clamp_i(integral + err, 0 - int_limit, int_limit)
+        }
+        let mut dist = 0
+        if t % 5000 == 1200 {
+            dist = -6000
+        } else if t % 7500 == 3700 {
+            dist = 4000
+        }
+        let acc = div_trunc(u + dist - div_trunc(v * 120, 1000) - div_trunc(y * 80, 1000), 4)
+        v = v + acc
+        y = y + div_trunc(v, 10)
+        if y > max_y {
+            max_y = y
+        }
+        let mut abs_err = err
+        if abs_err < 0 {
+            abs_err = 0 - abs_err
+        }
+        if abs_err > band {
+            settle_tick = t
+        }
+        itae = (itae + (t + 1) * abs_err) % mod_v
+        t = t + 1
+    }
+    return ((y % mod_v) + (max_y % mod_v) * 3 + sat_ticks * 7 + settle_tick * 11 + itae) % mod_v
+}
+
+fn main() {
+    let r1 = simulate_pid(200000, 100000, 240, 35, 180, 50000)
+    let r2 = simulate_pid(200000, 80000, 320, 50, 220, 40000)
+    let r3 = simulate_pid(200000, 120000, 180, 25, 150, 60000)
+    println(r1 as str + " " + r2 as str + " " + r3 as str)
+}
+
+main()
