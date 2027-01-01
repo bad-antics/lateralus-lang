@@ -106,6 +106,7 @@ class LateralusLinter:
         self.defined_functions: dict[str, int] = {}
         self.used_functions: set[str] = set()
         self.imports: dict[str, int] = {}  # module -> first line
+        self.import_aliases: dict[str, str] = {}  # module -> local alias (import a as b)
         self.fn_brace_depth: int = 0      # track function brace nesting
         self.in_function: bool = False
         self.after_return: bool = False    # did we see a return at current depth?
@@ -119,6 +120,7 @@ class LateralusLinter:
         self.defined_functions = {}
         self.used_functions = set()
         self.imports = {}
+        self.import_aliases = {}
         self.fn_brace_depth = 0
         self.in_function = False
         self.after_return = False
@@ -383,9 +385,10 @@ class LateralusLinter:
 
     def _check_duplicate_import(self, line: str, lineno: int, filename: str):
         """Detect duplicate import statements."""
-        m = re.match(r"(?:from\s+\S+\s+)?import\s+(\S+)", line)
+        m = re.match(r"(?:from\s+\S+\s+)?import\s+(\S+)(?:\s+as\s+([A-Za-z_]\w*))?", line)
         if m:
             module = m.group(1)
+            alias = m.group(2)
             if module in self.imports:
                 self.issues.append(LintIssue(
                     rule="duplicate-import",
@@ -397,6 +400,8 @@ class LateralusLinter:
                 ))
             else:
                 self.imports[module] = lineno
+                if alias:
+                    self.import_aliases[module] = alias
 
     def _check_unreachable_code(self, line: str, lineno: int, filename: str):
         """Detect unreachable code after return/break/continue statements."""
@@ -541,13 +546,18 @@ class LateralusLinter:
     def _check_unused_imports(self, filename: str, source: str):
         """Report imported modules that are never referenced in the code."""
         for module, line in self.imports.items():
-            # Simple heuristic: check if module name appears outside import lines
+            # An aliased import (import a.b as m) is used through its local name, not
+            # through the dotted module path.
+            alias = self.import_aliases.get(module)
             uses = 0
             for src_line in source.split("\n"):
                 stripped = src_line.strip()
                 if stripped.startswith("import ") or stripped.startswith("from "):
                     continue
-                if module in stripped:
+                if alias:
+                    if re.search(r"(?<![\w.])" + re.escape(alias) + r"(?![\w])", stripped):
+                        uses += 1
+                elif module in stripped:
                     uses += 1
             if uses == 0:
                 self.issues.append(LintIssue(
