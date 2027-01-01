@@ -296,3 +296,23 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+    @pytest.mark.parametrize("rule", [trapezoidal_integrate, simpson_integrate])
+    def test_quadrature_collapsed_midpoint_raises_before_callback(self, rule):
+        # Control on [0, 2]
+        assert rule(lambda x: x, 0.0, 2.0, n=2) == pytest.approx(2.0)
+
+        # Nearby representable grid at 2**52 with width 2 and 2 panels
+        a_rep = 2.0**52
+        assert rule(lambda x: x - a_rep, a_rep, a_rep + 2.0, n=2) == pytest.approx(2.0)
+
+        # Collapsed midpoint at 2**53 in both directions must raise before calling f
+        a_col = 2.0**53
+        for lo, hi in [(a_col, a_col + 2.0), (a_col + 2.0, a_col)]:
+            calls = []
+            with pytest.raises(ValueError, match="local coordinates|coarser grid"):
+                rule(lambda x: calls.append(x) or (x - a_col), lo, hi, n=2)
+            assert calls == []
+
+        # Zero-width interval preserves zero-width behavior
+        assert rule(lambda x: x, a_col, a_col, n=2) == 0.0
