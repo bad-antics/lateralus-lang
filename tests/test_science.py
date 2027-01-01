@@ -234,6 +234,22 @@ class TestDistributions:
     def test_normal_pdf_symmetric(self):
         assert abs(normal_pdf(1) - normal_pdf(-1)) < 1e-15
 
+    def test_normal_pdf_large_scale_avoids_subtraction_overflow(self):
+        sigma = 2.0**1022
+        expected = math.exp(-8) / math.sqrt(2 * math.pi) / sigma
+
+        assert normal_pdf(2 * sigma, -2 * sigma, sigma) == pytest.approx(
+            expected, rel=1e-15
+        )
+        assert normal_pdf(-2 * sigma, 2 * sigma, sigma) == pytest.approx(
+            expected, rel=1e-15
+        )
+
+        nearby = math.exp(-8.001953125) / math.sqrt(2 * math.pi) / sigma
+        assert normal_pdf(2 * sigma + 0.5, -2 * sigma, sigma) == pytest.approx(
+            nearby, rel=1e-12
+        )
+
     def test_normal_cdf_half(self):
         assert abs(normal_cdf(0) - 0.5) < 1e-10
 
