@@ -11,7 +11,36 @@ from .repl import start_repl
 from .repl_enhanced import start_repl as start_repl_enhanced
 
 
+def _harden_console_encoding() -> None:
+    """Keep decorative Unicode from crashing the CLI on legacy code pages.
+
+    A Windows console (or redirected pipe) can default to a legacy code page
+    such as cp1252 or cp936 (GBK) which cannot encode symbols the CLI prints
+    (e.g. ``✓``/``✗``/``→``/``─``).  Python then raises
+    ``UnicodeEncodeError`` from ``print``.  Ask stdout/stderr to replace
+    unencodable characters instead of aborting, but only when the stream
+    actually cannot represent them - UTF-8 terminals are left untouched.
+    """
+    probes = "✓✗→─"
+    for stream in (sys.stdout, sys.stderr):
+        enc = getattr(stream, "encoding", None)
+        if not enc:
+            continue
+        try:
+            probes.encode(enc)
+            continue
+        except (UnicodeEncodeError, LookupError):
+            pass
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            # Stream is not a TextIOWrapper (or does not support reconfigure);
+            # nothing else we can safely do here.
+            pass
+
+
 def main(argv=None) -> int:
+    _harden_console_encoding()
     import argparse
 
     from . import __version__
