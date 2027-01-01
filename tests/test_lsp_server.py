@@ -535,3 +535,51 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestRenamePositions:
+    uri = "file:///prices.ltl"
+
+    def _request(self, method, source, line, column):
+        server = LateralusLSP()
+        server.documents.open(self.uri, "lateralus", 1, source)
+        params = {"textDocument": {"uri": self.uri},
+                  "position": {"line": line, "character": column}}
+        if method == "rename":
+            params["newName"] = "fee"
+        return server.handle_message({
+            "jsonrpc": "2.0", "id": 1, "method": "textDocument/" + method, "params": params,
+        })["result"]
+
+    def test_rename_edits_apply_at_utf16_offsets(self):
+        for label in ("A", "한", "🎨", "🎨🎨"):
+            row = f'let row = ["{label}", cost, "🎨", cost]'
+            result = self._request("rename", 'let cost = "12"\n' + row, 0, 5)
+            edits = result["changes"][self.uri]
+            assert len(edits) == 3
+            data = row.encode("utf-16-le")
+            for edit in reversed(edits[1:]):
+                span = edit["range"]
+                assert span["start"]["line"] == span["end"]["line"] == 1
+                a = 2 * span["start"]["character"]
+                b = 2 * span["end"]["character"]
+                data = data[:a] + edit["newText"].encode("utf-16-le") + data[b:]
+            assert data.decode("utf-16-le") == f'let row = ["{label}", fee, "🎨", fee]'
+
+    def test_prepare_rename_range_and_cursor(self):
+        row = 'let row = ["🎨🎨", cost]'
+        result = self._request("prepareRename", row, 0, 22)
+        assert result == {
+            "range": {"start": {"line": 0, "character": 19},
+                      "end": {"line": 0, "character": 23}},
+            "placeholder": "cost",
+        }
+
+    def test_rename_from_reference_after_emoji(self):
+        source = 'let cost = "12"\nlet row = ["🎨🎨", cost]'
+        result = self._request("rename", source, 1, 22)
+        assert result["changes"][self.uri][0] == {
+            "range": {"start": {"line": 0, "character": 4},
+                      "end": {"line": 0, "character": 8}},
+            "newText": "fee",
+        }
