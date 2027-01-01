@@ -74,6 +74,7 @@ Custom icons for every Lateralus file type — light and dark themes, 15 SVGs to
 ### Status Bar
 
 Live indicator showing the LSP server state (`running` / `error` / `stopped`). Click to restart.
+For Lateralus files, a separate **Run Lateralus** button runs the current file and streams its output to the **Lateralus** output channel.
 
 ---
 
@@ -176,6 +177,7 @@ Open the Command Palette (`Ctrl+Shift+P`) and type **Lateralus**:
 
 | Command | Description |
 |---|---|
+| `Lateralus: Run Current File` | Save and run the active `.ltl` file, with output in the OUTPUT pane |
 | `Lateralus: Restart Language Server` | Restart the LSP server |
 | `Lateralus: Show Output Channel` | Open the Lateralus output log |
 | `Lateralus: Format Document` | Format the current file |
