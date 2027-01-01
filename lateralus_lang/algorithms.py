@@ -192,10 +192,36 @@ def power_mod(base: int, exp: int, modulus: int) -> int:
     return pow(base, exp, modulus)
 
 
+# --- Monotonic Stack --------------------------------------------------
+
+def daily_temperatures(temperatures: list) -> list:
+    """
+    For each day, return how many days until a strictly warmer temperature.
+    If no warmer day exists, return 0 for that position.
+    
+    Uses a monotonic decreasing stack for O(n) time complexity.
+    
+    Example: [18, 18, 16, 21, 20] -> [3, 2, 1, 0, 0]
+    """
+    n = len(temperatures)
+    result = [0] * n
+    stack = []  # stores indices
+    
+    for i in range(n):
+        # While current temp is warmer than temp at stack top
+        while stack and temperatures[i] > temperatures[stack[-1]]:
+            prev_idx = stack.pop()
+            result[prev_idx] = i - prev_idx
+        stack.append(i)
+    
+    return result
+
+
 __all__ = [
     'bubble_sort', 'insertion_sort', 'merge_sorted', 'merge_sort', 'quick_sort',
     'binary_search', 'linear_search', 'find_min_index', 'find_max_index',
     'unique', 'flatten', 'chunk', 'interleave', 'rotate', 'sliding_window',
     'is_palindrome', 'count_occurrences', 'caesar_cipher',
     'gcd', 'lcm', 'is_prime', 'primes_up_to', 'fibonacci_sequence', 'power_mod',
+    'daily_temperatures',
 ]
