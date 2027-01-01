@@ -23,6 +23,9 @@ let outputChannel;
 /** @type {vscode.StatusBarItem} */
 let statusBarItem;
 
+/** @type {vscode.StatusBarItem | undefined} */
+let runStatusBarItem;
+
 /**
  * Find the Python interpreter to use for the LSP server.
  * Checks: 1) config setting, 2) python3, 3) python
@@ -1011,10 +1014,18 @@ function activate(context) {
     outputChannel = vscode.window.createOutputChannel("Lateralus");
     outputChannel.appendLine("[lateralus] activated v2.5.1");
 
-    // Status bar
+    // Status bar (LSP state — click to restart the server)
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "lateralus.restartServer";
     context.subscriptions.push(statusBarItem);
+
+    // Status bar (Run current file)
+    runStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    runStatusBarItem.text = "$(play) LTL Run";
+    runStatusBarItem.tooltip = "Run the current .ltl file with `lateralus run`";
+    runStatusBarItem.command = "lateralus.runFile";
+    context.subscriptions.push(runStatusBarItem);
+    runStatusBarItem.show();
 
     // Diagnostics collection
     diagnosticCollection = vscode.languages.createDiagnosticCollection("lateralus");
@@ -1096,6 +1107,9 @@ function activate(context) {
         vscode.commands.registerCommand("lateralus.showOutput", () => {
             outputChannel.show();
         }),
+        vscode.commands.registerCommand("lateralus.runFile", () => {
+            runCurrentFile();
+        }),
         vscode.commands.registerCommand("lateralus.formatDocument", () => {
             vscode.commands.executeCommand("editor.action.formatDocument");
         }),
@@ -1145,6 +1159,53 @@ function activate(context) {
     }
 }
 
+// --- Run Current File -----------------------------------------------------
+
+/** @type {vscode.OutputChannel | undefined} */
+let runChannel;
+
+/**
+ * Run the active Lateralus file through `lateralus run` and stream stdout and
+ * stderr into a dedicated OUTPUT channel. Uses the same Python/module lookup
+ * as the LSP so it works both for installed and in-workspace copies.
+ */
+function runCurrentFile() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || !isLateralusDocument(editor.document)) {
+        vscode.window.showInformationMessage("Open a .ltl file to run it with Lateralus.");
+        return;
+    }
+    const doc = editor.document;
+    if (doc.isDirty) {
+        vscode.window.showWarningMessage("Save the file before running it.");
+        return;
+    }
+
+    if (!runChannel) {
+        runChannel = vscode.window.createOutputChannel("Lateralus Run");
+    }
+    runChannel.clear();
+    runChannel.show(true);
+    runChannel.appendLine(`[lateralus] running ${path.basename(doc.fileName)}`);
+
+    const pythonPath = findPython();
+    const modulePath = findLateralusModule();
+    const args = ["-m", "lateralus_lang", "run", doc.fileName];
+    const options = { cwd: modulePath || path.dirname(doc.fileName) };
+    if (modulePath) {
+        options.env = {
+            ...process.env,
+            PYTHONPATH: modulePath + (process.env.PYTHONPATH ? ":" + process.env.PYTHONPATH : ""),
+        };
+    }
+
+    const child = spawn(pythonPath, args, options);
+    child.stdout.on("data", (data) => runChannel.append(data.toString()));
+    child.stderr.on("data", (data) => runChannel.append(data.toString()));
+    child.on("error", (err) => runChannel.appendLine(`[lateralus] error: ${err.message}`));
+    child.on("close", (code) => runChannel.appendLine(`\n[lateralus] exited with code ${code}`));
+}
+
 function stopServer() {
     if (serverProcess) {
         try {
@@ -1165,7 +1226,9 @@ function stopServer() {
 function deactivate() {
     stopServer();
     if (outputChannel) outputChannel.dispose();
+    if (runChannel) runChannel.dispose();
     if (statusBarItem) statusBarItem.dispose();
+    if (runStatusBarItem) runStatusBarItem.dispose();
 }
 
 module.exports = { activate, deactivate };
