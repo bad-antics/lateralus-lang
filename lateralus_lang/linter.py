@@ -182,7 +182,7 @@ class LateralusLinter:
     def _collect_definitions(self, line: str, lineno: int):
         """Track variable and function definitions."""
         # let/const declarations
-        m = re.match(r"(?:let|const)\s+(\w+)", line)
+        m = re.match(r"(?:let|const)\s+(?:mut\s+)?(\w+)", line)
         if m:
             self.defined_vars[m.group(1)] = lineno
 
@@ -207,9 +207,11 @@ class LateralusLinter:
 
         # Remove definition names from usages on the same line
         if line.startswith("let ") or line.startswith("const "):
-            m = re.match(r"(?:let|const)\s+(\w+)", line)
+            m = re.match(r"(?:let|const)\s+(?:mut\s+)?(\w+)", line)
             if m:
                 identifiers.discard(m.group(1))
+            if re.match(r"(?:let|const)\s+mut\b", line):
+                identifiers.discard("mut")
         if line.startswith("fn "):
             m = re.match(r"fn\s+(\w+)", line)
             if m:
