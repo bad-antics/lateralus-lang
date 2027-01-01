@@ -192,12 +192,14 @@ def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
         f: Right-hand side function f(t, y)
         y0: Initial condition
         t_span: (t_start, t_end)
-        n_steps: Number of steps
+        n_steps: Positive number of steps
         method: "euler" or "rk4"
 
     Returns:
         (t_values, y_values)
     """
+    if n_steps <= 0:
+        raise ValueError("n_steps must be positive")
     t0, t1 = t_span
     h = (t1 - t0) / n_steps
 
@@ -222,7 +224,10 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
     Solve a system of ODEs using RK4.
     f(t, y) -> list of derivatives
     y0: list of initial conditions
+    n_steps: Positive number of steps
     """
+    if n_steps <= 0:
+        raise ValueError("n_steps must be positive")
     t0, t1 = t_span
     h = (t1 - t0) / n_steps
     dim = len(y0)

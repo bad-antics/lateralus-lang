@@ -158,6 +158,28 @@ class TestODESolvers:
         assert abs(ys[-1][0] - 1.0) < 0.01
         assert abs(ys[-1][1] - 0.0) < 0.01
 
+    @pytest.mark.parametrize("steps", [0, -4])
+    @pytest.mark.parametrize("method", ["euler", "rk4", "system"])
+    def test_nonpositive_step_count(self, steps, method):
+        def unexpected(t, y):
+            pytest.fail("derivative called with invalid step count")
+
+        with pytest.raises(ValueError, match="n_steps"):
+            if method == "system":
+                solve_ode_system(unexpected, [4.0], (4.0, 0.0), steps)
+            else:
+                solve_ode(unexpected, 4.0, (4.0, 0.0), steps, method)
+
+    @pytest.mark.parametrize("method", ["euler", "rk4", "system"])
+    def test_reverse_time_span(self, method):
+        if method == "system":
+            ts, ys = solve_ode_system(lambda t, y: [1.0], [4.0], (4.0, 0.0), 4)
+            assert ys[-1] == [0.0]
+        else:
+            ts, ys = solve_ode(lambda t, y: 1.0, 4.0, (4.0, 0.0), 4, method)
+            assert ys[-1] == 0.0
+        assert ts == [4.0, 3.0, 2.0, 1.0, 0.0]
+
     def test_solve_ode_returns_correct_length(self):
         ts, ys = solve_ode(lambda t, y: 0, 0, (0, 1), 50)
         assert len(ts) == 51
