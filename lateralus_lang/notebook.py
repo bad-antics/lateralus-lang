@@ -458,22 +458,23 @@ class NotebookExecutor:
             output = self._run_lateralus(cell.source, stdout_capture)
             elapsed = (time.perf_counter() - t0) * 1000
 
-            captured = stdout_capture.getvalue()
-            if captured:
-                cell.add_output(NotebookOutput.stream(captured))
-
-            if output is not None:
-                cell.add_output(NotebookOutput.execute_result(output, self._exec_count))
-
-            cell.add_output(NotebookOutput.timing(elapsed))
+            outcome = (
+                NotebookOutput.execute_result(output, self._exec_count)
+                if output is not None else None
+            )
 
         except Exception as e:
             elapsed = (time.perf_counter() - t0) * 1000
             tb_lines = traceback.format_exc().splitlines()
-            cell.add_output(NotebookOutput.error(
-                type(e).__name__, str(e), tb_lines
-            ))
-            cell.add_output(NotebookOutput.timing(elapsed))
+            outcome = NotebookOutput.error(type(e).__name__, str(e), tb_lines)
+
+        # Preserve output already written even if execution failed.
+        captured = stdout_capture.getvalue()
+        if captured:
+            cell.add_output(NotebookOutput.stream(captured))
+        if outcome is not None:
+            cell.add_output(outcome)
+        cell.add_output(NotebookOutput.timing(elapsed))
 
     def _run_lateralus(self, source: str, stdout_capture: io.StringIO) -> Any:
         """
