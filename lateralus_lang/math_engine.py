@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import sys
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -780,11 +781,14 @@ def trapezoidal_integrate(
     n: int = 1000,
 ) -> float:
     """Approximate ∫f(x)dx from a to b using the trapezoidal rule."""
-    h = (b - a) / n
+    width = b - a
+    h = width / n
+    # A subnormal step can round to zero or distort the entire grid.
+    tiny = abs(h) < sys.float_info.min and width != 0
     s = 0.5 * (f(a) + f(b))
     for i in range(1, n):
-        s += f(a + i * h)
-    return s * h
+        s += f(a + (width * (i / n) if tiny else i * h))
+    return (s / n) * width if tiny else s * h
 
 
 def simpson_integrate(
@@ -796,13 +800,16 @@ def simpson_integrate(
     """Approximate ∫f(x)dx from a to b using Simpson's rule."""
     if n % 2 == 1:
         n += 1
-    h = (b - a) / n
+    width = b - a
+    h = width / n
+    # A subnormal step can round to zero or distort the entire grid.
+    tiny = abs(h) < sys.float_info.min and width != 0
     s = f(a) + f(b)
     for i in range(1, n, 2):
-        s += 4 * f(a + i * h)
+        s += 4 * f(a + (width * (i / n) if tiny else i * h))
     for i in range(2, n, 2):
-        s += 2 * f(a + i * h)
-    return s * h / 3
+        s += 2 * f(a + (width * (i / n) if tiny else i * h))
+    return (s / (3 * n)) * width if tiny else s * h / 3
 
 
 # -----------------------------------------------------------------------------
