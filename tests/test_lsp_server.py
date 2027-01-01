@@ -129,6 +129,23 @@ class TestHover:
         hover = get_hover(doc, 0, 3)
         assert hover is None
 
+    def test_stdlib_hover_shows_signature_and_doc(self):
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "find_all_starts(auto, text)")
+        hover = get_hover(doc, 0, 4)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert "fn find_all_starts(" in value
+        assert "stdlib.aho_corasick" in value
+
+    def test_stdlib_index_parses_signatures(self):
+        from lateralus_lang.lsp_server import _stdlib_hover_index
+
+        index = _stdlib_hover_index()
+        assert len(index) > 100
+        signature, doc_line = index["find_all_starts"]
+        assert signature.startswith("fn find_all_starts(")
+        assert doc_line
+
 
 class TestLSPServer:
     def test_initialize(self):

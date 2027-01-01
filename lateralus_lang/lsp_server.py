@@ -398,6 +398,52 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+# --- Stdlib signature index (hover) -----------------------------------
+# Built once from stdlib/*.ltl at first use: {function name: (signature,
+# first doc line)}.  The stdlib ships as source, so the signatures and the
+# first `///` doc line can be read straight off disk — no extra data files.
+
+_STDLIB_HOVER: Optional[dict[str, tuple[str, str]]] = None
+_RE_STDLIB_FN = re.compile(r"^\s*pub\s+fn\s+(\w+)\s*\(([^)]*)\)\s*(->\s*[^{]+)?\{?\s*$")
+
+
+def _stdlib_hover_index() -> dict[str, tuple[str, str]]:
+    """Parse stdlib/*.ltl into {name: (signature, first doc line)}."""
+    global _STDLIB_HOVER
+    if _STDLIB_HOVER is not None:
+        return _STDLIB_HOVER
+
+    index: dict[str, tuple[str, str]] = {}
+    try:
+        import pathlib
+
+        stdlib_dir = pathlib.Path(__file__).parent.parent / "stdlib"
+        for path in sorted(stdlib_dir.glob("*.ltl")):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            doc_line = ""
+            for raw in lines:
+                stripped = raw.strip()
+                if stripped.startswith("///"):
+                    doc_line = stripped[3:].strip()
+                    continue
+                match = _RE_STDLIB_FN.match(raw)
+                if match:
+                    name, params, ret = match.group(1), match.group(2), (match.group(3) or "").strip()
+                    signature = f"fn {name}({params.strip()})"
+                    if ret:
+                        signature += f" {ret}"
+                    index.setdefault(name, (signature, doc_line or f"stdlib.{path.stem}"))
+                if not stripped:
+                    doc_line = ""
+    except Exception:  # pragma: no cover - hover must never break the server
+        log.debug("stdlib hover index unavailable", exc_info=True)
+    _STDLIB_HOVER = index
+    return index
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
@@ -438,6 +484,18 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": keyword_docs[word],
+            },
+        }
+
+    # Check the stdlib index last: a project function of the same name still
+    # resolves to the stdlib signature, which is what a reader wants to see.
+    stdlib = _stdlib_hover_index().get(word)
+    if stdlib:
+        signature, doc_line = stdlib
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": f"```lateralus\n{signature}\n```\n\n{doc_line}",
             },
         }
 
