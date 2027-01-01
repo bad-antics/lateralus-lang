@@ -12,6 +12,7 @@ from lateralus_lang.lsp_server import (
     get_hover,
     get_references,
     get_signature_help,
+    load_stdlib_index,
 )
 
 
@@ -128,6 +129,80 @@ class TestHover:
         doc = TextDocument("file:///test.ltl", "lateralus", 1, "xyz123")
         hover = get_hover(doc, 0, 3)
         assert hover is None
+
+
+class TestStdlibHover:
+    """Tests for textDocument/hover on stdlib functions (lsp-hover-signatures)."""
+
+    def test_stdlib_index_parsed(self):
+        index = load_stdlib_index()
+        assert len(index) > 0
+        assert "encoded_length" in index
+
+    def test_unique_stdlib_function_signature_and_doc(self):
+        # stdlib/base64.ltl: `/// Compute the encoded length for `n` input bytes.`
+        #                     `pub fn encoded_length(n: int) -> int {`
+        doc = TextDocument("file:///test.ltl", "lateralus", 1,
+                            "let n = encoded_length(10)")
+        hover = get_hover(doc, 0, 10)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert "fn encoded_length(n: int) -> int" in value
+        assert "Compute the encoded length for `n` input bytes." in value
+        assert "stdlib/base64.ltl" in value
+
+    def test_stdlib_function_without_doc_comment(self):
+        # stdlib/amqp.ltl: `pub fn frame_method() -> int { return 1 }` has no `///` above it.
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "frame_method()")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        assert "fn frame_method() -> int" in hover["contents"]["value"]
+
+    def test_stdlib_function_with_multiple_modules_lists_all(self):
+        # `encode` is defined in several stdlib modules (base64, cbor, ...).
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "encode(data)")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        value = hover["contents"]["value"]
+        assert value.count("stdlib/") >= 2
+        assert "fn encode(data: str) -> str" in value  # base64's encode
+
+    def test_builtin_hover_takes_priority_over_stdlib(self):
+        # 'len' is a LATERALUS_BUILTIN; stdlib must not override it.
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "len(x)")
+        hover = get_hover(doc, 0, 1)
+        assert hover is not None
+        assert "Return length of collection" in hover["contents"]["value"]
+
+    def test_unknown_word_not_in_stdlib(self):
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "totally_not_a_stdlib_fn")
+        assert get_hover(doc, 0, 3) is None
+
+    def test_hover_request_for_stdlib_function(self):
+        server = LateralusLSP()
+        server.handle_message({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///test.ltl",
+                    "languageId": "lateralus",
+                    "version": 1,
+                    "text": "encoded_length(4)",
+                },
+            },
+        })
+        response = server.handle_message({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": "file:///test.ltl"},
+                "position": {"line": 0, "character": 3},
+            },
+        })
+        assert response is not None
+        assert "encoded_length" in response["result"]["contents"]["value"]
 
 
 class TestLSPServer:
