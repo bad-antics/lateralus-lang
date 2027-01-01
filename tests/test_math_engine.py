@@ -2,6 +2,7 @@
 tests/test_math_engine.py — Tests for the LATERALUS Math Engine
 """
 import math
+from itertools import permutations
 
 import pytest
 
@@ -291,6 +292,29 @@ class TestNumericalMethods:
         # ∫₀¹ x² dx = 1/3
         result = trapezoidal_integrate(lambda x: x*x, 0, 1, 10000)
         assert result == pytest.approx(1/3, abs=1e-4)
+
+    def test_trapezoidal_cancellation(self):
+        # With unit spacing and zero endpoints the exact integral is one.
+        for interior in permutations((2.0**53, 1.0, -(2.0**53))):
+            samples = (0.0, *interior, 0.0)
+            calls = []
+
+            def sample(x):
+                calls.append(x)
+                return samples[int(x)]
+
+            assert trapezoidal_integrate(sample, 0.0, 4.0, n=4) == 1.0, interior
+            assert calls == [0.0, 4.0, 1.0, 2.0, 3.0]
+
+    def test_trapezoidal_nonfinite_samples(self):
+        values = [0.0, math.inf, 1.0, 0.0]
+
+        def sample(x):
+            return values[int(x)]
+
+        assert trapezoidal_integrate(sample, 0, 3, n=3) == math.inf
+        values[2] = -math.inf
+        assert math.isnan(trapezoidal_integrate(sample, 0, 3, n=3))
 
     def test_simpson(self):
         # ∫₀^π sin(x) dx = 2
