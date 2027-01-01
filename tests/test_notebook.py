@@ -357,3 +357,66 @@ class TestFormatVersion:
         parts = NOTEBOOK_FORMAT_VERSION.split(".")
         assert len(parts) >= 2
         assert all(p.isdigit() for p in parts)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for issue #3621: display flag in math exports
+# ---------------------------------------------------------------------------
+
+class TestMathDisplayFlag:
+    """Test that add_math(display=False) uses inline math in exports."""
+    
+    def test_math_display_false_uses_inline_html(self):
+        """display=False should use single $ delimiters in HTML."""
+        nb = Notebook()
+        nb.add_math("x+1", display=False)
+        html = nb.export_html()
+        assert "$x+1$" in html
+        assert "$$x+1$$" not in html
+    
+    def test_math_display_false_uses_inline_markdown(self):
+        """display=False should use single $ delimiters in Markdown."""
+        nb = Notebook()
+        nb.add_math("x+1", display=False)
+        md = nb.export_markdown()
+        assert "$x+1$" in md
+        assert "$$\nx+1\n$$" not in md
+    
+    def test_math_display_true_uses_block_html(self):
+        """display=True should use double $$ delimiters in HTML."""
+        nb = Notebook()
+        nb.add_math("x+1", display=True)
+        html = nb.export_html()
+        assert "$$x+1$$" in html
+    
+    def test_math_display_true_uses_block_markdown(self):
+        """display=True should use double $$ delimiters in Markdown."""
+        nb = Notebook()
+        nb.add_math("x+1", display=True)
+        md = nb.export_markdown()
+        assert "$$\nx+1\n$$" in md
+    
+    def test_math_default_uses_block_html(self):
+        """Default (no display param) should use double $$ delimiters in HTML."""
+        nb = Notebook()
+        nb.add_math("x+1")
+        html = nb.export_html()
+        assert "$$x+1$$" in html
+    
+    def test_math_default_uses_block_markdown(self):
+        """Default (no display param) should use double $$ delimiters in Markdown."""
+        nb = Notebook()
+        nb.add_math("x+1")
+        md = nb.export_markdown()
+        assert "$$\nx+1\n$$" in md
+    
+    def test_math_display_flag_stored_in_metadata(self):
+        """The display flag should be stored in cell metadata."""
+        nb = Notebook()
+        cell_false = nb.add_math("x", display=False)
+        cell_true = nb.add_math("y", display=True)
+        cell_default = nb.add_math("z")
+        
+        assert cell_false.metadata["display"] is False
+        assert cell_true.metadata["display"] is True
+        assert cell_default.metadata["display"] is True

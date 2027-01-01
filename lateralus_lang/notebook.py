@@ -567,7 +567,11 @@ def _cell_to_html(cell: NotebookCell, idx: int) -> str:
         return f'<div class="cell cell-markdown">{_simple_md(cell.source)}</div>'
     elif cell.cell_type == CellType.MATH:
         latex = cell.source
-        return f'<div class="cell cell-math">$${latex}$$</div>'
+        display = cell.metadata.get("display", True)
+        if display:
+            return f'<div class="cell cell-math">$${latex}$$</div>'
+        else:
+            return f'<div class="cell cell-math">${latex}$</div>'
     else:
         return f'<div class="cell"><pre>{_escape_html(cell.source)}</pre></div>'
 
@@ -626,7 +630,11 @@ def _render_markdown(notebook: Notebook) -> str:
         elif cell.cell_type == CellType.MARKDOWN:
             lines.append(cell.source)
         elif cell.cell_type == CellType.MATH:
-            lines.append(f"$$\n{cell.source}\n$$")
+            display = cell.metadata.get("display", True)
+            if display:
+                lines.append(f"$$\n{cell.source}\n$$")
+            else:
+                lines.append(f"${cell.source}$")
         lines.append("")
     return "\n".join(lines)
 
