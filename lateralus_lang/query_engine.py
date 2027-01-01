@@ -373,7 +373,9 @@ class Query:
                 fn = AGG_FUNCTIONS.get(fn_name)
                 if fn is None:
                     raise QueryError(f"Unknown aggregation function: {fn_name!r}")
-                if agg_field == "*":
+                if agg_field == "*" and fn_name in ("collect", "first", "last"):
+                    vals = list(group_rows)
+                elif agg_field == "*":
                     vals = list(range(len(group_rows)))
                 elif callable(agg_field):
                     vals = [agg_field(r) for r in group_rows]
