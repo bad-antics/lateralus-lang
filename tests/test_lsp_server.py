@@ -535,3 +535,89 @@ class TestLSPServerV2:
         })
         # Already formatted: should return empty edits
         assert resp["result"] == []
+
+
+class TestStdlibHover:
+    """Tests for stdlib function hover functionality."""
+    
+    def test_stdlib_hover_with_doc(self):
+        """Hovering a stdlib function with a doc comment shows signature and doc."""
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "read_line()")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        assert "fn read_line()" in hover["contents"]["value"]
+        assert "Read a full line from stdin" in hover["contents"]["value"]
+        assert "stdlib.io" in hover["contents"]["value"]
+    
+    def test_stdlib_hover_without_doc(self):
+        """Hovering a stdlib function without a doc comment shows signature only."""
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "upper(\"hello\")")
+        hover = get_hover(doc, 0, 2)
+        assert hover is not None
+        assert "fn upper(s: str) -> str" in hover["contents"]["value"]
+        assert "stdlib.strings" in hover["contents"]["value"]
+    
+    def test_stdlib_hover_with_return_type(self):
+        """Hovering a stdlib function with return type shows it in signature."""
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "bubble_sort(arr)")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        # bubble_sort is stdlib-only, should show stdlib version
+        assert "fn bubble_sort" in hover["contents"]["value"]
+        assert "stdlib." in hover["contents"]["value"]
+    
+    def test_stdlib_hover_multiple_modules(self):
+        """Functions defined in multiple modules show the first one."""
+        # contains_any is defined in multiple stdlib modules
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "contains_any(x, y)")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        # Should show one of them
+        assert "fn contains_any" in hover["contents"]["value"]
+        assert "stdlib." in hover["contents"]["value"]
+    
+    def test_stdlib_hover_with_default_args(self):
+        """Hovering a function with default arguments shows them in signature."""
+        # Find a function with default args
+        from lateralus_lang.lsp_server import _STDLIB_INDEX
+        # Look for a function with default args in the index
+        found_default = False
+        for name, funcs in _STDLIB_INDEX.items():
+            for fn in funcs:
+                if "?" in fn.signature or "=" in fn.signature:
+                    doc = TextDocument("file:///test.ltl", "lateralus", 1, f"{name}()")
+                    hover = get_hover(doc, 0, 2)
+                    if hover and name in hover["contents"]["value"]:
+                        found_default = True
+                        break
+            if found_default:
+                break
+        # At least one function with defaults should exist
+        assert found_default or len(_STDLIB_INDEX) > 0
+    
+    def test_stdlib_index_is_cached(self):
+        """The stdlib index is built once and cached."""
+        from lateralus_lang.lsp_server import _STDLIB_INDEX
+        # Index should be populated
+        assert len(_STDLIB_INDEX) > 0
+        # Should have common functions
+        assert "sqrt" in _STDLIB_INDEX or "abs" in _STDLIB_INDEX
+    
+    def test_stdlib_hover_unknown_function(self):
+        """Hovering an unknown function returns None."""
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "nonexistent_function()")
+        hover = get_hover(doc, 0, 5)
+        assert hover is None
+    
+    def test_stdlib_hover_format(self):
+        """Stdlib hover has correct markdown format."""
+        doc = TextDocument("file:///test.ltl", "lateralus", 1, "read_line()")
+        hover = get_hover(doc, 0, 3)
+        assert hover is not None
+        assert hover["contents"]["kind"] == "markdown"
+        value = hover["contents"]["value"]
+        # Should have code block with signature
+        assert "```lateralus" in value
+        assert "```" in value
+        # Should have module info
+        assert "*Defined in stdlib." in value

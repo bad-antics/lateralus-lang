@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 # --- Compiler integration (real diagnostics) --------------------------
@@ -27,6 +29,118 @@ except Exception:          # pragma: no cover – graceful degradation
     _HAS_COMPILER = False
 
 log = logging.getLogger("lateralus-lsp")
+
+
+# --- Stdlib Index for Hover -------------------------------------------
+
+# Regex patterns for parsing stdlib files
+_RE_STDLIB_FN = re.compile(r"^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*(\S+))?")
+_RE_STDLIB_DOC = re.compile(r"^///\s*(.*)$")
+
+
+def _find_stdlib_dir() -> Optional[Path]:
+    """Find the stdlib directory relative to this file."""
+    # Try relative to this file (lateralus_lang/lsp_server.py -> ../stdlib)
+    this_dir = Path(__file__).parent
+    stdlib_path = this_dir.parent / "stdlib"
+    if stdlib_path.is_dir():
+        return stdlib_path
+    return None
+
+
+@dataclass
+class StdlibFunction:
+    """A function from the stdlib."""
+    name: str
+    signature: str
+    doc_line: str
+    module: str
+
+
+# Global stdlib index (populated at module load time)
+_STDLIB_INDEX: dict[str, list[StdlibFunction]] = {}
+
+
+def _parse_stdlib_file(filepath: Path) -> list[StdlibFunction]:
+    """Parse a single stdlib .ltl file and extract function info."""
+    functions: list[StdlibFunction] = []
+    module_name = filepath.stem  # e.g., "math" from "math.ltl"
+    
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except Exception as e:
+        log.debug(f"Failed to read stdlib file {filepath}: {e}")
+        return functions
+    
+    # Extract module name from "module stdlib.xxx" line
+    for line in lines:
+        if line.strip().startswith("module stdlib."):
+            module_name = line.strip().split(".")[-1]
+            break
+    
+    # Parse functions and their doc comments
+    pending_doc = ""
+    for line in lines:
+        stripped = line.strip()
+        
+        # Check for doc comment
+        doc_match = _RE_STDLIB_DOC.match(stripped)
+        if doc_match:
+            pending_doc = doc_match.group(1)
+            continue
+        
+        # Check for function definition
+        fn_match = _RE_STDLIB_FN.match(stripped)
+        if fn_match:
+            fn_name = fn_match.group(1)
+            params = fn_match.group(2)
+            return_type = fn_match.group(3)
+            
+            # Build signature
+            if return_type:
+                signature = f"fn {fn_name}({params}) -> {return_type}"
+            else:
+                signature = f"fn {fn_name}({params})"
+            
+            functions.append(StdlibFunction(
+                name=fn_name,
+                signature=signature,
+                doc_line=pending_doc,
+                module=module_name
+            ))
+            pending_doc = ""
+        elif not stripped.startswith("//"):
+            # Reset doc if we hit a non-comment, non-function line
+            pending_doc = ""
+    
+    return functions
+
+
+def _build_stdlib_index() -> dict[str, list[StdlibFunction]]:
+    """Build the stdlib function index by parsing all .ltl files."""
+    index: dict[str, list[StdlibFunction]] = {}
+    stdlib_dir = _find_stdlib_dir()
+    
+    if not stdlib_dir:
+        log.debug("Could not find stdlib directory")
+        return index
+    
+    try:
+        for filepath in stdlib_dir.glob("*.ltl"):
+            functions = _parse_stdlib_file(filepath)
+            for fn in functions:
+                if fn.name not in index:
+                    index[fn.name] = []
+                index[fn.name].append(fn)
+    except Exception as e:
+        log.debug(f"Failed to build stdlib index: {e}")
+    
+    return index
+
+
+# Build the index at module load time
+_STDLIB_INDEX = _build_stdlib_index()
 
 
 # --- JSON-RPC Protocol ------------------------------------------------
@@ -411,6 +525,21 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": f"```lateralus\n{info['detail']}\n```\n\n{info['doc']}",
+            },
+        }
+
+    # Check stdlib functions
+    if word in _STDLIB_INDEX:
+        # Get the first matching function (could be from multiple modules)
+        fn_info = _STDLIB_INDEX[word][0]
+        hover_text = f"```lateralus\n{fn_info.signature}\n```"
+        if fn_info.doc_line:
+            hover_text += f"\n\n{fn_info.doc_line}"
+        hover_text += f"\n\n*Defined in stdlib.{fn_info.module}*"
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": hover_text,
             },
         }
 
