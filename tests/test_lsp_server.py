@@ -523,6 +523,22 @@ class TestLSPServerV2:
         # Should return at least one edit to clean trailing whitespace
         assert len(resp["result"]) >= 1
 
+    def test_formatting_covers_non_bmp_last_line(self):
+        source = 'let x = 1\nprintln("\U0001F600")'
+        server = self._server_with_doc(source)
+        resp = server.handle_message({
+            "jsonrpc": "2.0", "id": 16,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": {"uri": "file:///test.ltl"},
+                "options": {"tabSize": 4, "insertSpaces": True},
+            },
+        })
+        edit, = resp["result"]
+        # The emoji occupies two UTF-16 code units. Column 12 leaves a stray ')'.
+        assert edit["range"]["end"] == {"line": 1, "character": 13}
+        assert edit["newText"] == source + "\n"
+
     def test_formatting_no_change(self):
         server = self._server_with_doc("let x = 42\n")
         resp = server.handle_message({
