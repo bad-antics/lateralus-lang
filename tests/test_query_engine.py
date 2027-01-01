@@ -284,6 +284,27 @@ class TestLQLParser:
         result = lql("SELECT * FROM users WHERE dept = 'eng'", context)
         assert len(result) == 3
 
+    def test_where_with_keyword_in_field_path(self):
+        rows = [{"id": 1, "meta": {"order": 2}}, {"id": 2, "meta": {"order": 1}}]
+        sql = "SELECT * FROM shipments WHERE meta.order = 1"
+        assert lql(sql, {"shipments": rows}) == [rows[1]]
+
+    def test_order_by_with_keyword_in_field_path(self):
+        rows = [{"meta": {"group": 1}}, {"meta": {"group": 2}}]
+        sql = "SELECT * FROM teams ORDER BY meta.group DESC LIMIT 1"
+        assert lql(sql, {"teams": rows}) == [rows[1]]
+
+    def test_dotted_keywords_beside_real_clauses(self):
+        stmt = parse_lql(
+            "SELECT meta.where, meta.from FROM events WHERE meta.group = 1 "
+            "GROUP BY meta.having ORDER BY meta.where DESC"
+        )
+        assert stmt.source_name == "events"
+        assert stmt.columns == ["meta.where", "meta.from"]
+        assert stmt.where_clause == "meta.group = 1"
+        assert stmt.group_by == ["meta.having"]
+        assert stmt.order_by == [("meta.where", True)]
+
     def test_lql_select_with_order(self):
         context = {"users": USERS}
         result = lql("SELECT * FROM users ORDER BY age", context)
