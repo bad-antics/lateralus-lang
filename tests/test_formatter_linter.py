@@ -1,6 +1,12 @@
 """
 Tests for the LATERALUS formatter and linter.
 """
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 from lateralus_lang.formatter import FormatConfig, LateralusFormatter
 from lateralus_lang.linter import LateralusLinter, Severity
 
@@ -196,3 +202,29 @@ println(y)
         unused_fn = [i for i in result.issues if i.rule == "unused-function"
                      and "test_something" in i.message]
         assert len(unused_fn) == 0
+
+
+class TestFormatterDiff:
+    @pytest.mark.parametrize("separator", ["\x0c", "\x0b", "\x85", "\u2028", "\u2029"])
+    def test_diff_counts_git_lines_not_python_line_breaks(self, tmp_path, separator):
+        source = f"// first{separator}second\n// trailing   \n"
+        sample = tmp_path / "sample.ltl"
+        sample.write_bytes(source.encode("utf-8"))
+
+        formatter = (
+            Path(__file__).parents[1] / "lateralus_lang" / "formatter.py"
+        ).resolve()
+        diff = subprocess.check_output(
+            [sys.executable, "-X", "utf8", str(formatter), "--diff", "sample.ltl"],
+            cwd=tmp_path,
+        ).replace(b"\r\n", b"\n")
+
+        assert b"@@ -1,2 +1,2 @@" in diff
+        assert f"// first{separator}second".encode("utf-8") in diff
+
+        subprocess.run(
+            ["git", "apply", "--check", "-p0", "-"],
+            cwd=tmp_path,
+            input=diff,
+            check=True,
+        )
