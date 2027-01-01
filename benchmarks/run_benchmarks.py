@@ -179,7 +179,7 @@ def main() -> int:
         )
 
     Path(args.json).write_text(json.dumps(results, indent=2))
-    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
+    (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
     return 0
 
