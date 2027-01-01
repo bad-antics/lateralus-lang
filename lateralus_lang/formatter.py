@@ -351,6 +351,8 @@ def main():
         elif p.is_dir():
             files.extend(sorted(p.rglob("*.ltl")))
 
+    files = list(dict.fromkeys(files))
+
     if not files:
         print("No .ltl files found.")
         return
