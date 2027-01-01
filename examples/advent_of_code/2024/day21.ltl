@@ -1,0 +1,261 @@
+// Advent of Code 2024 · Day 21 · Keypad Conundrum
+// BFS shortest path on directional/numeric keypads with multiple robots.
+// Part 1: 2 directional keypads + 1 numeric keypad.
+// Part 2: 25 directional keypads + 1 numeric keypad.
+
+let SAMPLE = "029A\n980A\n179A\n456A\n379A"
+
+// Keypad positions: (row, col)
+// Numeric: 789/456/123/ gap 0A
+// Directional: gap ^A / <v>
+
+fn numeric_pos(ch: str) -> list {
+    if ch == "7" { return [0, 0] }
+    if ch == "8" { return [0, 1] }
+    if ch == "9" { return [0, 2] }
+    if ch == "4" { return [1, 0] }
+    if ch == "5" { return [1, 1] }
+    if ch == "6" { return [1, 2] }
+    if ch == "1" { return [2, 0] }
+    if ch == "2" { return [2, 1] }
+    if ch == "3" { return [2, 2] }
+    if ch == "0" { return [3, 1] }
+    if ch == "A" { return [3, 2] }
+    return [-1, -1]
+}
+
+fn dir_pos(ch: str) -> list {
+    if ch == "^" { return [0, 1] }
+    if ch == "A" { return [0, 2] }
+    if ch == "<" { return [1, 0] }
+    if ch == "v" { return [1, 1] }
+    if ch == ">" { return [1, 2] }
+    return [-1, -1]
+}
+
+// ---------------------------------------------------------------------------
+// Min-cost expansion
+//
+// The codes are typed on the numeric keypad, and above it sit several
+// directional keypads (one per robot). To type one numeric key you first
+// move on the keypad directly above it, and so on down to the numeric
+// keypad.
+//
+// For each pair of keys we need the CHEAPEST sequence, not just a
+// shortest one: when several sequences are equally short, the cheapest
+// one after expansion can be different. So we collect EVERY shortest
+// path between two keys and expand each of them, keeping the smallest
+// total. Results are memoized per key pair and depth.
+// ---------------------------------------------------------------------------
+
+// Collect every shortest path from one key to another.
+// Starting at the current cell we only step to a cell that is one
+// closer to the goal, and we keep walking until we reach the goal.
+// Because ties are possible, more than one path can be returned.
+fn all_shortest_paths(from_ch: str, to_ch: str, is_numeric: bool, acc: list, dist: dict, cur: list, moves: str) -> list {
+    let r = cur[0]
+    let c = cur[1]
+    if r == dist["gr"] && c == dist["gc"] {
+        acc = acc + [moves]
+        return acc
+    }
+    let dr = [-1, 0, 1, 0]
+    let dc = [0, 1, 0, -1]
+    let move_ch = ["^", ">", "v", "<"]
+    let curkey = str(r) + "," + str(c)
+    let d = 0
+    while d < 4 {
+        let nr = r + dr[d]
+        let nc = c + dc[d]
+        let key = str(nr) + "," + str(nc)
+        if nr >= 0 && nr < dist["h"] && nc >= 0 && nc < dist["w"] {
+            let is_gap = (is_numeric && nr == 3 && nc == 0) || (!is_numeric && nr == 0 && nc == 0)
+            if !is_gap {
+                if contains(dist, key) == true {
+                    if dist[key] == dist[curkey] - 1 {
+                        acc = all_shortest_paths(from_ch, to_ch, is_numeric, acc, dist, [nr, nc], moves + move_ch[d])
+                    }
+                }
+            }
+        }
+        d = d + 1
+    }
+    return acc
+}
+
+// Get all shortest paths between two keys on a keypad.
+// First a BFS from the goal records how far each cell is, then we
+// collect every shortest path from the start key.
+fn shortest_paths(from_ch: str, to_ch: str, is_numeric: bool) -> list {
+    let start = is_numeric ? numeric_pos(from_ch) : dir_pos(from_ch)
+    let goal = is_numeric ? numeric_pos(to_ch) : dir_pos(to_ch)
+    let h = is_numeric ? 4 : 2
+    let w = 3
+    let gr = goal[0]
+    let gc = goal[1]
+    // flat dict: "r,c" -> distance from goal
+    let dist = {}
+    dist["h"] = h
+    dist["w"] = w
+    dist["gr"] = gr
+    dist["gc"] = gc
+    let queue = [[gr, gc]]
+    dist[str(gr) + "," + str(gc)] = 0
+    let qi = 0
+    while qi < len(queue) {
+        let e = queue[qi]
+        qi = qi + 1
+        let r = e[0]
+        let c = e[1]
+        let curkey = str(r) + "," + str(c)
+        let dr = [-1, 0, 1, 0]
+        let dc = [0, 1, 0, -1]
+        let d2 = 0
+        while d2 < 4 {
+            let nr = r + dr[d2]
+            let nc = c + dc[d2]
+            let key = str(nr) + "," + str(nc)
+            if nr >= 0 && nr < h && nc >= 0 && nc < w {
+                let is_gap = (is_numeric && nr == 3 && nc == 0) || (!is_numeric && nr == 0 && nc == 0)
+                if !is_gap {
+                    if contains(dist, key) == false {
+                        dist[key] = dist[curkey] + 1
+                        queue = queue + [[nr, nc]]
+                    }
+                }
+            }
+            d2 = d2 + 1
+        }
+    }
+    return all_shortest_paths(from_ch, to_ch, is_numeric, [], dist, start, "")
+}
+
+// Cost to move from key x to key y on a directional keypad that has
+// `depth` robots above it. depth 0 is the real keypad itself.
+// For depth > 0 we try every shortest directional path and keep the
+// cheapest expansion (memoized per key pair and depth).
+fn cost_dir(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "D," + x + "," + y + "," + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let result = 0
+    if depth == 0 {
+        let paths = shortest_paths(x, y, false)
+        result = len(paths[0]) + 1
+    } else {
+        let paths = shortest_paths(x, y, false)
+        let best = 0
+        let pi = 0
+        let first = true
+        while pi < len(paths) {
+            let seq = paths[pi] + "A"
+            let total = 0
+            let prev = "A"
+            let ci = 0
+            while ci < len(seq) {
+                let ch = slice(seq, ci, ci + 1)
+                total = total + cost_dir(prev, ch, depth - 1, memo)
+                prev = ch
+                ci = ci + 1
+            }
+            if first { best = total; first = false } else if total < best { best = total }
+            pi = pi + 1
+        }
+        result = best
+    }
+    memo[key] = result
+    return result
+}
+
+// Same as cost_dir but for the numeric keypad, where the codes are typed.
+fn cost_num(x: str, y: str, depth: int, memo: dict) -> int {
+    let key = "N," + x + "," + y + "," + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let result = 0
+    if depth == 0 {
+        let paths = shortest_paths(x, y, true)
+        result = len(paths[0]) + 1
+    } else {
+        let paths = shortest_paths(x, y, true)
+        let best = 0
+        let pi = 0
+        let first = true
+        while pi < len(paths) {
+            let seq = paths[pi] + "A"
+            let total = 0
+            let prev = "A"
+            let ci = 0
+            while ci < len(seq) {
+                let ch = slice(seq, ci, ci + 1)
+                total = total + cost_dir(prev, ch, depth - 1, memo)
+                prev = ch
+                ci = ci + 1
+            }
+            if first { best = total; first = false } else if total < best { best = total }
+            pi = pi + 1
+        }
+        result = best
+    }
+    memo[key] = result
+    return result
+}
+
+// Total cost to type a whole code: add up the cost of each key press,
+// starting from the 'A' key.
+fn code_length(code: str, num_dir_keypads: int) -> int {
+    let memo = {}
+    let total = 0
+    let prev = "A"
+    let i = 0
+    while i < len(code) {
+        let ch = slice(code, i, i + 1)
+        total = total + cost_num(prev, ch, num_dir_keypads, memo)
+        prev = ch
+        i = i + 1
+    }
+    return total
+}
+
+// Part 1: for each code, add (cost to type it) * (the code as a number).
+fn part1(text: str) -> int {
+    let codes = str_split(text, "\n")
+    let total = 0
+    let i = 0
+    while i < len(codes) {
+        let code = str_trim(codes[i])
+        if len(code) == 0 { i = i + 1; continue }
+        let len_val = code_length(code, 2)
+        let num = int(slice(code, 0, len(code) - 1))
+        total = total + len_val * num
+        i = i + 1
+    }
+    return total
+}
+
+// Part 2: same as part1 but with 25 robots above the numeric keypad.
+fn part2(text: str) -> int {
+    // 25 directional keypads — same as part1 but depth=25
+    let codes = str_split(text, "\n")
+    let total = 0
+    let i = 0
+    while i < len(codes) {
+        let code = str_trim(codes[i])
+        if len(code) == 0 { i = i + 1; continue }
+        let len_val = code_length(code, 25)
+        let num = int(slice(code, 0, len(code) - 1))
+        total = total + len_val * num
+        i = i + 1
+    }
+    return total
+}
+
+@test
+fn test_part1() {
+    assert_eq(part1(SAMPLE), 126384)
+}
+
+fn main() {
+    print("Day 21 Part 1: " + str(part1(SAMPLE)))
+    print("Day 21 Part 2: " + str(part2(SAMPLE)))
+}
+
+main()
