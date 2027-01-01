@@ -763,7 +763,7 @@ def bisection(
     for _ in range(max_iter):
         mid = (a + b) / 2
         fm = f(mid)
-        if abs(fm) < tol or (b - a) / 2 < tol:
+        if fm == 0 or (b - a) / 2 < tol:
             return mid
         if fa * fm < 0:
             b = mid
