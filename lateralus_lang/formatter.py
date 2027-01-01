@@ -321,7 +321,14 @@ def format_file(path: Path, config: Optional[FormatConfig] = None,
             fromfile=str(path),
             tofile=str(path),
         )
-        sys.stdout.writelines(d)
+        # Write bytes so Windows text-mode stdout cannot translate LF to
+        # CRLF, which would make the patch fail `git apply` on LF files.
+        patch = "".join(d)
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            buffer.write(patch.encode("utf-8"))
+        else:
+            sys.stdout.write(patch)
         return False
 
     path.write_text(formatted)
