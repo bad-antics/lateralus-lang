@@ -283,6 +283,17 @@ class TestLQLParser:
         context = {"users": USERS}
         result = lql("SELECT * FROM users WHERE dept = 'eng'", context)
         assert len(result) == 3
+    def test_lql_like_empty_pattern_matches_empty_string(self):
+        # #2979 — an empty LIKE pattern matches the empty string exactly,
+        # not null / a missing field / zero / False / a newline.
+        items = [{"id": 1, "sku": ""}, {"id": 2, "sku": "A"}]
+        assert [r["id"] for r in lql("SELECT id FROM items WHERE sku LIKE '' ORDER BY id", {"items": items})] == [1]
+        assert [r["id"] for r in lql("SELECT id FROM items WHERE sku = '' ORDER BY id", {"items": items})] == [1]
+        assert [r["id"] for r in lql("SELECT id FROM items WHERE sku LIKE 'A' ORDER BY id", {"items": items})] == [2]
+        tricky = [{"id": 1, "sku": ""}, {"id": 2, "sku": None}, {"id": 3},
+                 {"id": 4, "sku": 0}, {"id": 5, "sku": False}, {"id": 6, "sku": "\n"}]
+        assert [r["id"] for r in lql("SELECT id FROM items WHERE sku LIKE '' ORDER BY id", {"items": tricky})] == [1]
+
 
     def test_lql_select_with_order(self):
         context = {"users": USERS}
