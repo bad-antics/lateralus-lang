@@ -150,6 +150,25 @@ def run_ltl_test(file: Path, test_name: str, verbose: bool = False) -> TestResul
         )
 
 
+def run_python_test(file: Path, test_name: str, verbose: bool = False) -> TestResult:
+    """Run a single Python test_* function (discovered by find_python_tests)."""
+    start = time.perf_counter()
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(file.stem, file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fn = getattr(module, test_name)
+        fn()
+        elapsed = time.perf_counter() - start
+        return TestResult(name=f"{file.stem}::{test_name}", passed=True,
+                          duration=elapsed, file=str(file))
+    except Exception as e:
+        elapsed = time.perf_counter() - start
+        return TestResult(name=f"{file.stem}::{test_name}", passed=False,
+                          duration=elapsed, error=str(e), file=str(file))
+
+
 # --- Python Test Discovery --------------------------------------------
 
 def find_python_tests(path: Path) -> list[tuple[Path, str]]:
@@ -196,18 +215,24 @@ def run_tests(
 
     # Discover tests
     ltl_tests = [] if py_only else find_ltl_tests(test_path)
-    # We don't run Python tests directly from this runner to avoid complexity;
-    # those should be run via pytest. But we can report their existence.
+    py_tests = find_python_tests(test_path) if py_only else []
 
     if pattern:
         ltl_tests = [(f, n) for f, n in ltl_tests if re.search(pattern, n)]
+        py_tests = [(f, n) for f, n in py_tests if re.search(pattern, n)]
 
-    total = len(ltl_tests)
-    print(f"  Discovered {_C.CYAN}{total}{_C.RESET} LATERALUS tests")
+    total = len(ltl_tests) + len(py_tests)
+    if py_only:
+        print(f"  Discovered {_C.CYAN}{len(py_tests)}{_C.RESET} Python tests")
+    else:
+        print(f"  Discovered {_C.CYAN}{len(ltl_tests)}{_C.RESET} LATERALUS tests")
 
     if total == 0:
         print(f"  {_C.YELLOW}No tests found.{_C.RESET}")
-        print("  Hint: Add @test decorator to functions in .ltl files")
+        if py_only:
+            print("  Hint: Add test_* functions to test_*.py files")
+        else:
+            print("  Hint: Add @test decorator to functions in .ltl files")
         suite.end_time = time.perf_counter()
         return suite
 
@@ -219,6 +244,23 @@ def run_tests(
             print(f"  [{i}/{total}] {file.name}::{name} ... ", end="", flush=True)
 
         result = run_ltl_test(file, name, verbose)
+        suite.results.append(result)
+
+        if verbose:
+            if result.passed:
+                print(f"{_C.GREEN}PASS{_C.RESET} ({result.duration*1000:.1f}ms)")
+            else:
+                print(f"{_C.RED}FAIL{_C.RESET} ({result.duration*1000:.1f}ms)")
+                if result.error:
+                    for line in result.error.strip().split("\n"):
+                        print(f"    {_C.RED}{line}{_C.RESET}")
+
+    # Run Python tests (only when --py was requested)
+    for i, (file, name) in enumerate(py_tests, len(ltl_tests) + 1):
+        if verbose:
+            print(f"  [{i}/{total}] {file.name}::{name} ... ", end="", flush=True)
+
+        result = run_python_test(file, name, verbose)
         suite.results.append(result)
 
         if verbose:
