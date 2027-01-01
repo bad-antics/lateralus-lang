@@ -1,0 +1,215 @@
+// Advent of Code 2024 - Day 15
+// Original solution; SAMPLE is a self-made warehouse.
+// Robot pushes boxes; score is sum(100*y + x) over boxes (left half
+// for wide boxes). Part 2 doubles the warehouse width: walls, floor
+// and boxes become two cells wide, the robot stays one cell.
+
+let SAMPLE = "######
+#@O..#
+######
+
+>>"
+
+fn split_input(text: str) -> list {
+    let rows = []
+    let moves = ""
+    let in_moves = false
+    let lines = str_split(text, "\n")
+    let i = 0
+    while i < len(lines) {
+        let line = str_trim(lines[i])
+        if len(line) == 0 {
+            in_moves = true
+        } else if in_moves {
+            moves = moves + line
+        } else {
+            rows = rows + [line]
+        }
+        i = i + 1
+    }
+    return [rows, moves]
+}
+
+fn cell(g: list, x: int, y: int) -> str {
+    if y < 0 || y >= len(g) { return "#" }
+    if x < 0 || x >= len(g[y]) { return "#" }
+    return slice(g[y], x, x + 1)
+}
+
+fn set_cell(g: list, x: int, y: int, c: str) -> list {
+    let row = g[y]
+    let new_row = slice(row, 0, x) + c + slice(row, x + 1, len(row))
+    let out = []
+    let i = 0
+    while i < len(g) {
+        if i == y { out = out + [new_row] } else { out = out + [g[i]] }
+        i = i + 1
+    }
+    return out
+}
+
+fn widen(rows: list) -> list {
+    let out = []
+    let y = 0
+    while y < len(rows) {
+        let row = ""
+        let x = 0
+        while x < len(rows[y]) {
+            let c = slice(rows[y], x, x + 1)
+            if c == "#" { row = row + "##" }
+            else if c == "O" { row = row + "[]" }
+            else if c == "@" { row = row + "@." }
+            else { row = row + ".." }
+            x = x + 1
+        }
+        out = out + [row]
+        y = y + 1
+    }
+    return out
+}
+
+fn is_box(c: str) -> bool { return c == "O" || c == "[" || c == "]" }
+
+// Left x of the box occupying (x, y); -1 when there is no box.
+fn box_left(g: list, x: int, y: int) -> int {
+    let c = cell(g, x, y)
+    if c == "O" || c == "[" { return x }
+    if c == "]" { return x - 1 }
+    return -1
+}
+
+fn box_width(g: list, left: int, y: int) -> int {
+    if cell(g, left, y) == "O" { return 1 }
+    return 2
+}
+
+fn can_push(g: list, left: int, y: int, dx: int, dy: int) -> bool {
+    let w = box_width(g, left, y)
+    let i = 0
+    while i < w {
+        let nx = left + i + dx
+        let ny = y + dy
+        let c = cell(g, nx, ny)
+        if c == "#" { return false }
+        if is_box(c) {
+            let other = box_left(g, nx, ny)
+            if other != left || dy != 0 {
+                if can_push(g, other, ny, dx, dy) == false { return false }
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Moves the box at (left, y) one step; assumes can_push was true.
+// Pushed boxes are moved first, then this box is redrawn.
+fn do_push(g: list, left: int, y: int, dx: int, dy: int) -> list {
+    let w = box_width(g, left, y)
+    let glyphs = []
+    let i = 0
+    while i < w {
+        glyphs = glyphs + [cell(g, left + i, y)]
+        i = i + 1
+    }
+    let j = 0
+    while j < w {
+        let nx = left + j + dx
+        let ny = y + dy
+        if is_box(cell(g, nx, ny)) {
+            let other = box_left(g, nx, ny)
+            if other != left || dy != 0 {
+                g = do_push(g, other, ny, dx, dy)
+            }
+        }
+        j = j + 1
+    }
+    let k = 0
+    while k < w {
+        g = set_cell(g, left + k, y, ".")
+        k = k + 1
+    }
+    let m = 0
+    while m < w {
+        g = set_cell(g, left + m + dx, y + dy, glyphs[m])
+        m = m + 1
+    }
+    return g
+}
+
+fn run(text: str, wide: bool) -> int {
+    let input = split_input(text)
+    let g = input[0]
+    if wide { g = widen(g) }
+    let moves = input[1]
+    let rx = 0
+    let ry = 0
+    let y = 0
+    while y < len(g) {
+        let x = 0
+        while x < len(g[y]) {
+            if cell(g, x, y) == "@" {
+                rx = x
+                ry = y
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    g = set_cell(g, rx, ry, ".")
+    let i = 0
+    while i < len(moves) {
+        let mv = slice(moves, i, i + 1)
+        let dx = 0
+        let dy = 0
+        if mv == ">" { dx = 1 }
+        if mv == "<" { dx = -1 }
+        if mv == "v" { dy = 1 }
+        if mv == "^" { dy = -1 }
+        if dx != 0 || dy != 0 {
+            let nx = rx + dx
+            let ny = ry + dy
+            let c = cell(g, nx, ny)
+            if c == "." {
+                rx = nx
+                ry = ny
+            } else if is_box(c) {
+                let left = box_left(g, nx, ny)
+                if can_push(g, left, ny, dx, dy) {
+                    g = do_push(g, left, ny, dx, dy)
+                    rx = nx
+                    ry = ny
+                }
+            }
+        }
+        i = i + 1
+    }
+    let total = 0
+    let yy = 0
+    while yy < len(g) {
+        let xx = 0
+        while xx < len(g[yy]) {
+            let c = cell(g, xx, yy)
+            if c == "O" || c == "[" { total = total + 100 * yy + xx }
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+    return total
+}
+
+fn part1(text: str) -> int { return run(text, false) }
+fn part2(text: str) -> int { return run(text, true) }
+
+@test
+fn test_part1() { assert_eq(part1(SAMPLE), 104) }
+
+@test
+fn test_part2() { assert_eq(part2(SAMPLE), 105) }
+
+fn main() {
+    print("Day 15 Part 1: " + str(part1(SAMPLE)))
+    print("Day 15 Part 2: " + str(part2(SAMPLE)))
+}
+
+main()

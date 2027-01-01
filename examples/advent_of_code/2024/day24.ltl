@@ -1,0 +1,203 @@
+// Advent of Code 2024 - Day 24
+// Original solution; samples are self-made circuits.
+// Part 1 evaluates the gate network and reads the z wires as a binary
+// number. Part 2 lists wires that break ripple-carry-adder structure:
+//   - a z output (except the highest) that is not an XOR gate
+//   - an XOR gate fed by non-x/y wires whose output is not a z wire
+//   - an AND gate (except the x00/y00 one) not feeding an OR gate
+//   - an XOR gate feeding an OR gate
+// Those are exactly the swapped outputs in a swapped-adder circuit.
+
+let SAMPLE1 = "x00: 1
+y00: 1
+x01: 1
+y01: 0
+
+x00 XOR y00 -> z00
+x00 AND y00 -> c0
+x01 XOR y01 -> s1
+s1 XOR c0 -> z01
+s1 AND c0 -> c1a
+x01 AND y01 -> c1b
+c1a OR c1b -> z02"
+
+let SAMPLE2 = "x00: 1
+y00: 1
+x01: 1
+y01: 0
+
+x00 XOR y00 -> z00
+x00 AND y00 -> c0
+x01 XOR y01 -> s1
+s1 XOR c0 -> c1a
+s1 AND c0 -> z01
+x01 AND y01 -> c1b
+c1a OR c1b -> z02"
+
+// Returns [initial_values, gates]; a gate is [a, op, b, out].
+fn parse(text: str) -> list {
+    let values = {}
+    let gates = []
+    let in_gates = false
+    let lines = str_split(text, "\n")
+    let i = 0
+    while i < len(lines) {
+        let line = str_trim(lines[i])
+        if len(line) == 0 {
+            in_gates = true
+        } else if in_gates {
+            let parts = str_split(line, " ")
+            gates = gates + [[parts[0], parts[1], parts[2], parts[4]]]
+        } else {
+            let parts = str_split(line, ":")
+            values[str_trim(parts[0])] = int(str_trim(parts[1]))
+        }
+        i = i + 1
+    }
+    return [values, gates]
+}
+
+fn gate_for(gates: list, out: str) -> list {
+    let i = 0
+    while i < len(gates) {
+        if gates[i][3] == out { return gates[i] }
+        i = i + 1
+    }
+    return []
+}
+
+fn evaluate(values: dict, gates: list, wire: str, memo: dict) -> int {
+    if contains(memo, wire) { return memo[wire] }
+    let result = 0
+    if contains(values, wire) {
+        result = values[wire]
+    } else {
+        let gate = gate_for(gates, wire)
+        let a = evaluate(values, gates, gate[0], memo)
+        let b = evaluate(values, gates, gate[2], memo)
+        if gate[1] == "AND" {
+            if a == 1 && b == 1 { result = 1 }
+        } else if gate[1] == "OR" {
+            if a == 1 || b == 1 { result = 1 }
+        } else {
+            if a != b { result = 1 }
+        }
+    }
+    memo[wire] = result
+    return result
+}
+
+fn part1(text: str) -> int {
+    let p = parse(text)
+    let memo = {}
+    let total = 0
+    let bit = 0
+    let searching = true
+    while searching {
+        let name = "z"
+        if bit < 10 { name = name + "0" }
+        name = name + str(bit)
+        if len(gate_for(p[1], name)) == 0 && contains(p[0], name) == false {
+            searching = false
+        } else {
+            if evaluate(p[0], p[1], name, memo) == 1 {
+                let place = 1
+                let i = 0
+                while i < bit {
+                    place = place * 2
+                    i = i + 1
+                }
+                total = total + place
+            }
+            bit = bit + 1
+        }
+    }
+    return total
+}
+
+fn is_xy(wire: str) -> bool {
+    let c = slice(wire, 0, 1)
+    return c == "x" || c == "y"
+}
+
+fn part2(text: str) -> str {
+    let p = parse(text)
+    let gates = p[1]
+    // Highest z wire (the final carry may be an OR gate).
+    let max_z = ""
+    let i = 0
+    while i < len(gates) {
+        let out = gates[i][3]
+        if slice(out, 0, 1) == "z" && out > max_z { max_z = out }
+        i = i + 1
+    }
+    // Which ops consume each wire?
+    let consumers = {}
+    let j = 0
+    while j < len(gates) {
+        let a = gates[j][0]
+        let b = gates[j][2]
+        if contains(consumers, a) == false { consumers[a] = [] }
+        if contains(consumers, b) == false { consumers[b] = [] }
+        consumers[a] = consumers[a] + [gates[j][1]]
+        consumers[b] = consumers[b] + [gates[j][1]]
+        j = j + 1
+    }
+    let suspects = []
+    let k = 0
+    while k < len(gates) {
+        let a = gates[k][0]
+        let op = gates[k][1]
+        let b = gates[k][2]
+        let out = gates[k][3]
+        let bad = false
+        if slice(out, 0, 1) == "z" && out != max_z && op != "XOR" {
+            bad = true
+        }
+        if op == "XOR" && is_xy(a) == false && is_xy(b) == false &&
+           slice(out, 0, 1) != "z" {
+            bad = true
+        }
+        let feeds_or = false
+        if contains(consumers, out) {
+            let m = 0
+            while m < len(consumers[out]) {
+                if consumers[out][m] == "OR" { feeds_or = true }
+                m = m + 1
+            }
+        }
+        if op == "AND" && a != "x00" && a != "y00" && feeds_or == false {
+            bad = true
+        }
+        if op == "XOR" && feeds_or {
+            bad = true
+        }
+        if bad { suspects = suspects + [out] }
+        k = k + 1
+    }
+    let ordered = sorted(suspects)
+    let s = ""
+    let n = 0
+    while n < len(ordered) {
+        if n > 0 { s = s + "," }
+        s = s + ordered[n]
+        n = n + 1
+    }
+    return s
+}
+
+@test
+fn test_part1() { assert_eq(part1(SAMPLE1), 4) }
+
+@test
+fn test_part2() { assert_eq(part2(SAMPLE2), "c1a,z01") }
+
+@test
+fn test_part2_clean() { assert_eq(part2(SAMPLE1), "") }
+
+fn main() {
+    print("Day 24 Part 1: " + str(part1(SAMPLE1)))
+    print("Day 24 Part 2 (swapped sample): " + part2(SAMPLE2))
+}
+
+main()
