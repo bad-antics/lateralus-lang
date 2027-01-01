@@ -196,3 +196,38 @@ println(y)
         unused_fn = [i for i in result.issues if i.rule == "unused-function"
                      and "test_something" in i.message]
         assert len(unused_fn) == 0
+
+
+class TestFormatterDiscovery:
+    """Regression tests for issue #2847: recursive discovery treated a
+    directory named *.ltl as a source file, so --check on the parent tree
+    crashed (IsADirectoryError / PermissionError) before reaching real files."""
+
+    def _run_cli(self, target):
+        import subprocess, sys, pathlib
+        root = pathlib.Path(__file__).parent.parent
+        fmt = root / "lateralus_lang" / "formatter.py"
+        return subprocess.run(
+            [sys.executable, str(fmt), "--check", str(target)],
+            capture_output=True, text=True,
+        )
+
+    def test_check_dir_named_ltl_does_not_crash(self):
+        import pathlib, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "cache.ltl").mkdir()          # a DIRECTORY named *.ltl
+            (root / "z.ltl").write_text("print(1)\n", encoding="utf-8")
+            r = self._run_cli(root)
+            assert r.returncode == 0, r.stderr
+
+    def test_check_nested_dir_named_ltl_finds_real_file(self):
+        import pathlib, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sub = root / "sub.ltl"
+            sub.mkdir()                            # DIRECTORY named *.ltl
+            (sub / "inner.ltl").write_text("print(2)\n", encoding="utf-8")
+            r = self._run_cli(root)
+            assert r.returncode == 0, r.stderr
+            assert "inner.ltl" in r.stdout + r.stderr or "properly formatted" in r.stdout
