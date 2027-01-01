@@ -1,0 +1,76 @@
+// tests/stdlib_consistent_hash_tutorial.ltl
+// Pinned vectors for stdlib/consistent_hash.ltl.
+// Ring: vnodes hashed via FNV-1a/64 & 0xffffffff on "node#replica",
+// sorted ascending; lookup binary-searches first point >= key hash
+// and wraps to index 0. Expected owners below were computed
+// independently with a Python FNV-1a/64 implementation.
+
+import consistent_hash
+
+fn _ring3() {
+    let r = consistent_hash_new_ring(3)
+    consistent_hash_add_node(r, "a")
+    consistent_hash_add_node(r, "b")
+    consistent_hash_add_node(r, "c")
+    return r
+}
+
+// -- construction -----------------------------------------------------------------
+
+pub fn test_ring_construction() -> bool {
+    let r = consistent_hash_new_ring(3)
+    return consistent_hash_ring_size(r) == 0 &&
+           consistent_hash_node_count(r) == 0 &&
+           consistent_hash_lookup(r, "anything") == ""
+}
+
+pub fn test_add_node_vnode_fanout() -> bool {
+    let r = consistent_hash_new_ring(3)
+    consistent_hash_add_node(r, "a")
+    return consistent_hash_ring_size(r) == 3 &&
+           consistent_hash_node_count(r) == 1
+}
+
+pub fn test_add_node_duplicate_skipped() -> bool {
+    let r = consistent_hash_new_ring(2)
+    consistent_hash_add_node(r, "a")
+    consistent_hash_add_node(r, "a")   // duplicate -> no-op
+    return consistent_hash_ring_size(r) == 2 &&
+           consistent_hash_node_count(r) == 1
+}
+
+// -- hash_point ---------------------------------------------------------------------
+
+pub fn test_hash_point_32bit() -> bool {
+    // deterministic and fits in u32
+    let h = consistent_hash_hash_point("a", 0)
+    return h >= 0 && h <= 4294967295
+}
+
+// -- lookup ---------------------------------------------------------------------------
+
+pub fn test_lookup_exact_owners() -> bool {
+    // vnodes=3, nodes a,b,c — owners pinned via independent FNV-1a calc
+    let r = _ring3()
+    return consistent_hash_lookup(r, "aaa") == "c" &&
+           consistent_hash_lookup(r, "axaa") == "b" &&
+           consistent_hash_lookup(r, "baa") == "a"
+}
+
+pub fn test_lookup_n_distinct_clockwise() -> bool {
+    let r = _ring3()
+    let ns = consistent_hash_lookup_n(r, "axaa", 2)
+    return len(ns) == 2 &&
+           ns[0] == "b" &&          // owner of the key itself
+           ns[1] == "a"              // next distinct node clockwise
+}
+
+// -- removal ---------------------------------------------------------------------------
+
+pub fn test_remove_node_redistributes() -> bool {
+    let r = _ring3()
+    consistent_hash_remove_node(r, "b")
+    return consistent_hash_ring_size(r) == 6 &&
+           consistent_hash_node_count(r) == 2 &&
+           consistent_hash_lookup(r, "aaa") == "c"   // unaffected owner
+}
