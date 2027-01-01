@@ -30,6 +30,8 @@ class ProfileResult:
     call_count: int
 
     def summary(self) -> str:
+        displayed_stats = self.function_stats[:20]
+        name_width = max([40, *(len(stat["name"]) for stat in displayed_stats)])
         lines = [
             f"  Profile Report: {self.file}",
             f"  {'='*60}",
@@ -37,14 +39,13 @@ class ProfileResult:
             f"  Peak memory: {self.peak_memory_mb:.2f} MB",
             f"  Total calls: {self.call_count}",
             "",
-            f"  {'Function':<40} {'Calls':>8} {'Tot(s)':>10} {'Cum(s)':>10}",
-            f"  {'-'*40} {'-'*8} {'-'*10} {'-'*10}",
+            f"  {'Function':<{name_width}} {'Calls':>8} {'Tot(s)':>10} {'Cum(s)':>10}",
+            f"  {'-'*name_width} {'-'*8} {'-'*10} {'-'*10}",
         ]
 
-        for stat in self.function_stats[:20]:
-            name = stat['name'][:40]
+        for stat in displayed_stats:
             lines.append(
-                f"  {name:<40} {stat['calls']:>8} "
+                f"  {stat['name']:<{name_width}} {stat['calls']:>8} "
                 f"{stat['tottime']:>10.4f} {stat['cumtime']:>10.4f}"
             )
 
