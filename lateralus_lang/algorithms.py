@@ -81,11 +81,11 @@ def linear_search(arr: list, target) -> int:
 
 
 def find_min_index(arr: list) -> int:
-    return arr.index(min(arr)) if arr else -1
+    return arr.index(min(arr)) if arr else 0
 
 
 def find_max_index(arr: list) -> int:
-    return arr.index(max(arr)) if arr else -1
+    return arr.index(max(arr)) if arr else 0
 
 
 # --- List utilities ---------------------------------------------------
