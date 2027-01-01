@@ -770,7 +770,14 @@ def bisection(
         else:
             a = mid
             fa = fm
-    return (a + b) / 2
+    # Check the final midpoint before reporting non-convergence.
+    mid = (a + b) / 2
+    fm = f(mid)
+    if abs(fm) < tol or (b - a) / 2 < tol:
+        return mid
+    raise ValueError(
+        f"bisection: did not converge in {max_iter} iterations"
+    )
 
 
 def trapezoidal_integrate(
