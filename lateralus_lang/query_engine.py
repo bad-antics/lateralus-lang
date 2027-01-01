@@ -407,6 +407,12 @@ def _apply_join(left: Collection, clause) -> Collection:
         k = r.get(clause.on_right)
         right_idx.setdefault(k, []).append(r)
 
+    # An outer join must preserve every column that can occur on its nullable
+    # side, not just the columns carried by an arbitrary first row.  Collect
+    # the union once so unrelated unmatched rows cannot change the schema.
+    right_keys = {key for row in right for key in row.keys()}
+    left_keys = {key for row in left for key in row.keys()}
+
     result = []
     matched_right: set[int] = set()
 
@@ -419,13 +425,13 @@ def _apply_join(left: Collection, clause) -> Collection:
                 matched_right.add(id(r))
         elif kind == "left":
             # Left join: keep left row with nulls for right
-            result.append({**l, **{k: None for k in (right[0].keys() if right else [])}})
+            result.append({**{key: None for key in right_keys}, **l})
 
     if kind == "right":
         # Add unmatched right rows
         for r in right:
             if id(r) not in matched_right:
-                result.append({**{k: None for k in (left[0].keys() if left else [])}, **r})
+                result.append({**{key: None for key in left_keys}, **r})
 
     return result
 
