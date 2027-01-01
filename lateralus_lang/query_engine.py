@@ -522,7 +522,7 @@ def _parse_condition(expr: str) -> Predicate:
     m = re.match(r'(\w+)\s+LIKE\s+[\'"](.+)[\'"]', expr, re.IGNORECASE)
     if m:
         f = m.group(1)
-        pattern = m.group(2).replace("%", ".*").replace("_", ".")
+        pattern = re.escape(m.group(2)).replace("%", ".*").replace("_", ".")
         regex = re.compile(f"^{pattern}$", re.IGNORECASE)
         return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
 
