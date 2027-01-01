@@ -1,0 +1,173 @@
+// ===================================================================
+// examples/semver_demo.ltl
+// -------------------------------------------------------------------
+// Runnable companion example for the stdlib/semver tutorial.
+// Demonstrates parsing, formatting, comparison, pre-release precedence,
+// build metadata handling, and version bumping.
+//
+// NOTE: Due to issue #3216 (Python runtime does not bind imported stdlib
+// module symbols), this example uses inline helper functions that mirror
+// the stdlib/semver API rather than importing the module directly.
+// The behavior is identical to what stdlib/semver provides.
+// ===================================================================
+
+// -- Inline helpers (mirrors stdlib/semver API) ---------------------
+
+fn parse(version: str) -> list {
+    let s = version
+    if len(s) > 0 && (s[0] == "v" || s[0] == "V") {
+        s = slice(s, 1, len(s))
+    }
+    let build = ""
+    let plus_idx = index_of(s, "+")
+    if plus_idx >= 0 {
+        build = slice(s, plus_idx + 1, len(s))
+        s = slice(s, 0, plus_idx)
+    }
+    let pre = ""
+    let dash_idx = index_of(s, "-")
+    if dash_idx >= 0 {
+        pre = slice(s, dash_idx + 1, len(s))
+        s = slice(s, 0, dash_idx)
+    }
+    let parts = split(s, ".")
+    let major = int(parts[0])
+    let minor = 0
+    let patch = 0
+    if len(parts) > 1 {
+        minor = int(parts[1])
+    }
+    if len(parts) > 2 {
+        patch = int(parts[2])
+    }
+    return [major, minor, patch, pre, build]
+}
+
+fn format(major: int, minor: int, patch: int) -> str {
+    return str(major) + "." + str(minor) + "." + str(patch)
+}
+
+fn format_full(major: int, minor: int, patch: int, pre: str, build: str) -> str {
+    let s = format(major, minor, patch)
+    if len(pre) > 0 {
+        s = s + "-" + pre
+    }
+    if len(build) > 0 {
+        s = s + "+" + build
+    }
+    return s
+}
+
+fn compare(a: list, b: list) -> int {
+    if a[0] < b[0] { return -1 }
+    if a[0] > b[0] { return 1 }
+    if a[1] < b[1] { return -1 }
+    if a[1] > b[1] { return 1 }
+    if a[2] < b[2] { return -1 }
+    if a[2] > b[2] { return 1 }
+    let a_pre = a[3]
+    let b_pre = b[3]
+    if len(a_pre) == 0 && len(b_pre) == 0 {
+        return 0
+    }
+    if len(a_pre) == 0 {
+        return 1
+    }
+    if len(b_pre) == 0 {
+        return -1
+    }
+    if a_pre < b_pre {
+        return -1
+    }
+    if a_pre > b_pre {
+        return 1
+    }
+    return 0
+}
+
+fn to_string(v: list) -> str {
+    return format_full(v[0], v[1], v[2], v[3], v[4])
+}
+
+fn bump_major(v: list) -> list {
+    return [v[0] + 1, 0, 0, "", ""]
+}
+
+fn bump_minor(v: list) -> list {
+    return [v[0], v[1] + 1, 0, "", ""]
+}
+
+fn bump_patch(v: list) -> list {
+    return [v[0], v[1], v[2] + 1, "", ""]
+}
+
+// -- Main demonstration ---------------------------------------------
+
+fn main() {
+    println("=== stdlib/semver Tutorial Demo ===")
+    println()
+    
+    // 1. Parsing
+    println("1. Parsing versions:")
+    let v1 = parse("1.2.3")
+    println("   parse(\"1.2.3\") = {v1}")
+    
+    let v2 = parse("v2.0.0-beta.1")
+    println("   parse(\"v2.0.0-beta.1\") = {v2}")
+    
+    let v3 = parse("1.0.0-alpha+build.42")
+    println("   parse(\"1.0.0-alpha+build.42\") = {v3}")
+    println()
+    
+    // 2. Formatting
+    println("2. Formatting versions:")
+    println("   format(1, 2, 3) = \"{format(1, 2, 3)}\"")
+    println("   format_full(1, 2, 3, \"alpha\", \"build.42\") = \"{format_full(1, 2, 3, "alpha", "build.42")}\"")
+    println("   to_string(v2) = \"{to_string(v2)}\"")
+    println()
+    
+    // 3. Comparison (SemVer ≠ string comparison)
+    println("3. Comparing versions:")
+    let va = parse("1.2.3")
+    let vb = parse("1.2.4")
+    let vc = parse("10.0.0")
+    let vd = parse("2.0.0")
+    
+    println("   compare(1.2.3, 1.2.4) = {compare(va, vb)} (1.2.3 < 1.2.4)")
+    println("   compare(10.0.0, 2.0.0) = {compare(vc, vd)} (10.0.0 > 2.0.0)")
+    println("   Note: String comparison would say \"10.0.0\" < \"2.0.0\" (wrong!)")
+    println()
+    
+    // 4. Pre-release precedence
+    println("4. Pre-release precedence:")
+    let stable = parse("1.0.0")
+    let alpha = parse("1.0.0-alpha")
+    let beta = parse("1.0.0-beta")
+    
+    println("   compare(1.0.0, 1.0.0-alpha) = {compare(stable, alpha)} (stable > pre-release)")
+    println("   compare(1.0.0-beta, 1.0.0-alpha) = {compare(beta, alpha)} (beta > alpha)")
+    println("   Rule: stable > pre-release, and pre-releases compare lexicographically")
+    println()
+    
+    // 5. Build metadata is ignored
+    println("5. Build metadata is ignored in comparisons:")
+    let b1 = parse("1.0.0+build.1")
+    let b2 = parse("1.0.0+build.2")
+    let b3 = parse("1.0.0")
+    
+    println("   compare(1.0.0+build.1, 1.0.0+build.2) = {compare(b1, b2)} (equal)")
+    println("   compare(1.0.0+build.1, 1.0.0) = {compare(b1, b3)} (equal)")
+    println("   Rule: Build metadata does not affect version precedence")
+    println()
+    
+    // 6. Bumping versions
+    println("6. Bumping versions:")
+    let v = parse("1.2.3")
+    println("   Original: {to_string(v)}")
+    println("   bump_major: {to_string(bump_major(v))}")
+    println("   bump_minor: {to_string(bump_minor(v))}")
+    println("   bump_patch: {to_string(bump_patch(v))}")
+    println()
+    
+    println("=== Demo complete ===")
+}

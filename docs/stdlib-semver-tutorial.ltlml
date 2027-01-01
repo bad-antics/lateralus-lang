@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>stdlib/semver Tutorial — Semantic Versioning in LATERALUS</title>
+  <link rel="stylesheet" href="ltlml.css">
+</head>
+<body>
+  <nav class="ltlml-nav">
+    <span class="nav-brand">LATERALUS</span>
+    <a href="./index.ltlml">Home</a>
+    <a href="./tutorial.ltlml">Tutorial</a>
+    <a href="./cookbook.ltlml">Cookbook</a>
+    <a href="./language-spec.ltlml">Spec</a>
+    <a href="./quick-reference.ltlml">Quick Ref</a>
+    <a href="./architecture.ltlml">Architecture</a>
+  </nav>
+  <div id="ltlml-render" class="ltlml-document"></div>
+  <script id="ltlml-source" type="text/ltlml">
+---
+title: "stdlib/semver Tutorial — Semantic Versioning in LATERALUS"
+author: bad-antics
+date: 2026-04-15
+abstract: A practical guide to parsing, comparing, and working with semantic versions using the stdlib/semver module. Learn how SemVer 2.0 ordering differs from plain string comparison, especially for pre-releases and build metadata.
+---
+
+# stdlib/semver Tutorial
+
+Semantic Versioning (SemVer) is the standard for versioning software packages. The `stdlib/semver` module provides tools for parsing, comparing, and manipulating semantic versions according to the SemVer 2.0.0 specification.
+
+::: note Why SemVer Matters
+Semantic versions encode meaning: `MAJOR.MINOR.PATCH`. A change in MAJOR indicates breaking changes, MINOR indicates new features (backwards compatible), and PATCH indicates bug fixes. Pre-release tags (like `-alpha.1`) and build metadata (like `+build.42`) provide additional context.
+:::
+
+## Importing the Module
+
+```lateralus
+import semver
+```
+
+## Parsing Versions
+
+The `parse` function converts a version string into a structured representation:
+
+```lateralus
+let v = semver.parse("1.2.3")
+// v is now [1, 2, 3, "", ""]
+// Format: [major, minor, patch, prerelease, build]
+
+let v_pre = semver.parse("2.0.0-beta.1")
+// v_pre is [2, 0, 0, "beta.1", ""]
+
+let v_full = semver.parse("1.0.0-alpha+build.42")
+// v_full is [1, 0, 0, "alpha", "build.42"]
+```
+
+The parser handles:
+- Leading `v` or `V` prefixes: `semver.parse("v1.2.3")` works
+- Missing minor/patch: `semver.parse("1")` becomes `[1, 0, 0, "", ""]`
+- Pre-release tags after `-`
+- Build metadata after `+`
+
+## Accessing Components
+
+Use accessor functions to extract version components:
+
+```lateralus
+let v = semver.parse("3.2.1-rc.1+build.99")
+
+println(semver.major(v))       // 3
+println(semver.minor(v))       // 2
+println(semver.patch(v))       // 1
+println(semver.prerelease(v))  // "rc.1"
+println(semver.build_meta(v))  // "build.99"
+
+println(semver.is_stable(v))      // false (has pre-release)
+println(semver.is_prerelease(v))  // true
+```
+
+## Formatting Versions
+
+Convert components back to strings:
+
+```lateralus
+// Simple format (major.minor.patch only)
+println(semver.format(1, 2, 3))  // "1.2.3"
+
+// Full format with pre-release and build
+println(semver.format_full(1, 2, 3, "alpha", "build.42"))
+// "1.2.3-alpha+build.42"
+
+// Convert parsed version back to string
+let v = semver.parse("2.0.0-beta")
+println(semver.to_string(v))  // "2.0.0-beta"
+```
+
+## Comparing Versions
+
+::: warning Critical: SemVer ≠ String Comparison
+SemVer ordering is **not** the same as lexicographic string comparison. For example:
+- String comparison: `"10.0.0" < "2.0.0"` (because '1' < '2')
+- SemVer comparison: `10.0.0 > 2.0.0` (because 10 > 2)
+
+Always use `semver.compare` or the comparison operators.
+:::
+
+### Basic Comparison
+
+```lateralus
+let v1 = semver.parse("1.2.3")
+let v2 = semver.parse("1.2.4")
+let v3 = semver.parse("1.2.3")
+
+println(semver.compare(v1, v2))  // -1 (v1 < v2)
+println(semver.compare(v2, v1))  // 1  (v2 > v1)
+println(semver.compare(v1, v3))  // 0  (equal)
+
+// Convenience operators
+println(semver.lt(v1, v2))   // true
+println(semver.gt(v2, v1))   // true
+println(semver.eq(v1, v3))   // true
+println(semver.lte(v1, v3))  // true
+println(semver.gte(v2, v1))  // true
+```
+
+### Pre-release Precedence
+
+::: note Key Rule
+A version **without** a pre-release tag has **higher** precedence than the same version **with** a pre-release tag.
+
+`1.0.0` > `1.0.0-alpha` > `1.0.0-alpha.1` > `1.0.0-beta`
+:::
+
+```lateralus
+let stable = semver.parse("1.0.0")
+let alpha = semver.parse("1.0.0-alpha")
+let beta = semver.parse("1.0.0-beta")
+
+println(semver.gt(stable, alpha))  // true (stable > pre-release)
+println(semver.gt(beta, alpha))    // true (beta > alpha lexicographically)
+println(semver.lt(alpha, stable))  // true
+```
+
+### Build Metadata is Ignored
+
+::: note SemVer 2.0 Rule
+Build metadata (the `+build` part) **must be ignored** when determining version precedence. Two versions that differ only in build metadata are considered equal.
+:::
+
+```lateralus
+let v1 = semver.parse("1.0.0+build.1")
+let v2 = semver.parse("1.0.0+build.2")
+let v3 = semver.parse("1.0.0")
+
+println(semver.eq(v1, v2))  // true (build metadata ignored)
+println(semver.eq(v1, v3))  // true (build metadata ignored)
+println(semver.compare(v1, v2))  // 0 (equal precedence)
+```
+
+## Bumping Versions
+
+Increment version components:
+
+```lateralus
+let v = semver.parse("1.2.3")
+
+// Bump major (resets minor and patch to 0)
+let major_bumped = semver.bump_major(v)
+println(semver.to_string(major_bumped))  // "2.0.0"
+
+// Bump minor (resets patch to 0)
+let minor_bumped = semver.bump_minor(v)
+println(semver.to_string(minor_bumped))  // "1.3.0"
+
+// Bump patch
+let patch_bumped = semver.bump_patch(v)
+println(semver.to_string(patch_bumped))  // "1.2.4"
+```
+
+## Setting Pre-release and Build Metadata
+
+```lateralus
+let v = semver.parse("1.0.0")
+
+// Add pre-release tag
+let alpha = semver.with_prerelease(v, "alpha.1")
+println(semver.to_string(alpha))  // "1.0.0-alpha.1"
+
+// Add build metadata
+let with_build = semver.with_build(v, "20260415")
+println(semver.to_string(with_build))  // "1.0.0+20260415"
+
+// Combine both
+let full = semver.with_build(alpha, "build.42")
+println(semver.to_string(full))  // "1.0.0-alpha.1+build.42"
+```
+
+## Compatible Version Checks
+
+Check if a version satisfies caret (`^`) or tilde (`~`) ranges:
+
+```lateralus
+let v = semver.parse("1.5.2")
+
+// Caret range: ^1.3 means >= 1.3.0 and < 2.0.0
+println(semver.satisfies_caret(v, 1, 3))  // true (1.5.2 >= 1.3 and major matches)
+println(semver.satisfies_caret(v, 1, 6))  // false (1.5.2 < 1.6)
+println(semver.satisfies_caret(v, 2, 0))  // false (major mismatch)
+
+// Tilde range: ~1.5 means >= 1.5.0 and < 1.6.0
+println(semver.satisfies_tilde(v, 1, 5))  // true (exact minor match)
+println(semver.satisfies_tilde(v, 1, 4))  // false (minor mismatch)
+```
+
+## Validation
+
+Check if a string is a valid semantic version:
+
+```lateralus
+println(semver.is_valid("1.2.3"))           // true
+println(semver.is_valid("v2.0.0-beta"))     // true
+println(semver.is_valid("1.0.0+build.42"))  // true
+println(semver.is_valid("not-a-version"))   // true (parses to [0,0,0])
+```
+
+::: note Validation Behavior
+The `is_valid` function checks that all components are non-negative. It's lenient and will parse many strings. For strict validation, you may want additional checks.
+:::
+
+## Practical Example: Dependency Resolution
+
+```lateralus
+// Check if a dependency version satisfies requirements
+fn check_dependency(dep_version: str, required_major: int, required_minor: int) -> bool {
+    let v = semver.parse(dep_version)
+    
+    // Must match major version and be >= required minor
+    if not semver.satisfies_caret(v, required_major, required_minor) {
+        return false
+    }
+    
+    // Prefer stable releases over pre-releases
+    if semver.is_prerelease(v) {
+        println("Warning: using pre-release version {dep_version}")
+    }
+    
+    return true
+}
+
+let dep = "2.3.1-beta"
+if check_dependency(dep, 2, 3) {
+    println("Dependency {dep} is compatible")
+}
+```
+
+## Complete Example
+
+See `examples/semver_demo.ltl` for a complete runnable example demonstrating all features.
+
+## Summary
+
+The `stdlib/semver` module provides:
+- **Parsing**: `parse`, `is_valid`
+- **Accessors**: `major`, `minor`, `patch`, `prerelease`, `build_meta`, `is_stable`, `is_prerelease`
+- **Formatting**: `format`, `format_full`, `to_string`
+- **Comparison**: `compare`, `eq`, `lt`, `gt`, `lte`, `gte`
+- **Bumping**: `bump_major`, `bump_minor`, `bump_patch`
+- **Modification**: `with_prerelease`, `with_build`
+- **Range checks**: `satisfies_caret`, `satisfies_tilde`
+
+Remember: SemVer ordering is semantic, not lexicographic. Build metadata is ignored in comparisons. Pre-release versions have lower precedence than stable releases.
+
+</script>
+</body>
+</html>
