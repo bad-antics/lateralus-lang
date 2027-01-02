@@ -95,8 +95,11 @@ class LateralusProfiler:
 
         compiler = Compiler()
 
-        # Track memory
-        tracemalloc.start()
+        # Track memory without clobbering the host's tracing state (#2300):
+        # only start when we own it, and always stop in finally when we did.
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
 
         # Profile compilation and execution
         start = time.perf_counter()
@@ -104,14 +107,15 @@ class LateralusProfiler:
         self.profiler.enable()
         try:
             result = compiler.run(source, target=Target.PYTHON)
+            # Memory snapshot (inside try: a failed run must not leave
+            # process-wide tracing running)
+            current, peak = tracemalloc.get_traced_memory()
         finally:
             self.profiler.disable()
+            if not was_tracing:
+                tracemalloc.stop()
 
         total_time = time.perf_counter() - start
-
-        # Memory snapshot
-        current, peak = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
 
         # Extract stats
         stream = io.StringIO()

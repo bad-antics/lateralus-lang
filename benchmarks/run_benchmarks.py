@@ -155,10 +155,20 @@ def main() -> int:
 
     # Cross-check outputs match
     print("\n=== Correctness ===")
+    incomplete = False
     for bench, backs in results["benchmarks"].items():
         outs = {b: v.get("output") for b, v in backs.items() if "output" in v}
+        errs = {b for b, v in backs.items() if "error" in v}
         unique = set(outs.values())
-        status = "OK" if len(unique) == 1 else "MISMATCH"
+        if errs:
+            # A failed backend must not vanish from the cross-check: the
+            # surviving output alone would pass uniqueness (#2288).
+            status = "INCOMPLETE"
+            incomplete = True
+        elif len(unique) == 1:
+            status = "OK"
+        else:
+            status = "MISMATCH"
         print(f"  {bench:14s} {status}  {outs}")
 
     # Markdown table
@@ -181,7 +191,7 @@ def main() -> int:
     Path(args.json).write_text(json.dumps(results, indent=2))
     (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
     print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
-    return 0
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":

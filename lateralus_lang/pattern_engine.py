@@ -476,16 +476,17 @@ class PatternParser:
             self._advance()
             return Pattern.wildcard()
 
-        # None
-        if rest.startswith("None"):
+        # None — must be a complete identifier (TrueBox/NoneBox/... are
+        # type names; prefix matching swallowed them, #2316)
+        if rest.startswith("None") and (len(rest) == 4 or not (rest[4].isalnum() or rest[4] == "_")):
             self._advance(4)
             return Pattern.none_check()
 
-        # True / False
-        if rest.startswith("True"):
+        # True / False — complete identifier only (#2316)
+        if rest.startswith("True") and (len(rest) == 4 or not (rest[4].isalnum() or rest[4] == "_")):
             self._advance(4)
             return Pattern.literal(True)
-        if rest.startswith("False"):
+        if rest.startswith("False") and (len(rest) == 5 or not (rest[5].isalnum() or rest[5] == "_")):
             self._advance(5)
             return Pattern.literal(False)
 
