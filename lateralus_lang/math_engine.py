@@ -409,7 +409,19 @@ class Vector:
         return Vector([x * scalar for x in self._data])
 
     def dot(self, other: "Vector") -> float:
-        return sum(a * b for a, b in zip(self._data, other._data))
+        result = sum(a * b for a, b in zip(self._data, other._data))
+        if (
+            not math.isfinite(result)
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in self._data)
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in other._data)
+        ):
+            from fractions import Fraction
+            exact = sum(Fraction(a) * Fraction(b) for a, b in zip(self._data, other._data))
+            try:
+                return float(exact)
+            except OverflowError:
+                return math.inf if exact > 0 else -math.inf
+        return result
 
     def norm(self) -> float:
         return math.sqrt(self.dot(self))
