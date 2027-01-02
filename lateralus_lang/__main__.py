@@ -466,29 +466,36 @@ def main(argv=None) -> int:
             _print_errors(result)
             return 1
         # Inject a test-runner tail into the generated Python
-        runner = """
+        runner = r"""
 import time as _test_time
+import sys as _test_sys
 _passed = _failed = 0
 for _fn in _LATERALUS_TESTS:
     _t0 = _test_time.perf_counter()
     try:
         _fn()
         _ms = (_test_time.perf_counter() - _t0) * 1000
-        print(f"  \033[92m✓\033[0m  {_fn.__name__}  ({_ms:.2f}ms)")
+        print(f"  [92m✓[0m  {_fn.__name__}  ({_ms:.2f}ms)")
         _passed += 1
     except Exception as _e:
         _ms = (_test_time.perf_counter() - _t0) * 1000
-        print(f"  \033[91m✗\033[0m  {_fn.__name__}  ({_ms:.2f}ms)  →  {_e}")
+        print(f"  [91m✗[0m  {_fn.__name__}  ({_ms:.2f}ms)  →  {_e}")
         _failed += 1
 print(f"\n  {_passed} passed  {_failed} failed")
+_test_sys.exit(1 if _failed else 0)
 """
-        py_src = result.code + "\n" + runner
+        # CompileResult exposes generated Python as `python_src` (not `code`).
+        py_src = result.python_src + "\n" + runner
+        import os
         import pathlib
         import subprocess
         import tempfile
-        tmp = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w")
+        tmp = tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8")
         tmp.write(py_src); tmp.close()
-        ret = subprocess.run([sys.executable, tmp.name]).returncode
+        env = dict(os.environ)
+        pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env["PYTHONPATH"] = pkg_parent + os.pathsep + env.get("PYTHONPATH", "")
+        ret = subprocess.run([sys.executable, tmp.name], env=env).returncode
         pathlib.Path(tmp.name).unlink(missing_ok=True)
         return ret
 

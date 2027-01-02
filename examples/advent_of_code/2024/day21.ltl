@@ -1,0 +1,186 @@
+// Advent of Code 2024 · Day 21 · Keypad Conundrum
+// Part 1: two directional robots between you and the numeric keypad.
+// Part 2: twenty-five directional robots. Lengths are memoized by
+// (from, to, remaining depth, pad) so the 25-robot case stays tractable.
+
+let SAMPLE = "029A
+980A
+179A
+456A
+379A"
+
+fn num_pos(ch: str) -> list {
+    if ch == "7" { return [0, 0] }
+    if ch == "8" { return [0, 1] }
+    if ch == "9" { return [0, 2] }
+    if ch == "4" { return [1, 0] }
+    if ch == "5" { return [1, 1] }
+    if ch == "6" { return [1, 2] }
+    if ch == "1" { return [2, 0] }
+    if ch == "2" { return [2, 1] }
+    if ch == "3" { return [2, 2] }
+    if ch == "0" { return [3, 1] }
+    return [3, 2]
+}
+
+fn dir_pos(ch: str) -> list {
+    if ch == "^" { return [0, 1] }
+    if ch == "A" { return [0, 2] }
+    if ch == "<" { return [1, 0] }
+    if ch == "v" { return [1, 1] }
+    return [1, 2]
+}
+
+fn on_segment(gr: int, gc: int, r1: int, c1: int, r2: int, c2: int) -> bool {
+    // True if the gap lies on the axis-aligned segment from (r1,c1) to (r2,c2),
+    // not including the start (we never start on the gap).
+    if r1 == r2 && gr == r1 {
+        let lo = c1
+        let hi = c2
+        if lo > hi { lo = c2; hi = c1 }
+        return gc != c1 && gc >= lo && gc <= hi
+    }
+    if c1 == c2 && gc == c1 {
+        let lo = r1
+        let hi = r2
+        if lo > hi { lo = r2; hi = r1 }
+        return gr != r1 && gr >= lo && gr <= hi
+    }
+    return false
+}
+
+fn repeat_ch(ch: str, n: int) -> str {
+    let s = ""
+    let i = 0
+    while i < n {
+        s = s + ch
+        i = i + 1
+    }
+    return s
+}
+
+fn routes(r1: int, c1: int, r2: int, c2: int, gr: int, gc: int) -> list {
+    let v = ""
+    if r2 > r1 { v = repeat_ch("v", r2 - r1) }
+    if r2 < r1 { v = repeat_ch("^", r1 - r2) }
+    let h = ""
+    if c2 > c1 { h = repeat_ch(">", c2 - c1) }
+    if c2 < c1 { h = repeat_ch("<", c1 - c2) }
+    let opts = []
+    // vertical first, through (r2, c1)
+    if !on_segment(gr, gc, r1, c1, r2, c1) && !on_segment(gr, gc, r2, c1, r2, c2) {
+        opts.append(v + h + "A")
+    }
+    // horizontal first, through (r1, c2)
+    let alt = h + v + "A"
+    if !on_segment(gr, gc, r1, c1, r1, c2) && !on_segment(gr, gc, r1, c2, r2, c2) {
+        if len(opts) == 0 || opts[0] != alt { opts.append(alt) }
+    }
+    if len(opts) == 0 { opts.append("A") }
+    return opts
+}
+
+let MEMO = {}
+
+fn press_len(a: str, b: str, depth: int, numeric: bool) -> int {
+    let key = a + "|" + b + "|" + str(depth) + "|"
+    if numeric { key = key + "n" } else { key = key + "d" }
+    if contains(MEMO, key) { return MEMO[key] }
+    let p1 = []
+    let p2 = []
+    let gr = 0
+    let gc = 0
+    if numeric {
+        p1 = num_pos(a)
+        p2 = num_pos(b)
+        gr = 3
+        gc = 0
+    } else {
+        p1 = dir_pos(a)
+        p2 = dir_pos(b)
+        gr = 0
+        gc = 0
+    }
+    let opts = routes(p1[0], p1[1], p2[0], p2[1], gr, gc)
+    let best = 0
+    let first = true
+    let i = 0
+    while i < len(opts) {
+        let cand = 0
+        if depth == 0 {
+            cand = len(opts[i])
+        } else {
+            cand = seq_len(opts[i], depth - 1, false)
+        }
+        if first || cand < best {
+            best = cand
+            first = false
+        }
+        i = i + 1
+    }
+    MEMO[key] = best
+    return best
+}
+
+fn seq_len(seq: str, depth: int, numeric: bool) -> int {
+    let prev = "A"
+    let total = 0
+    let i = 0
+    while i < len(seq) {
+        let ch = slice(seq, i, i + 1)
+        total = total + press_len(prev, ch, depth, numeric)
+        prev = ch
+        i = i + 1
+    }
+    return total
+}
+
+fn numeric_value(code: str) -> int {
+    let n = 0
+    let i = 0
+    while i < len(code) {
+        let ch = slice(code, i, i + 1)
+        if ch >= "0" && ch <= "9" { n = n * 10 + int(ch) }
+        i = i + 1
+    }
+    return n
+}
+
+fn complexity(text: str, robots: int) -> int {
+    let total = 0
+    let lines = str_split(text, "\n")
+    let i = 0
+    while i < len(lines) {
+        let code = str_trim(lines[i])
+        if len(code) > 0 {
+            total = total + seq_len(code, robots, true) * numeric_value(code)
+        }
+        i = i + 1
+    }
+    return total
+}
+
+fn part1(text: str) -> int { return complexity(text, 2) }
+fn part2(text: str) -> int { return complexity(text, 25) }
+
+@test
+fn test_sample_part1() { assert_eq(part1(SAMPLE), 126384) }
+
+@test
+fn test_sample_029a_length() {
+    // Official: 029A has a shortest human sequence of length 68.
+    assert_eq(seq_len("029A", 2, true), 68)
+}
+
+@test
+fn test_part2_deeper_than_part1() {
+    // There is no official 25-robot sample figure on the public first
+    // page; the length must grow as robots are added.
+    assert(seq_len("029A", 25, true) > seq_len("029A", 2, true))
+}
+
+fn main() {
+    print("Day 21 Part 1: " + str(part1(SAMPLE)))
+}
+
+main()
