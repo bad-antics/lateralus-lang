@@ -482,9 +482,20 @@ class Observable(Generic[T]):
     def concat(*observables: "Observable[T]") -> "Observable[T]":
         """Concatenate observables sequentially."""
         def subscribe(obs: "Observer[T]") -> None:
-            for o in observables:
-                o.subscribe(on_next=obs.on_next, on_error=obs.on_error)
-            obs.on_complete()
+            index = 0
+            def subscribe_next() -> None:
+                nonlocal index
+                if index >= len(observables):
+                    obs.on_complete()
+                    return
+                o = observables[index]
+                index += 1
+                o.subscribe(
+                    on_next=obs.on_next,
+                    on_error=obs.on_error,
+                    on_complete=subscribe_next,
+                )
+            subscribe_next()
         return Observable(subscribe)
 
     @staticmethod
