@@ -540,17 +540,27 @@ class Lexer:
                 self._advance()
                 # collect until matching }, handling escaped chars inside expr
                 depth = 1; expr_src = ""
+                quote = None
+                escaped = False
                 while self._pos < len(self._src) and depth > 0:
-                    c = self._cur()
-                    if c == "\\" and self._peek() in ('"', "'", "\\"):
-                        # unescape inside expression slot
-                        self._advance()
-                        expr_src += self._advance()
-                        continue
-                    if c == "{": depth += 1
-                    if c == "}": depth -= 1
+                    c = self._advance()
+                    if c == "\\" and self._cur() in ('"', "'", "\\"):
+                        # Decode the outer string layer before tracking inner quotes.
+                        c = self._advance()
+                    if quote is not None:
+                        if escaped:
+                            escaped = False
+                        elif c == "\\":
+                            escaped = True
+                        elif c == quote:
+                            quote = None
+                    elif c in ('"', "'"):
+                        quote = c
+                    elif c == "{":
+                        depth += 1
+                    elif c == "}":
+                        depth -= 1
                     if depth > 0: expr_src += c
-                    self._advance()
                 parts.append(("expr", expr_src))
             elif ch == "{{":
                 buf += "{"; self._advance(); self._advance()

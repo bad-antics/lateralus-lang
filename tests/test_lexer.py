@@ -133,3 +133,11 @@ class TestErrors:
         # @ and ? are now valid tokens in v1.1; use backtick which is never valid
         with pytest.raises(LexError):
             lex("`")
+
+
+@pytest.mark.parametrize("expr", ['len("}")', 'len("{")', "f('}')", 'f({1: "}"})', r'f("a\"}b")'])
+def test_interpolation_preserves_quoted_braces(expr):
+    encoded = expr.replace("\\", "\\\\").replace('"', '\\"')
+    ts = tokens('"count: {' + encoded + '}!"')
+    assert len(ts) == 1
+    assert ts[0].value == [("str", "count: "), ("expr", expr), ("str", "!")]
