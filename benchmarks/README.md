@@ -1,7 +1,7 @@
 # Lateralus Benchmarks
 
 Cross-language micro-benchmarks comparing Lateralus against CPython and
-Node.js on five canonical workloads.
+Node.js on six canonical workloads.
 
 ## Structure
 
@@ -24,6 +24,7 @@ three backends produce byte-identical output before recording timings.
 | mandelbrot   | 150×100 grid, 255 max iterations           | 719122  |
 | binary_trees | Allocate & traverse a depth-12 binary tree | 8191    |
 | nbody        | 5-body gravitational sim, 5000 steps       | ≈ −14073.19 |
+| parking_meter| Integer rounding: per-stay vs pooled billing | 5, 4, 1, 10, 10, 0 |
 
 ## Running
 
