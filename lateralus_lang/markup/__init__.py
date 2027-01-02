@@ -528,13 +528,13 @@ class LTLMLParser:
             # ── table  | … | ────────────────────────────────────────
             if _RE_TABLE_ROW.match(line):
                 flush_text()
-                headers = [c.strip() for c in line.strip().strip('|').split('|')]
+                headers = [c.strip() for c in line.strip()[1:-1].split('|')]
                 i += 1
                 if i < n and _RE_TABLE_SEP.match(lines[i]):
                     i += 1
                 rows: List[List[str]] = []
                 while i < n and _RE_TABLE_ROW.match(lines[i]):
-                    rows.append([c.strip() for c in lines[i].strip().strip('|').split('|')])
+                    rows.append([c.strip() for c in lines[i].strip()[1:-1].split('|')])
                     i += 1
                 table = Node(kind=NodeKind.TABLE)
                 # header row
