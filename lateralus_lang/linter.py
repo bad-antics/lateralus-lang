@@ -172,7 +172,7 @@ class LateralusLinter:
         self._check_unreachable_code(stripped, lineno, filename)
         self._check_constant_condition(stripped, lineno, filename)
         self._check_deep_nesting(line, lineno, filename)
-        self._check_string_concat_in_loop(stripped, lineno, filename, all_lines)
+        self._check_string_concat_in_loop(line, lineno, filename, all_lines)
         self._check_mutable_default(stripped, lineno, filename)
 
         if self.strict:
@@ -582,7 +582,7 @@ class LateralusLinter:
         # Check if we're inside a loop
         in_loop = False
         indent = len(line) - len(line.lstrip()) if line.strip() else 0
-        for j in range(lineno - 2, max(0, lineno - 20), -1):
+        for j in range(lineno - 2, -1, -1):
             prev = all_lines[j].strip()
             prev_indent = len(all_lines[j]) - len(all_lines[j].lstrip()) if prev else 0
             if prev_indent < indent and re.match(r"(for|while)\b", prev):
@@ -591,7 +591,7 @@ class LateralusLinter:
 
         if in_loop and "+=" in line:
             # Check if the variable being appended to is likely a string
-            m = re.match(r"(\w+)\s*\+=\s*\"", line)
+            m = re.search(r"(\w+)\s*\+=\s*\"", line)
             if m:
                 self.issues.append(LintIssue(
                     rule="string-concat-in-loop",
