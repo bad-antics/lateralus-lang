@@ -20,6 +20,18 @@ def kinds(src):
 
 
 class TestLiterals:
+    @pytest.mark.parametrize("literal", ["²", "1²", "1.5₂", "1e2²", "1.₂", "1e²", "1e+₂"])
+    def test_non_decimal_digits(self, literal):
+        source = "a = " + literal
+        with pytest.raises(LexError) as error:
+            lex(source, "digits.ltl")
+        assert error.value.file == "digits.ltl"
+        assert (error.value.line, error.value.col) == (1, len(source))
+
+    def test_unicode_decimal_digits(self):
+        assert tokens("١٢")[0].value == 12
+        assert tokens("١.٥e٢")[0].value == 150.0
+
     def test_integer(self):
         ts = tokens("42")
         assert ts[0].kind  == TK.INT
