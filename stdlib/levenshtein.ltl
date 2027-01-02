@@ -13,6 +13,14 @@ fn lev_min3(a: int, b: int, c: int) -> int {
     return m
 }
 
+fn lev_min4(a: int, b: int, c: int, d: int) -> int {
+    let m = a
+    if b < m { m = b }
+    if c < m { m = c }
+    if d < m { m = d }
+    return m
+}
+
 // Classic Wagner-Fischer, O(nm) time / O(min(n,m)) space.
 pub fn distance(a: str, b: str) -> int {
     let n = len(a)
@@ -103,48 +111,79 @@ pub fn similarity(a: str, b: str) -> float {
     return 1.0 - (d / mx)
 }
 
-// Damerau-Levenshtein: adds transposition as a single edit.
-// O(nm) using a full DP matrix.
+// True Damerau-Levenshtein distance using the Lowrance-Wagner algorithm.
+// Unlike optimal string alignment, this allows multiple edits on the same substring.
+// O(nm) time and space.
 pub fn damerau(a: str, b: str) -> int {
     let n = len(a)
     let m = len(b)
     if n == 0 { return m }
     if m == 0 { return n }
 
-    // Allocate (n+1) x (m+1) matrix as list of lists
+    // Allocate (n+2) x (m+2) matrix as list of lists
+    // Index 0 represents -1 in the algorithm
     let dp = []
     let i = 0
-    while i <= n {
+    while i <= n + 1 {
         let row = []
         let j = 0
-        while j <= m { row = row + [0]; j = j + 1 }
+        while j <= m + 1 { row = row + [0]; j = j + 1 }
         dp = dp + [row]
         i = i + 1
     }
-    let r = 0
-    while r <= n { dp[r][0] = r; r = r + 1 }
-    let c = 0
-    while c <= m { dp[0][c] = c; c = c + 1 }
-
-    let p = 1
-    while p <= n {
-        let q = 1
-        while q <= m {
-            let cost = 1
-            if char_at(a, p - 1) == char_at(b, q - 1) { cost = 0 }
-            let v = lev_min3(dp[p - 1][q] + 1,
-                             dp[p][q - 1] + 1,
-                             dp[p - 1][q - 1] + cost)
-            if p > 1 && q > 1 &&
-               char_at(a, p - 1) == char_at(b, q - 2) &&
-               char_at(a, p - 2) == char_at(b, q - 1) {
-                let t = dp[p - 2][q - 2] + 1
-                if t < v { v = t }
-            }
-            dp[p][q] = v
-            q = q + 1
-        }
-        p = p + 1
+    
+    let maxdist = n + m
+    dp[0][0] = maxdist
+    
+    i = 0
+    while i <= n {
+        dp[i + 1][0] = maxdist
+        dp[i + 1][1] = i
+        i = i + 1
     }
-    return dp[n][m]
+    
+    let j = 0
+    while j <= m {
+        dp[0][j + 1] = maxdist
+        dp[1][j + 1] = j
+        j = j + 1
+    }
+    
+    // Dictionary to track last position of each character in a
+    let da = {}
+    
+    i = 1
+    while i <= n {
+        let db = 0  // last position in b where a[i] was found
+        
+        let j = 1
+        while j <= m {
+            let i1 = 0
+            if contains(da, char_at(b, j - 1)) {
+                i1 = da[char_at(b, j - 1)]
+            }
+            let j1 = db
+            
+            let cost = 1
+            if char_at(a, i - 1) == char_at(b, j - 1) {
+                cost = 0
+                db = j
+            }
+            
+            let v = lev_min4(
+                dp[i][j] + cost,                              // substitution
+                dp[i + 1][j] + 1,                             // insertion
+                dp[i][j + 1] + 1,                             // deletion
+                dp[i1][j1] + (i - i1 - 1) + 1 + (j - j1 - 1)  // transposition
+            )
+            
+            dp[i + 1][j + 1] = v
+            j = j + 1
+        }
+        
+        da[char_at(a, i - 1)] = i
+        i = i + 1
+    }
+    
+    return dp[n + 1][m + 1]
 }
