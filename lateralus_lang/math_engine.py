@@ -689,10 +689,39 @@ def covariance(x: List[float], y: List[float]) -> float:
 
 
 def correlation(x: List[float], y: List[float]) -> float:
-    sx, sy = std_dev(x), std_dev(y)
-    if sx == 0 or sy == 0:
+    if len(x) != len(y):
+        raise ValueError("correlation: x and y must have same length")
+
+    n = len(x)
+    mx, my = mean(x), mean(y)
+
+    # Center the data
+    xc = [xi - mx for xi in x]
+    yc = [yi - my for yi in y]
+
+    # Scale to avoid subnormal range issues
+    max_xc = max(abs(v) for v in xc)
+    max_yc = max(abs(v) for v in yc)
+
+    if max_xc == 0 or max_yc == 0:
         raise ValueError("correlation: zero standard deviation")
-    return covariance(x, y) / (sx * sy)
+
+    # Scale to bring into normal range (correlation is scale-invariant)
+    scale_x = 1.0 / max_xc
+    scale_y = 1.0 / max_yc
+
+    xc_scaled = [v * scale_x for v in xc]
+    yc_scaled = [v * scale_y for v in yc]
+
+    # Compute correlation on scaled data
+    sum_xy = sum(xi * yi for xi, yi in zip(xc_scaled, yc_scaled))
+    sum_xx = sum(xi * xi for xi in xc_scaled)
+    sum_yy = sum(yi * yi for yi in yc_scaled)
+
+    if sum_xx == 0 or sum_yy == 0:
+        raise ValueError("correlation: zero standard deviation")
+
+    return sum_xy / math.sqrt(sum_xx * sum_yy)
 
 
 def linear_regression(x: List[float], y: List[float]) -> Tuple[float, float]:
