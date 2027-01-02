@@ -67,17 +67,23 @@ def measure(cmd: list[str], *, warmup: int, iters: int) -> dict:
         time_cmd(cmd)
     # Measured
     samples = []
-    output = ""
+    outputs = []
     for _ in range(iters):
         t, out = time_cmd(cmd)
         samples.append(t)
-        output = out
+        outputs.append(out)
+    
+    # Compare each measured output with the first, retain a flag for inconsistency
+    first_output = outputs[0] if outputs else ""
+    inconsistent = any(o != first_output for o in outputs)
+    
     return {
         "min": min(samples),
         "median": statistics.median(samples),
         "mean": statistics.mean(samples),
         "samples": samples,
-        "output": output,
+        "output": first_output,
+        "inconsistent": inconsistent,
     }
 
 
@@ -156,9 +162,14 @@ def main() -> int:
     # Cross-check outputs match
     print("\n=== Correctness ===")
     for bench, backs in results["benchmarks"].items():
+        has_inconsistency = any(v.get("inconsistent", False) for v in backs.values())
         outs = {b: v.get("output") for b, v in backs.items() if "output" in v}
         unique = set(outs.values())
-        status = "OK" if len(unique) == 1 else "MISMATCH"
+        
+        if has_inconsistency:
+            status = "MISMATCH"
+        else:
+            status = "OK" if len(unique) == 1 else "MISMATCH"
         print(f"  {bench:14s} {status}  {outs}")
 
     # Markdown table
