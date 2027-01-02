@@ -356,8 +356,8 @@ class LTLMLParser:
             line = self._current().strip()
             if not line.startswith("|"):
                 break
-            # Skip separator row
-            if re.match(r"^\|[-:|]+\|$", line.replace(" ", "")):
+            # Skip separator row (only immediately after header)
+            if len(rows) == 1 and re.match(r"^\|[-:|]+\|$", line.replace(" ", "")):
                 self._advance()
                 continue
             cells = [c.strip() for c in line.split("|")[1:-1]]
