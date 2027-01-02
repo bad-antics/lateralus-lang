@@ -132,6 +132,17 @@ class TestOrdering:
         first = result[0]
         assert first["age"] == max(u["age"] for u in USERS)
 
+    def test_order_by_with_callable_select(self):
+        # Test that order_by works when followed by callable select that doesn't include the order key
+        # This is a regression test for issue #2057
+        rows = [{"id": "A", "score": 2}, {"id": "B", "score": 9}]
+        result = (Query().from_(rows)
+                  .order_by_desc("score")
+                  .select(lambda r: {"id": r["id"]})
+                  .limit(1)
+                  .execute())
+        assert result == [{"id": "B"}]
+
 
 # ---------------------------------------------------------------------------
 # Aggregation
