@@ -409,7 +409,22 @@ class Vector:
         return Vector([x * scalar for x in self._data])
 
     def dot(self, other: "Vector") -> float:
-        return sum(a * b for a, b in zip(self._data, other._data))
+        products = [a * b for a, b in zip(self._data, other._data)]
+        try:
+            if all(math.isfinite(p) for p in products):
+                # fsum avoids losing the residual when terms cancel
+                return math.fsum(products)
+        except OverflowError:
+            # arbitrary-precision ints: py>2**1024 cannot become float
+            pass
+        # Intermediate products overflowed, yet the terms may cancel
+        # (e.g. [s, s, 3] · [s, -s, 2] with s = 2**512 → 6.0).
+        # Recompute the sum exactly with rationals, then round once.
+        exact = sum((Fraction(a) * Fraction(b) for a, b in zip(self._data, other._data)), Fraction(0))
+        try:
+            return float(exact)
+        except OverflowError:
+            return math.inf if exact > 0 else -math.inf
 
     def norm(self) -> float:
         return math.sqrt(self.dot(self))
