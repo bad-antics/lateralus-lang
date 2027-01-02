@@ -241,6 +241,20 @@ class TestDistributions:
         assert normal_cdf(-10) < 0.001
         assert normal_cdf(10) > 0.999
 
+    def test_normal_cdf_large_sigma(self):
+        # Regression test for issue #2564
+        # Scaling x and sigma by the same factor should preserve CDF values
+        s = 1.4e308
+        # Unit scale values
+        lo_unit = normal_cdf(-1.0)
+        hi_unit = normal_cdf(1.0)
+        # Large scale values
+        lo_large = normal_cdf(-s, sigma=s)
+        hi_large = normal_cdf(s, sigma=s)
+        # Should match within 1e-15
+        assert abs(lo_large - lo_unit) < 1e-15
+        assert abs(hi_large - hi_unit) < 1e-15
+
     def test_poisson_pmf(self):
         # P(X=0) when λ=1 should be e^(-1)
         assert abs(poisson_pmf(0, 1) - math.exp(-1)) < 1e-10
