@@ -158,6 +158,98 @@ class TestVector:
         n = v.normalize()
         assert n.norm() == pytest.approx(1.0)
 
+    def test_add_dimension_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([10])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a + b
+
+    def test_add_dimension_mismatch_reverse(self):
+        a = Vector([10])
+        b = Vector([1, 2, 100])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a + b
+
+    def test_sub_dimension_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([10])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a - b
+
+    def test_sub_dimension_mismatch_reverse(self):
+        a = Vector([10])
+        b = Vector([1, 2, 100])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a - b
+
+    def test_dot_dimension_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([10])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a.dot(b)
+
+    def test_dot_dimension_mismatch_reverse(self):
+        a = Vector([10])
+        b = Vector([1, 2, 100])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a.dot(b)
+
+    def test_add_empty_nonempty_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a + b
+
+    def test_sub_empty_nonempty_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a - b
+
+    def test_dot_empty_nonempty_mismatch(self):
+        a = Vector([1, 2, 100])
+        b = Vector([])
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            a.dot(b)
+
+    def test_add_equal_dimensions(self):
+        a = Vector([1, 2, 3])
+        b = Vector([4, 5, 6])
+        c = a + b
+        assert c[0] == 5
+        assert c[1] == 7
+        assert c[2] == 9
+
+    def test_sub_equal_dimensions(self):
+        a = Vector([1, 2, 3])
+        b = Vector([4, 5, 6])
+        c = a - b
+        assert c[0] == -3
+        assert c[1] == -3
+        assert c[2] == -3
+
+    def test_dot_equal_dimensions(self):
+        a = Vector([1, 2, 3])
+        b = Vector([4, 5, 6])
+        assert a.dot(b) == 32
+
+    def test_add_empty_vectors(self):
+        a = Vector([])
+        b = Vector([])
+        c = a + b
+        assert len(c) == 0
+
+    def test_sub_empty_vectors(self):
+        a = Vector([])
+        b = Vector([])
+        c = a - b
+        assert len(c) == 0
+
+    def test_dot_empty_vectors(self):
+        a = Vector([])
+        b = Vector([])
+        assert a.dot(b) == 0
+
 
 # -------------------------------------------------------------------------
 # Interval arithmetic
