@@ -1,7 +1,7 @@
 # Lateralus Benchmarks
 
 Cross-language micro-benchmarks comparing Lateralus against CPython and
-Node.js on five canonical workloads.
+Node.js on six canonical workloads.
 
 ## Structure
 
@@ -24,6 +24,7 @@ three backends produce byte-identical output before recording timings.
 | mandelbrot   | 150×100 grid, 255 max iterations           | 719122  |
 | binary_trees | Allocate & traverse a depth-12 binary tree | 8191    |
 | nbody        | 5-body gravitational sim, 5000 steps       | ≈ −14073.19 |
+| fee_rounding | Per-payment vs batch fee rounding audit    | positive: 451, negative: 406, zero: 143, net: 110, abs_drift: 2210, max_abs: 9 in batch 502 |
 
 ## Running
 
@@ -41,7 +42,7 @@ Output is written to `benchmarks/results/results.json` and
   1. `lateralus run file.ltl` — tree-walking interpreter (correctness-first,
      pays ~200 ms compile-every-run startup cost).
   2. `lateralus c file.ltl && gcc -O2` — **native C99 binary**. Today this
-     covers 4 of 5 benchmarks (`fib`, `sieve`, `mandelbrot`, `nbody`)
+     covers 5 of 6 benchmarks (`fib`, `sieve`, `mandelbrot`, `nbody`, `fee_rounding`)
      end-to-end with byte-identical output to the interpreter and Node.js.
      The last one (`binary_trees`) uses `fn make(d) -> any` returning either
      an `int` sentinel or a `Tree` struct — `any`-typed returns with mixed
@@ -53,6 +54,26 @@ Output is written to `benchmarks/results/results.json` and
   with `gcc -O2` and no further tuning — LLVM IR + typed-IR specialisation
   are on the v4.0 roadmap.
 - All results are reproducible; contributions welcome.
+
+## Fee Rounding Benchmark
+
+The `fee_rounding` benchmark demonstrates a real-world rounding discrepancy
+that occurs when fees are computed per-transaction vs per-batch. It processes
+100,000 synthetic payments (grouped into 1,000 batches of 100) and compares:
+
+1. **Per-payment fees**: Each payment's fee is rounded individually
+2. **Batch fees**: The batch sum's fee is computed once
+
+The benchmark uses a deterministic PRNG (seed 17, multiplier 48271, modulus
+2^31-1) to generate payment amounts from 1 to 99,999 cents, with every 7th
+payment negated (refunds). Fees are 2.9% rounded half away from zero.
+
+Expected output shows 451 batches where per-payment fees exceed batch fees,
+406 where they're less, 143 where they match, with a net drift of +110 cents
+and maximum absolute drift of 9 cents in batch 502.
+
+This benchmark validates signed 64-bit integer arithmetic and demonstrates
+how rounding policies can create systematic discrepancies in financial systems.
 
 ## Honest Results (current)
 

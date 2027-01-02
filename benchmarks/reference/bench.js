@@ -78,12 +78,80 @@ function checkTree(node) {
   return 1 + checkTree(node.left) + checkTree(node.right);
 }
 
+function feeRoundingAudit() {
+  const numPayments = 100000;
+  const batchSize = 100;
+  const numBatches = numPayments / batchSize;
+  
+  // Generate payments using PRNG
+  let s = 17;
+  const payments = [];
+  for (let i = 0; i < numPayments; i++) {
+    s = (48271 * s) % 2147483647;
+    let amt = 1 + s % 99999;
+    if ((i + 1) % 7 === 0) {
+      amt = -amt;
+    }
+    payments.push(amt);
+  }
+  
+  // Audit each batch
+  let pos = 0, neg = 0, zero = 0;
+  let net = 0, absDrift = 0;
+  let maxAbs = 0, maxAbsBatch = 0;
+  
+  for (let b = 0; b < numBatches; b++) {
+    const start = b * batchSize;
+    const end = start + batchSize;
+    
+    // Per-payment fees
+    let perPaymentFee = 0;
+    for (let j = start; j < end; j++) {
+      const a = Math.abs(payments[j]);
+      let fee = Math.floor((a * 29 + 500) / 1000);
+      if (payments[j] < 0) {
+        fee = -fee;
+      }
+      perPaymentFee += fee;
+    }
+    
+    // Batch fee
+    let batchSum = 0;
+    for (let k = start; k < end; k++) {
+      batchSum += payments[k];
+    }
+    const a = Math.abs(batchSum);
+    let batchFee = Math.floor((a * 29 + 500) / 1000);
+    if (batchSum < 0) {
+      batchFee = -batchFee;
+    }
+    
+    const delta = perPaymentFee - batchFee;
+    if (delta > 0) {
+      pos++;
+    } else if (delta < 0) {
+      neg++;
+    } else {
+      zero++;
+    }
+    net += delta;
+    absDrift += Math.abs(delta);
+    if (Math.abs(delta) > maxAbs) {
+      maxAbs = Math.abs(delta);
+      maxAbsBatch = b + 1;
+    }
+  }
+  
+  return `positive: ${pos}, negative: ${neg}, zero: ${zero}, net: ${net}, abs_drift: ${absDrift}, max_abs: ${maxAbs} in batch ${maxAbsBatch}`;
+}
+
 const benchmarks = {
   fib: () => fib(32),
   sieve: () => sieve(50000),
   mandelbrot: () => mandelbrot(150, 100, 255),
   nbody: () => nbody(5, 5000),
   binary_trees: () => checkTree(makeTree(12)),
+  fee_rounding: () => feeRoundingAudit(),
 };
 
 const name = process.argv[2] || "fib";

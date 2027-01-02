@@ -90,12 +90,70 @@ def check_tree(node):
     return 1 + check_tree(node.left) + check_tree(node.right)
 
 
+def fee_rounding_audit():
+    num_payments = 100000
+    batch_size = 100
+    num_batches = num_payments // batch_size
+    
+    # Generate payments using PRNG
+    s = 17
+    payments = []
+    for i in range(num_payments):
+        s = (48271 * s) % 2147483647
+        amt = 1 + s % 99999
+        if (i + 1) % 7 == 0:
+            amt = -amt
+        payments.append(amt)
+    
+    # Audit each batch
+    pos = neg = zero = 0
+    net = abs_drift = 0
+    max_abs = 0
+    max_abs_batch = 0
+    
+    for b in range(num_batches):
+        start = b * batch_size
+        end = start + batch_size
+        
+        # Per-payment fees
+        per_payment_fee = 0
+        for j in range(start, end):
+            a = abs(payments[j])
+            fee = (a * 29 + 500) // 1000
+            if payments[j] < 0:
+                fee = -fee
+            per_payment_fee += fee
+        
+        # Batch fee
+        batch_sum = sum(payments[start:end])
+        a = abs(batch_sum)
+        batch_fee = (a * 29 + 500) // 1000
+        if batch_sum < 0:
+            batch_fee = -batch_fee
+        
+        delta = per_payment_fee - batch_fee
+        if delta > 0:
+            pos += 1
+        elif delta < 0:
+            neg += 1
+        else:
+            zero += 1
+        net += delta
+        abs_drift += abs(delta)
+        if abs(delta) > max_abs:
+            max_abs = abs(delta)
+            max_abs_batch = b + 1
+    
+    return f"positive: {pos}, negative: {neg}, zero: {zero}, net: {net}, abs_drift: {abs_drift}, max_abs: {max_abs} in batch {max_abs_batch}"
+
+
 BENCHMARKS = {
     "fib": lambda: fib(32),
     "sieve": lambda: sieve(50000),
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "fee_rounding": lambda: fee_rounding_audit(),
 }
 
 

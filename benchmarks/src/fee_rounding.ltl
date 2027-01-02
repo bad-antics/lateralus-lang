@@ -1,0 +1,98 @@
+// Fee rounding audit: per-payment vs batch fee rounding
+// Demonstrates rounding drift when fees are computed per-transaction vs per-batch
+
+fn abs_val(x: int) -> int {
+    if x < 0 {
+        return -x
+    }
+    return x
+}
+
+fn round_fee(amount: int) -> int {
+    // Round half away from zero: (|amount| * 29 + 500) / 1000
+    let a = abs_val(amount)
+    let fee = int((a * 29 + 500) / 1000)
+    if amount < 0 {
+        return -fee
+    }
+    return fee
+}
+
+fn fee_rounding_audit() -> str {
+    let num_payments = 100000
+    let batch_size = 100
+    let num_batches = int(num_payments / batch_size)
+    
+    // Generate payments using PRNG
+    let mut s = 17
+    let mut payments = []
+    let mut i = 0
+    while i < num_payments {
+        s = int((48271 * s) % 2147483647)
+        let amt = 1 + int(s % 99999)
+        if int((i + 1) % 7) == 0 {
+            payments = payments + [-amt]
+        } else {
+            payments = payments + [amt]
+        }
+        i = i + 1
+    }
+    
+    // Audit each batch
+    let mut pos = 0
+    let mut neg = 0
+    let mut zero = 0
+    let mut net = 0
+    let mut abs_drift = 0
+    let mut max_abs = 0
+    let mut max_abs_batch = 0
+    
+    let mut b = 0
+    while b < num_batches {
+        let start = b * batch_size
+        let end = start + batch_size
+        
+        // Per-payment fees
+        let mut per_payment_fee = 0
+        let mut j = start
+        while j < end {
+            per_payment_fee = per_payment_fee + round_fee(payments[j])
+            j = j + 1
+        }
+        
+        // Batch fee
+        let mut batch_sum = 0
+        let mut k = start
+        while k < end {
+            batch_sum = batch_sum + payments[k]
+            k = k + 1
+        }
+        let batch_fee = round_fee(batch_sum)
+        
+        let delta = per_payment_fee - batch_fee
+        if delta > 0 {
+            pos = pos + 1
+        } else if delta < 0 {
+            neg = neg + 1
+        } else {
+            zero = zero + 1
+        }
+        net = net + delta
+        abs_drift = abs_drift + abs_val(delta)
+        if abs_val(delta) > max_abs {
+            max_abs = abs_val(delta)
+            max_abs_batch = b + 1
+        }
+        
+        b = b + 1
+    }
+    
+    return "positive: " + str(pos) + ", negative: " + str(neg) + ", zero: " + str(zero) + ", net: " + str(net) + ", abs_drift: " + str(abs_drift) + ", max_abs: " + str(max_abs) + " in batch " + str(max_abs_batch)
+}
+
+fn main() {
+    let result = fee_rounding_audit()
+    println(result)
+}
+
+main()
