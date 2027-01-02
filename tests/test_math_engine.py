@@ -287,6 +287,13 @@ class TestNumericalMethods:
         result = bisection(lambda x: x*x - 2, 1, 2)
         assert result == pytest.approx(math.sqrt(2), abs=1e-10)
 
+    def test_bisection_root_at_left_endpoint(self):
+        # Regression: bisection(f(x)=x, 0, 1) returned ~1.0 (the other
+        # endpoint) because fa == 0 made fa * fm == 0, never < 0.
+        assert bisection(lambda x: x, 0, 1) == 0
+        assert bisection(lambda x: x - 1, 0, 1) == 1
+        assert bisection(lambda x: x + 1, -1, 2) == -1
+
     def test_trapezoidal(self):
         # ∫₀¹ x² dx = 1/3
         result = trapezoidal_integrate(lambda x: x*x, 0, 1, 10000)

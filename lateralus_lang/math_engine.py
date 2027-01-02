@@ -758,12 +758,19 @@ def bisection(
 ) -> float:
     """Find root of f(x)=0 in [a, b] using bisection method."""
     fa, fb = f(a), f(b)
+    # An exact root at an endpoint is a valid bracket: return it instead
+    # of discarding it (fa * fm == 0 is not < 0, so the loop below would
+    # move `a` to the midpoint and converge to the other endpoint).
+    if fa == 0:
+        return a
+    if fb == 0:
+        return b
     if fa * fb > 0:
         raise ValueError("bisection: f(a) and f(b) must have opposite signs")
     for _ in range(max_iter):
         mid = (a + b) / 2
         fm = f(mid)
-        if abs(fm) < tol or (b - a) / 2 < tol:
+        if fm == 0 or abs(fm) < tol or (b - a) / 2 < tol:
             return mid
         if fa * fm < 0:
             b = mid
