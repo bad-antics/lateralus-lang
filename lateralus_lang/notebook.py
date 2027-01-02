@@ -366,9 +366,18 @@ class Notebook:
         path = Path(path)
         if not path.suffix:
             path = path.with_suffix(".ltlnb")
+        old_modified_at = self.modified_at
         self._touch()
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, indent=2, ensure_ascii=False)
+        try:
+            # Serialize and encode before opening file to avoid data loss on error
+            data = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
+            encoded = data.encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError):
+            # Restore modified_at on serialization failure
+            self.modified_at = old_modified_at
+            raise
+        with open(path, "wb") as f:
+            f.write(encoded)
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "Notebook":
