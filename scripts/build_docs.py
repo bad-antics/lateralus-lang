@@ -67,18 +67,19 @@ def build_docs(output_dir: Path = None):
             full_html = render_ltlml(source)
 
             # Inject nav bar after <body...>
+            root_prefix = "../" * len(rel.parent.parts)
             nav_html = (
                 '\n<nav style="margin-bottom:2rem;padding:1rem;'
                 'background:#16213e;border-radius:8px">'
-                '<a href="index.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{root_prefix}index.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Home</a>'
-                '<a href="tutorial.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{root_prefix}tutorial.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Tutorial</a>'
-                '<a href="language-spec.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{root_prefix}language-spec.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Spec</a>'
-                '<a href="architecture.html" style="margin-right:1rem;color:#e94560;'
+                f'<a href="{root_prefix}architecture.html" style="margin-right:1rem;color:#e94560;'
                 'text-decoration:none">Architecture</a>'
-                '<a href="quick-reference.html" style="color:#e94560;'
+                f'<a href="{root_prefix}quick-reference.html" style="color:#e94560;'
                 'text-decoration:none">Reference</a>'
                 '</nav>\n'
             )
