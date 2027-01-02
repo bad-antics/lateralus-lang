@@ -239,6 +239,43 @@ class TestDocumentSymbols:
         assert "greet" in names
         assert syms[0]["kind"] == 12  # Function
 
+    def test_outline_selects_the_declared_identifier(self):
+        for line, name in [
+            ("pub fn hello() {", "hello"),
+            ("pub async fn fetch() {", "fetch"),
+            ("pub struct Point {", "Point"),
+            ("enum Color {", "Color"),
+            ("trait Printable {", "Printable"),
+            ("let mut counter = 0", "counter"),
+            ("const PI = 3.14", "PI"),
+            ("type Callback = fn", "Callback"),
+            ("import math", "math"),
+        ]:
+            symbol, = get_document_symbols(self._doc(line))
+            assert symbol["name"] == name
+            selection = symbol["selectionRange"]
+            a, b = selection["start"]["character"], selection["end"]["character"]
+            assert line[a:b] == name
+            assert symbol["range"]["start"] == {"line": 0, "character": 0}
+            assert symbol["range"]["end"] == {"line": 0, "character": len(line)}
+
+    def test_outline_selects_impl_type_and_indented_method(self):
+        doc = self._doc("impl Point {\n    fn distance(self) -> float {\n    }\n}")
+        parent, = get_document_symbols(doc)
+        assert parent["name"] == "impl Point"
+        child, = parent["children"]
+        for symbol, row, start, end in [(parent, 0, 5, 10), (child, 1, 7, 15)]:
+            assert symbol["selectionRange"] == {
+                "start": {"line": row, "character": start},
+                "end": {"line": row, "character": end},
+            }
+
+    def test_outline_uses_utf16_columns(self):
+        symbol, = get_document_symbols(self._doc("let \U00010400x = 1"))
+        assert symbol["selectionRange"]["start"]["character"] == 4
+        assert symbol["selectionRange"]["end"]["character"] == 7
+        assert symbol["range"]["end"]["character"] == 11
+
     def test_struct_symbol(self):
         syms = get_document_symbols(self._doc("struct Point {\n    x: float\n    y: float\n}"))
         assert syms[0]["name"] == "Point"

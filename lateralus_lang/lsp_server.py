@@ -482,7 +482,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         if m:
             indent, name = m.group(1), m.group(2)
             kind = _SK_METHOD if len(indent) > 0 and current_container else _SK_FUNCTION
-            sym = _make_symbol(name, kind, i, 0, i, len(line))
+            sym = _make_symbol(name, kind, i, m)
             if current_container and len(indent) > 0:
                 current_container.setdefault("children", []).append(sym)
             else:
@@ -492,7 +492,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Structs
         m = _RE_STRUCT.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_CLASS, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_CLASS, i, m)
             symbols.append(sym)
             current_container = sym
             continue
@@ -500,7 +500,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Enums
         m = _RE_ENUM.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_ENUM, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_ENUM, i, m)
             symbols.append(sym)
             current_container = sym
             continue
@@ -508,7 +508,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Traits
         m = _RE_TRAIT.match(line)
         if m:
-            sym = _make_symbol(m.group(2), _SK_INTERFACE, i, 0, i, len(line))
+            sym = _make_symbol(m.group(2), _SK_INTERFACE, i, m)
             symbols.append(sym)
             current_container = sym
             continue
@@ -516,7 +516,7 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Impl blocks
         m = _RE_IMPL.match(line)
         if m:
-            sym = _make_symbol(f"impl {m.group(2)}", _SK_CLASS, i, 0, i, len(line))
+            sym = _make_symbol(f"impl {m.group(2)}", _SK_CLASS, i, m)
             symbols.append(sym)
             current_container = sym
             continue
@@ -524,25 +524,25 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
         # Let bindings (top-level only)
         m = _RE_LET.match(line)
         if m and not m.group(1):  # no indent = top-level
-            symbols.append(_make_symbol(m.group(2), _SK_VARIABLE, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_VARIABLE, i, m))
             continue
 
         # Constants
         m = _RE_CONST.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_CONSTANT, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_CONSTANT, i, m))
             continue
 
         # Type aliases
         m = _RE_TYPE.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_CLASS, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_CLASS, i, m))
             continue
 
         # Imports
         m = _RE_IMPORT.match(line)
         if m:
-            symbols.append(_make_symbol(m.group(2), _SK_MODULE, i, 0, i, len(line)))
+            symbols.append(_make_symbol(m.group(2), _SK_MODULE, i, m))
             continue
 
         # End of container block
@@ -552,19 +552,20 @@ def get_document_symbols(doc: TextDocument) -> list[dict]:
     return symbols
 
 
-def _make_symbol(name: str, kind: int, start_line: int, start_char: int,
-                 end_line: int, end_char: int) -> dict:
+def _make_symbol(name: str, kind: int, row: int, match: re.Match[str]) -> dict:
+    # All declaration patterns capture the identifier in group 2. The outline
+    # label may include extra text, e.g. "impl Point" for the identifier Point.
+    start, end = match.span(2)
+
+    def position(column: int) -> dict:
+        units = len(match.string[:column].encode("utf-16-le")) // 2
+        return {"line": row, "character": units}
+
     return {
         "name": name,
         "kind": kind,
-        "range": {
-            "start": {"line": start_line, "character": start_char},
-            "end": {"line": end_line, "character": end_char},
-        },
-        "selectionRange": {
-            "start": {"line": start_line, "character": start_char},
-            "end": {"line": start_line, "character": start_char + len(name)},
-        },
+        "range": {"start": position(0), "end": position(len(match.string))},
+        "selectionRange": {"start": position(start), "end": position(end)},
     }
 
 
