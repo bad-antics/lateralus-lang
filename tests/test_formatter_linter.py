@@ -2,6 +2,10 @@
 Tests for the LATERALUS formatter and linter.
 """
 from lateralus_lang.formatter import FormatConfig, LateralusFormatter
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 from lateralus_lang.linter import LateralusLinter, Severity
 
 

@@ -341,6 +341,9 @@ def main():
 
     args = parser.parse_args()
 
+    if args.indent < 0:
+        parser.error("--indent must be non-negative")
+
     config = FormatConfig(indent_size=args.indent, max_line_length=args.max_line)
 
     files = []
