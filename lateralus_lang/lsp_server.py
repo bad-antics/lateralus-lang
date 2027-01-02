@@ -11,8 +11,10 @@ Zed, and any LSP-compliant editor.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import pathlib
 import re
 import sys
 from dataclasses import dataclass, field
@@ -398,6 +400,91 @@ def get_completions(doc: TextDocument, line: int, character: int) -> list[dict]:
     return items
 
 
+# --- Stdlib symbol index (hover signatures) --------------------------
+#
+# The stdlib ships as plain `.ltl` sources, so signatures and the first
+# docstring line can be parsed directly off disk — no extra data files.
+# Index is built once, lazily, and cached for the server's lifetime.
+
+_STDLIB_DIR = pathlib.Path(__file__).resolve().parent.parent / "stdlib"
+
+_RE_STDLIB_FN = re.compile(
+    r"^\s*pub\s+fn\s+(\w+)\s*\((.*?)\)\s*(?:->\s*([^{]+?))?\s*\{"
+)
+
+
+def _clean_comment(raw: str) -> str:
+    """`// Returns the thing` -> `Returns the thing`; section rules skipped."""
+    text = raw.strip().lstrip("/").strip()
+    if not text or text.startswith("--"):
+        return ""
+    return text
+
+
+def _first_doc_line(lines: list[str], i: int) -> str:
+    """First doc comment *inside* the body, else the comment just above it."""
+    for j in range(i + 1, min(i + 8, len(lines))):
+        stripped = lines[j].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("//"):
+            text = _clean_comment(stripped)
+            if text:
+                return text
+        break
+    # Fall back to the comment block above (skipping section rules / blanks).
+    for j in range(i - 1, max(-1, i - 4), -1):
+        stripped = lines[j].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("//"):
+            text = _clean_comment(stripped)
+            if text:
+                return text
+            continue
+        break
+    return ""
+
+
+@functools.lru_cache(maxsize=1)
+def load_stdlib_index() -> dict[str, dict]:
+    """Map `pub fn` name -> {signature, doc, module, path} for all stdlib files."""
+    index: dict[str, dict] = {}
+    if not _STDLIB_DIR.is_dir():
+        return index
+    for path in sorted(_STDLIB_DIR.glob("*.ltl")):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines):
+            m = _RE_STDLIB_FN.match(line)
+            if not m:
+                continue
+            name = m.group(1)
+            if name in index:
+                continue
+            params = " ".join(m.group(2).split())
+            ret = (m.group(3) or "").strip()
+            signature = f"fn {name}({params})" + (f" -> {ret}" if ret else "")
+            index[name] = {
+                "signature": signature,
+                "doc": _first_doc_line(lines, i),
+                "module": f"stdlib.{path.stem}",
+                "path": f"stdlib/{path.name}",
+            }
+    return index
+
+
+def format_stdlib_hover(info: dict) -> dict:
+    """Render a stdlib entry as an LSP Hover response."""
+    value = f"```lateralus\n{info['signature']}\n```"
+    if info.get("doc"):
+        value += f"\n\n{info['doc']}"
+    value += f"\n\n`{info['module']}` · {info['path']}"
+    return {"contents": {"kind": "markdown", "value": value}}
+
+
 def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
     """Get hover information at position."""
     word = doc.get_word_at(line, character)
@@ -440,6 +527,11 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
                 "value": keyword_docs[word],
             },
         }
+
+    # Check the stdlib (signature + first docstring line, parsed from stdlib/*.ltl)
+    stdlib_info = load_stdlib_index().get(word)
+    if stdlib_info:
+        return format_stdlib_hover(stdlib_info)
 
     return None
 
