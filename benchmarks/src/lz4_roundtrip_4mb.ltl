@@ -1,0 +1,258 @@
+// ===================================================================
+// benchmarks/src/lz4_roundtrip_4mb.ltl — LZ4 block round-trip of 4 MiB
+// -------------------------------------------------------------------
+// Combined source: stdlib/lz4.ltl (compress()/decompress(), same framing:
+// token byte, varint lengths, 2-byte LE offset, hash-chain greedy matcher
+// with 12-bit hash table). The output buffers are preallocated (worst-case
+// bound n + n/64 + 256) and filled by index instead of list appends, which
+// keeps the interpreter backend linear instead of quadratic. Source bytes:
+// low 8 bits of the (i+1)-th xorshift64 step from seed 0x123456789ABCDEF0.
+// NOTE: this is the one bench whose C99 build is expected to fail — the
+// matcher reads boxed list elements (src[ref_pos] etc.) and the C runtime
+// has no unboxing for those; recorded as a documented skip.
+// Canonical line: lz4 rt=1 len=4194304 comp=<bytes> cdigest=0x<16 hex>
+// (cdigest = FNV-1a 64 over the compressed bytes)
+// ===================================================================
+
+let FNV_OFF_C = 0xCBF29CE484222325
+
+fn u64f(x: int) -> int { return x & 0xFFFFFFFFFFFFFFFF }
+fn b8(x: int) -> int { return x & 0xff }
+fn shr64(v: int, k: int) -> int { return u64f((u64f(v) & 0xFFFFFFFFFFFFFFFF) >> k) }
+fn istr(x: int) -> str { return str(x) }
+
+fn xs_step(st: int) -> int {
+    let s1 = u64f(st ^ ((st & 0xFFFFFFFFFFFFFFFF) << 13))
+    let s2 = u64f(s1 ^ ((s1 & 0xFFFFFFFFFFFFFFFF) >> 7))
+    let s3 = u64f(s2 ^ ((s2 & 0xFFFFFFFFFFFFFFFF) << 17))
+    return s3
+}
+
+fn fnv_upd(h: int, b: int) -> int {
+    return u64f((u64f(h) ^ b) * 0x100000001B3)
+}
+
+fn hexch(n: int) -> str {
+    if n == 0 { return "0" }
+    if n == 1 { return "1" }
+    if n == 2 { return "2" }
+    if n == 3 { return "3" }
+    if n == 4 { return "4" }
+    if n == 5 { return "5" }
+    if n == 6 { return "6" }
+    if n == 7 { return "7" }
+    if n == 8 { return "8" }
+    if n == 9 { return "9" }
+    if n == 10 { return "a" }
+    if n == 11 { return "b" }
+    if n == 12 { return "c" }
+    if n == 13 { return "d" }
+    if n == 14 { return "e" }
+    return "f"
+}
+
+fn hex16(v: int) -> str {
+    let s = "0x"
+    let k = 15
+    while k >= 0 {
+        s = s + hexch(u64f((u64f(v) >> (k * 4)) & 0xf))
+        k = k - 1
+    }
+    return s
+}
+
+fn lz4_hash4(buf: list, i: int) -> int {
+    let v = buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24)
+    return u64f((v * 2654435761) >> 20) & 4095
+}
+
+/// Compress src[0..n) into out (capacity cap); returns the compressed length.
+fn lz4_compress_into(src: list, n: int, out: list, cap: int) -> int {
+    let mut p = 0
+    let anchor = 0
+    let mut i = 0
+    let mut htab = [0] * 4096
+    let mut hh = 0
+    while hh < 4096 {
+        htab[hh] = -1
+        hh = hh + 1
+    }
+    let end_limit = n - 12 - 5
+    while i <= end_limit {
+        let hv = lz4_hash4(src, i)
+        let ref_pos = htab[hv]
+        htab[hv] = i
+        if ref_pos >= 0 and i - ref_pos <= 65535
+           and src[ref_pos] == src[i] and src[ref_pos + 1] == src[i + 1]
+           and src[ref_pos + 2] == src[i + 2] and src[ref_pos + 3] == src[i + 3] {
+            let mut mlen = 4
+            while i + mlen < n - 5 and src[ref_pos + mlen] == src[i + mlen] {
+                mlen = mlen + 1
+            }
+            let lit_len = i - anchor
+            let mlen_t = mlen - 4
+            let mut t_lit = lit_len
+            if t_lit > 15 {
+                t_lit = 15
+            }
+            let mut t_m = mlen_t
+            if t_m > 15 {
+                t_m = 15
+            }
+            out[p] = ((t_lit << 4) | t_m) & 255
+            p = p + 1
+            if lit_len >= 15 {
+                let mut v = lit_len - 15
+                while v >= 255 {
+                    out[p] = 255
+                    p = p + 1
+                    v = v - 255
+                }
+                out[p] = v
+                p = p + 1
+            }
+            let mut k2 = 0
+            while k2 < lit_len {
+                out[p] = src[anchor + k2]
+                p = p + 1
+                k2 = k2 + 1
+            }
+            let off = i - ref_pos
+            out[p] = off & 255
+            p = p + 1
+            out[p] = (off >> 8) & 255
+            p = p + 1
+            if mlen_t >= 15 {
+                let mut v2 = mlen_t - 15
+                while v2 >= 255 {
+                    out[p] = 255
+                    p = p + 1
+                    v2 = v2 - 255
+                }
+                out[p] = v2
+                p = p + 1
+            }
+            i = i + mlen
+            anchor = i
+        } else {
+            i = i + 1
+        }
+    }
+    // last literal run (contains the tail)
+    let lit_len = n - anchor
+    if lit_len >= 15 {
+        out[p] = 240
+        p = p + 1
+        let mut v = lit_len - 15
+        while v >= 255 {
+            out[p] = 255
+            p = p + 1
+            v = v - 255
+        }
+        out[p] = v
+        p = p + 1
+    } else {
+        out[p] = (lit_len << 4) & 255
+        p = p + 1
+    }
+    let mut k3 = 0
+    while k3 < lit_len {
+        out[p] = src[anchor + k3]
+        p = p + 1
+        k3 = k3 + 1
+    }
+    return p
+}
+
+/// Decompress src[0..clen) into out (capacity n); returns bytes written.
+fn lz4_decompress_into(src: list, clen: int, out: list, n: int) -> int {
+    let mut k = 0
+    let mut i = 0
+    while i < clen {
+        let tok = src[i]
+        i = i + 1
+        let mut lit_len = (tok >> 4) & 15
+        if lit_len == 15 {
+            let mut more = true
+            while more {
+                let b = src[i]
+                i = i + 1
+                lit_len = lit_len + b
+                if b != 255 {
+                    more = false
+                }
+            }
+        }
+        let mut kk = 0
+        while kk < lit_len {
+            out[k] = src[i + kk]
+            k = k + 1
+            kk = kk + 1
+        }
+        i = i + lit_len
+        if i >= clen {
+            return k
+        }
+        let off = src[i] | (src[i + 1] << 8)
+        i = i + 2
+        let mut mlen = tok & 15
+        if mlen == 15 {
+            let mut more2 = true
+            while more2 {
+                let b2 = src[i]
+                i = i + 1
+                mlen = mlen + b2
+                if b2 != 255 {
+                    more2 = false
+                }
+            }
+        }
+        mlen = mlen + 4
+        // copy from history (byte-wise to support overlap / RLE)
+        let start = k - off
+        let mut m = 0
+        while m < mlen {
+            out[k] = out[start + m]
+            k = k + 1
+            m = m + 1
+        }
+    }
+    return k
+}
+
+fn main() {
+    let n = 4194304
+    let cap = n + (n >> 6) + 256
+    let mut src = [0] * n
+    let mut st = 0x123456789ABCDEF0
+    let mut i = 0
+    while i < n {
+        st = xs_step(st)
+        src[i] = b8(st)
+        i = i + 1
+    }
+    let mut out = [0] * cap
+    let clen = lz4_compress_into(src, n, out, cap)
+    let mut dec = [0] * n
+    let dk = lz4_decompress_into(out, clen, dec, n)
+    let mut rt = 1
+    if dk != n {
+        rt = 0
+    }
+    i = 0
+    while i < n {
+        if dec[i] != src[i] {
+            rt = 0
+        }
+        i = i + 1
+    }
+    let mut h = 0xCBF29CE484222325
+    i = 0
+    while i < clen {
+        h = fnv_upd(h, b8(out[i]))
+        i = i + 1
+    }
+    println("lz4 rt=" + istr(rt) + " len=" + istr(n) + " comp=" + istr(clen) + " cdigest=" + hex16(h))
+}
+
+main()

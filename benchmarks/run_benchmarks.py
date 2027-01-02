@@ -21,7 +21,25 @@ REF = ROOT / "reference"
 RESULTS = ROOT / "results"
 BUILD = ROOT / "build"
 
-BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"]
+STDLIB_BENCHMARKS = [
+    "xxhash64_2mb",
+    "lz4_roundtrip_4mb",
+    "chacha20_1mb",
+    "aho_corasick_1mb",
+    "radix_sort_u32_100k",
+]
+
+BENCHMARKS = ["fib", "sieve", "mandelbrot", "binary_trees", "nbody"] + STDLIB_BENCHMARKS
+
+# Shared input contract for the stdlib set (see benchmarks/src/*.ltl headers):
+# xorshift64 PRNG (Marsaglia, full 64-bit state, masked every step); data byte
+# p = low 8 bits of the (p+1)-th step output; per-bench seeds documented in
+# the .ltl headers; all digests are FNV-1a 64 folded over the emitted bytes.
+INPUT_CONTRACT = (
+    "xorshift64 PRNG (Marsaglia, 64-bit state, masked); byte p = low 8 bits "
+    "of step p+1; per-bench seeds in benchmarks/src/*.ltl headers; digests = "
+    "FNV-1a 64 (basis 0xCBF29CE484222325, prime 0x100000001B3)"
+)
 
 
 def time_cmd(cmd: list[str], *, timeout: float = 120.0) -> tuple[float, str]:
@@ -121,6 +139,8 @@ def main() -> int:
         "meta": {
             "python": sys.version.split()[0],
             "node": subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if have("node") else None,
+            "gcc": (subprocess.run(["gcc", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
+                    if have("gcc") else None),
             "iters": args.iters,
             "warmup": args.warmup,
         },
@@ -181,6 +201,63 @@ def main() -> int:
     Path(args.json).write_text(json.dumps(results, indent=2))
     (RESULTS / "results.md").write_text("\n".join(md_lines) + "\n")
     print(f"\nWrote {args.json} and {RESULTS / 'results.md'}")
+
+    # ── stdlib set: dedicated results files ────────────────────────────────
+    stdlib_sel = [b for b in selected if b in STDLIB_BENCHMARKS]
+    if stdlib_sel:
+        def cell(bk, v):
+            if "error" in v or "median" not in v:
+                return "—"
+            return f"{v['median']:.4f}"
+
+        corr: dict = {}
+        for b in stdlib_sel:
+            outs = {bk: vv.get("output") for bk, vv in results["benchmarks"][b].items()
+                    if "output" in vv}
+            backs = ", ".join(sorted(outs)) if outs else "none"
+            corr[b] = ("OK" if len(set(outs.values())) == 1 else "MISMATCH") + f" ({backs})"
+
+        std_meta = dict(results["meta"])
+        std_meta["input_contract"] = INPUT_CONTRACT
+        std_results = {
+            "meta": std_meta,
+            "benchmarks": {b: results["benchmarks"][b] for b in stdlib_sel},
+            "correctness": corr,
+        }
+        (RESULTS / "stdlib_results.json").write_text(json.dumps(std_results, indent=2))
+
+        smd = ["# Lateralus Stdlib Benchmark Results\n"]
+        smd.append(
+            f"Python {std_meta['python']} · Node {std_meta['node']} · "
+            f"{std_meta['gcc'] or 'gcc ?'} · {args.iters} iters + {args.warmup} warmup\n"
+        )
+        smd.append(f"Inputs: {INPUT_CONTRACT}\n")
+        smd.append("| Benchmark | Lateralus C99 (s) | Lateralus interp (s) | Python (s) | Node (s) | Output |")
+        smd.append("|-----------|-------------------|----------------------|------------|----------|--------|")
+        for b in stdlib_sel:
+            backs = results["benchmarks"][b]
+            out = next((v.get("output", "") for v in backs.values() if "output" in v), "")
+            smd.append(
+                f"| {b} | {cell('lateralus-c99', backs.get('lateralus-c99', {}))} | "
+                f"{cell('lateralus', backs.get('lateralus', {}))} | "
+                f"{cell('python', backs.get('python', {}))} | "
+                f"{cell('node', backs.get('node', {}))} | `{out}` |"
+            )
+        smd.append("\n## Per-backend min / median (s)\n")
+        smd.append("| Benchmark | Backend | min | median |")
+        smd.append("|-----------|---------|-----|--------|")
+        for b in stdlib_sel:
+            for bk in ("lateralus-c99", "lateralus", "python", "node"):
+                v = results["benchmarks"][b].get(bk, {})
+                if "median" in v:
+                    smd.append(f"| {b} | {bk} | {v['min']:.4f} | {v['median']:.4f} |")
+                else:
+                    smd.append(f"| {b} | {bk} | — | — (skip: {str(v.get('error', ''))[:60]}) |")
+        smd.append("\n## Correctness (all backends' stdout byte-identical)\n")
+        for b in stdlib_sel:
+            smd.append(f"- {b}: {corr[b]}")
+        (RESULTS / "stdlib_results.md").write_text("\n".join(smd) + "\n")
+        print(f"Wrote {RESULTS / 'stdlib_results.md'} and {RESULTS / 'stdlib_results.json'}")
     return 0
 
 
