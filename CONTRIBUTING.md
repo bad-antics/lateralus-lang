@@ -7,7 +7,7 @@ get started contributing.
 
 ```bash
 # Clone the repository
-git clone https://github.com/lateralus-lang/lateralus
+git clone https://github.com/bad-antics/lateralus-lang.git lateralus
 cd lateralus
 
 # Create a virtual environment (Python 3.10+)
