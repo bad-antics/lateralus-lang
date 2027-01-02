@@ -523,8 +523,8 @@ def _parse_condition(expr: str) -> Predicate:
     if m:
         f = m.group(1)
         pattern = m.group(2).replace("%", ".*").replace("_", ".")
-        regex = re.compile(f"^{pattern}$", re.IGNORECASE)
-        return lambda r, fn=f, rx=regex: bool(rx.match(str(_get_field(r, fn) or "")))
+        regex = re.compile(pattern, re.IGNORECASE | re.DOTALL)
+        return lambda r, fn=f, rx=regex: bool(rx.fullmatch(str(_get_field(r, fn) or "")))
 
     # Truthy field reference
     return lambda r, fn=expr: bool(_get_field(r, fn))
