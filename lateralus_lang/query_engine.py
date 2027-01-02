@@ -680,7 +680,7 @@ def lql(query_string: str, context: Optional[dict[str, Collection]] = None) -> C
 
     for col in (stmt.columns or []):
         # Detect aggregations like "COUNT(*) AS total"
-        m = re.match(r'(\w+)\((\w+|\*)\)\s+AS\s+(\w+)', col, re.IGNORECASE)
+        m = re.match(r'(\w+)\(\s*(\w+|\*)\s*\)\s+AS\s+(\w+)', col, re.IGNORECASE)
         if m:
             fn, field, alias = m.group(1), m.group(2), m.group(3)
             q = q.aggregate(alias, fn, field)
