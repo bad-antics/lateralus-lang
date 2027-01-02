@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sys
 import textwrap
 import time
@@ -623,6 +624,16 @@ def _render_markdown(notebook: Notebook) -> str:
                         lines.append("```")
                         lines.append(str(text))
                         lines.append("```")
+                elif out.output_type == OutputType.ERROR:
+                    text = "\n".join(out.traceback)
+                    if not text:
+                        name = out.error_name or "Error"
+                        message = out.data.get("evalue")
+                        text = f"{name}: {message}" if message else name
+                    # Keep backticks in exception text inside the code block.
+                    longest = max(map(len, re.findall(r"`+", text)), default=0)
+                    fence = "`" * max(3, longest + 1)
+                    lines.extend([fence, text, fence])
         elif cell.cell_type == CellType.MARKDOWN:
             lines.append(cell.source)
         elif cell.cell_type == CellType.MATH:
