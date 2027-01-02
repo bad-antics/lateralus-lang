@@ -163,6 +163,25 @@ class TestODESolvers:
         assert len(ts) == 51
         assert len(ys) == 51
 
+    def test_solve_ode_rejects_unsupported_method(self):
+        # Regression: method names outside {"rk4","euler"} must raise before
+        # the first callback, not silently fall back to Euler (issue #2853).
+        def rhs(t, y):
+            return -2.5 * y
+        for bad in ("RK4", "rk45", "", "eulre"):
+            with pytest.raises(ValueError):
+                solve_ode(rhs, 1.0, (0.0, 20.0), 20, method=bad)
+
+    def test_solve_ode_rejects_method_before_callback(self):
+        # The guard fires before any RHS evaluation (zero callback calls).
+        calls = []
+        def rhs(t, y):
+            calls.append(t)
+            return -2.5 * y
+        with pytest.raises(ValueError):
+            solve_ode(rhs, 1.0, (0.0, 20.0), 20, method="RK4")
+        assert calls == []
+
 
 class TestFFT:
     def test_identity(self):
