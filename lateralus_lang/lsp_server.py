@@ -90,6 +90,21 @@ def send_notification(method: str, params: dict):
 
 # --- Document Manager -------------------------------------------------
 
+def _utf16_to_index(text: str, character: int) -> int:
+    """Convert an LSP UTF-16 code-unit column to a Python string index."""
+    if character <= 0:
+        return 0
+    units = 0
+    for index, char in enumerate(text):
+        width = 2 if ord(char) > 0xFFFF else 1
+        if units + width > character:
+            return index
+        units += width
+        if units == character:
+            return index + 1
+    return len(text)
+
+
 @dataclass
 class TextDocument:
     """An open text document."""
@@ -115,7 +130,12 @@ class TextDocument:
     def get_word_at(self, line: int, character: int) -> str:
         """Get the word at a given position."""
         text = self.get_line(line)
-        if not text or character >= len(text):
+        if not text:
+            return ""
+
+        # LSP positions use UTF-16 code units by default.
+        character = _utf16_to_index(text, character)
+        if character >= len(text):
             return ""
 
         # Find word boundaries
