@@ -284,18 +284,33 @@ class LateralusFormatter:
             result.append(line)
         return result
 
+    @staticmethod
+    def _starts_block(stripped: str) -> bool:
+        _block_starters = (
+            "fn ", "enum ", "struct ", "impl ", "trait ",
+            "pub fn ", "pub struct ", "pub enum ", "pub trait ",
+        )
+        return stripped.startswith(_block_starters) or stripped.startswith("@")
+
     def _collapse_blank_lines(self, lines: list[str]) -> list[str]:
-        """Collapse consecutive blank lines into at most two."""
+        """Cap incidental gaps at two without trimming configured block spacing."""
         result = []
         blank_count = 0
         for line in lines:
-            if line.strip() == "":
+            stripped = line.strip()
+            if not stripped:
                 blank_count += 1
-                if blank_count <= 2:
-                    result.append(line)
-            else:
+                continue
+
+            if blank_count:
+                limit = 2
+                if result and self._starts_block(stripped):
+                    limit = max(limit, self.config.blank_lines_between_functions)
+                result.extend([""] * min(blank_count, limit))
                 blank_count = 0
-                result.append(line)
+            result.append(line)
+
+        result.extend([""] * min(blank_count, 2))
         return result
 
 
