@@ -192,10 +192,77 @@ def power_mod(base: int, exp: int, modulus: int) -> int:
     return pow(base, exp, modulus)
 
 
+# --- Shadiest walk algorithm ------------------------------------------
+
+def shadiest_walk(shades: list, k: int) -> int:
+    """
+    Find the starting index of k consecutive segments with the highest total shade.
+    
+    Given equal-length street segments with shade percentages, select the k 
+    consecutive segments with the highest total shade.
+    
+    Tie-breaking rules:
+    1. Minimize the longest fully exposed stretch (consecutive segments with shade = 0)
+    2. If still tied, pick the earliest start (smallest index)
+    
+    Args:
+        shades: List of shade percentages (0-100) for each segment
+        k: Number of consecutive segments to select
+        
+    Returns:
+        Starting index of the optimal walk, or -1 if invalid input
+    """
+    if not shades or k <= 0 or k > len(shades):
+        return -1
+    
+    # Calculate initial window sum
+    current_sum = sum(shades[:k])
+    best_sum = current_sum
+    best_start = 0
+    best_max_exposed = _max_exposed_stretch(shades, 0, k)
+    
+    # Slide the window
+    for i in range(1, len(shades) - k + 1):
+        current_sum = current_sum - shades[i - 1] + shades[i + k - 1]
+        
+        if current_sum > best_sum:
+            best_sum = current_sum
+            best_start = i
+            best_max_exposed = _max_exposed_stretch(shades, i, k)
+        elif current_sum == best_sum:
+            # Tie-breaking: minimize longest fully exposed stretch
+            max_exposed = _max_exposed_stretch(shades, i, k)
+            if max_exposed < best_max_exposed:
+                best_start = i
+                best_max_exposed = max_exposed
+            # If still tied, keep earliest start (already have it)
+    
+    return best_start
+
+
+def _max_exposed_stretch(shades: list, start: int, k: int) -> int:
+    """
+    Find the longest consecutive stretch of fully exposed segments (shade = 0)
+    within the window [start, start + k).
+    """
+    max_stretch = 0
+    current_stretch = 0
+    
+    for i in range(start, start + k):
+        if shades[i] == 0:
+            current_stretch += 1
+            max_stretch = max(max_stretch, current_stretch)
+        else:
+            current_stretch = 0
+    
+    return max_stretch
+
+
 __all__ = [
     'bubble_sort', 'insertion_sort', 'merge_sorted', 'merge_sort', 'quick_sort',
     'binary_search', 'linear_search', 'find_min_index', 'find_max_index',
     'unique', 'flatten', 'chunk', 'interleave', 'rotate', 'sliding_window',
     'is_palindrome', 'count_occurrences', 'caesar_cipher',
     'gcd', 'lcm', 'is_prime', 'primes_up_to', 'fibonacci_sequence', 'power_mod',
+    'shadiest_walk',
 ]
