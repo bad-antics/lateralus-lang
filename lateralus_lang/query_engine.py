@@ -335,7 +335,7 @@ class Query:
 
     def pluck(self, field: str) -> list[Any]:
         """Return a flat list of values for a single field."""
-        return [r.get(field) for r in self.execute()]
+        return [_get_field(r, field) for r in self.execute()]
 
     def exists(self) -> bool:
         return self.first() is not None
@@ -354,7 +354,7 @@ class Query:
         else:
             group = {}
             for r in rows:
-                key = tuple(r.get(k) for k in self._group_by_keys)
+                key = tuple(_get_field(r, k) for k in self._group_by_keys)
                 group.setdefault(key, []).append(r)
 
         result = []
@@ -378,7 +378,7 @@ class Query:
                 elif callable(agg_field):
                     vals = [agg_field(r) for r in group_rows]
                 else:
-                    vals = [r.get(agg_field) for r in group_rows if r.get(agg_field) is not None]
+                    vals = [_get_field(r, agg_field) for r in group_rows if _get_field(r, agg_field) is not None]
                 out[alias] = fn(vals)
             result.append(out)
         return result
@@ -436,6 +436,10 @@ def _apply_join(left: Collection, clause) -> Collection:
 
 def _get_field(record: Record, key: str) -> Any:
     """Get a field value, supporting nested dot notation."""
+    # First check for exact key match (handles projected rows with literal dotted keys)
+    if key in record:
+        return record[key]
+    # Fall back to dot notation for nested access
     parts = key.split(".")
     val: Any = record
     for p in parts:
