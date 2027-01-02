@@ -17,6 +17,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Optional
+import pathlib
 
 # --- Compiler integration (real diagnostics) --------------------------
 try:
@@ -267,6 +268,80 @@ LATERALUS_SNIPPETS = {
 }
 
 
+
+# --- Stdlib Signature Cache ----------------------------------------------
+
+# Cache for stdlib function signatures and docstrings
+_STDLIB_SIGNATURES: dict[str, dict[str, str]] = {}
+
+def _load_stdlib_signatures():
+    """Parse stdlib/*.ltl files and extract function signatures + first docstring line."""
+    global _STDLIB_SIGNATURES
+    
+    # Find stdlib directory
+    stdlib_path = pathlib.Path(__file__).parent.parent / "stdlib"
+    if not stdlib_path.exists():
+        return
+    
+    # Regex to match function definitions
+    fn_pattern = re.compile(r'^pub\s+(?:async\s+)?fn\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*([^\{]+))?')
+    
+    # Parse each .ltl file
+    for ltl_file in stdlib_path.glob("*.ltl"):
+        try:
+            with open(ltl_file, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+            
+            module_name = ltl_file.stem
+            
+            # Track docstrings
+            pending_doc = None
+            
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                
+                # Check for docstring
+                if stripped.startswith('///'):
+                    # Extract first line of docstring
+                    doc_text = stripped[3:].strip()
+                    if doc_text:
+                        pending_doc = doc_text
+                
+                # Check for function definition
+                elif stripped.startswith('pub fn') or stripped.startswith('pub async fn'):
+                    match = fn_pattern.match(stripped)
+                    if match:
+                        fn_name = match.group(1)
+                        params = match.group(2).strip()
+                        return_type = match.group(3).strip() if match.group(3) else None
+                        
+                        # Build signature
+                        if return_type:
+                            signature = f"fn {fn_name}({params}) -> {return_type}"
+                        else:
+                            signature = f"fn {fn_name}({params})"
+                        
+                        # Store in cache
+                        _STDLIB_SIGNATURES[fn_name] = {
+                            'signature': signature,
+                            'doc': pending_doc or '',
+                            'module': module_name
+                        }
+                        
+                        # Reset pending doc
+                        pending_doc = None
+                
+                # Reset doc if we hit a non-doc, non-empty line
+                elif stripped and not stripped.startswith('//'):
+                    pending_doc = None
+                    
+        except Exception as e:
+            log.warning(f"Failed to parse stdlib file {ltl_file}: {e}")
+
+# Load stdlib signatures at module startup
+_load_stdlib_signatures()
+
+
 def collect_diagnostics(doc: TextDocument) -> list[dict]:
     """Analyze document using the full LATERALUS compiler pipeline.
 
@@ -438,6 +513,20 @@ def get_hover(doc: TextDocument, line: int, character: int) -> Optional[dict]:
             "contents": {
                 "kind": "markdown",
                 "value": keyword_docs[word],
+            },
+        }
+
+    # Check stdlib signatures
+    if word in _STDLIB_SIGNATURES:
+        info = _STDLIB_SIGNATURES[word]
+        content = f"```lateralus\n{info['signature']}\n```"
+        if info['doc']:
+            content += f"\n\n{info['doc']}"
+        content += f"\n\n*Defined in stdlib.{info['module']}*"
+        return {
+            "contents": {
+                "kind": "markdown",
+                "value": content,
             },
         }
 
