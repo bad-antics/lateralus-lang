@@ -296,3 +296,21 @@ class TestNumericalMethods:
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
         assert result == pytest.approx(2.0, abs=1e-8)
+
+
+def test_interval_mul_zero_after_overflow_contains_zero():
+    """Regression #3397: ±inf * 0.0 corner must not poison min/max with NaN."""
+    from sys import float_info
+
+    from lateralus_lang.math_engine import Interval
+
+    M = float_info.max
+    x = Interval(-M, 1.0)
+    twice = Interval.exact(2.0)
+
+    zero = (x * twice) * Interval.exact(0.0)
+    assert zero.lo == 0.0 and zero.hi == 0.0, f"expected [0, 0], got {zero}"
+    assert zero.contains(0.0)
+
+    wide = (x * twice) * Interval(0.0, 0.25)
+    assert wide.contains(0.0), f"expected enclosure containing 0, got {wide}"

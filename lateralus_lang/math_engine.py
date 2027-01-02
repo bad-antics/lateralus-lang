@@ -492,6 +492,10 @@ class Interval:
     def __mul__(self, other: "Interval") -> "Interval":
         products = [self.lo * other.lo, self.lo * other.hi,
                     self.hi * other.lo, self.hi * other.hi]
+        # A NaN corner product only arises from ±inf * 0.0 (IEEE 754).
+        # In that case the true contribution is 0, so replace NaN with 0.0
+        # before taking min/max.
+        products = [0.0 if p != p else p for p in products]
         return Interval(min(products), max(products))
 
     def __truediv__(self, other: "Interval") -> "Interval":
