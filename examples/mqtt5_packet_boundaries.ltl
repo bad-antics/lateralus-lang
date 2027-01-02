@@ -1,0 +1,25 @@
+// Assemble with stdlib/mqtt5.ltl as shown in docs/blog/mqtt5-packet-boundaries.md.
+let topic = enc_binary([108, 97, 98])
+let variable_header = topic + props_block([])
+let first = build_packet(pkt_publish(), 0, variable_header, [55])
+let incoming = first + pingresp()
+
+assert_eq(incoming, [0x30, 7, 0, 3, 108, 97, 98, 0, 55, 0xD0, 0])
+let message = parse_packet(incoming, 0)
+assert_eq(message["type"], pkt_publish())
+assert_eq(message["body"], [0, 3, 108, 97, 98, 0, 55])
+let next = parse_packet(incoming, message["consumed"])
+assert_eq(next["type"], pkt_pingresp())
+assert_eq(message["consumed"] + next["consumed"], len(incoming))
+print([message["consumed"], next["consumed"]])
+
+// The six-byte variable header leaves 121 or 122 payload bytes.
+let short = build_packet(pkt_publish(), 0, variable_header, [0] * 121)
+let long = build_packet(pkt_publish(), 0, variable_header, [0] * 122)
+assert_eq(slice(short, 0, 2), [0x30, 0x7F])
+assert_eq(slice(long, 0, 3), [0x30, 0x80, 0x01])
+let a = parse_packet(short, 0)
+let b = parse_packet(long, 0)
+assert_eq([a["remaining"], b["remaining"]], [127, 128])
+assert_eq([a["consumed"], b["consumed"]], [129, 131])
+print([a["consumed"], b["consumed"]])
