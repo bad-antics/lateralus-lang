@@ -314,6 +314,25 @@ def convolve(signal: list[float], kernel: list[float]) -> list[float]:
     for i in range(n):
         for j in range(m):
             result[i + j] += signal[i] * kernel[j]
+    # Products can overflow to +/-inf (or cancel to NaN) even when the exact
+    # sum is representable (#2328). Recompute only the affected bins with an
+    # exact Decimal accumulator; ordinary inputs keep the fast path above.
+    if any(not math.isfinite(v) for v in result) and \
+            all(math.isfinite(v) for v in signal) and \
+            all(math.isfinite(v) for v in kernel):
+        from decimal import Decimal, localcontext
+        with localcontext() as ctx:
+            ctx.prec = 1200
+            for k in range(len(result)):
+                if math.isfinite(result[k]):
+                    continue
+                acc = Decimal(0)
+                for i in range(max(0, k - m + 1), min(n, k + 1)):
+                    acc += Decimal(signal[i]) * Decimal(kernel[k - i])
+                try:
+                    result[k] = float(acc)
+                except OverflowError:
+                    result[k] = math.inf if acc > 0 else -math.inf
     return result
 
 

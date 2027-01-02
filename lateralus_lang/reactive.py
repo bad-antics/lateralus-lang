@@ -335,14 +335,27 @@ class Observable(Generic[T]):
         """Emit only the first n values."""
         def subscribe(observer: "Observer[T]") -> None:
             count = [0]
+            done = [False]
+            def finish() -> None:
+                if not done[0]:
+                    done[0] = True
+                    observer.on_complete()
             def on_next(val: T) -> None:
+                if done[0]:
+                    return
                 if count[0] < n:
                     count[0] += 1
                     observer.on_next(val)
                     if count[0] >= n:
-                        observer.on_complete()
-            self.subscribe(on_next=on_next, on_error=observer.on_error,
-                           on_complete=observer.on_complete)
+                        finish()
+            def on_error(err) -> None:
+                # Events after the limit (including errors) are ignored;
+                # the source must not complete a second time (#2325).
+                if not done[0]:
+                    done[0] = True
+                    observer.on_error(err)
+            self.subscribe(on_next=on_next, on_error=on_error,
+                           on_complete=finish)
         return Observable(subscribe)
 
     def skip(self, n: int) -> "Observable[T]":

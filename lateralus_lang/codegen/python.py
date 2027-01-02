@@ -554,6 +554,7 @@ class PythonTranspiler(ASTVisitor):
         # ── Advanced Linear Algebra ──────────────────────────────────────────
         self._w += "# ── Advanced Linear Algebra ─────────────────────────────────"
         self._w += "def mat_solve(A, b):"
+        self._w += "    if any(len(row) != A.rows for row in A.data): raise ValueError('mat_solve requires a square matrix')"
         self._w += "    n = A.rows; aug = [list(A.data[i]) + [b.data[i][0] if isinstance(b, Matrix) else b[i]] for i in range(n)]"
         self._w += "    for c in range(n):"
         self._w += "        pv = max(range(c, n), key=lambda r: abs(aug[r][c]))"

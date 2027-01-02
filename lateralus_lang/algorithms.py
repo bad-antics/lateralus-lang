@@ -52,9 +52,18 @@ def quick_sort(arr: list) -> list:
     if len(arr) <= 1:
         return arr
     pivot = arr[len(arr) // 2]
-    left  = [x for x in arr if x < pivot]
-    mid   = [x for x in arr if x == pivot]
-    right = [x for x in arr if x > pivot]
+    if pivot != pivot:
+        # NaN pivot: keep legacy partitioning (see #1468 / #1517).
+        left  = [x for x in arr if x < pivot]
+        mid   = [x for x in arr if x == pivot]
+        right = [x for x in arr if x > pivot]
+    else:
+        # Ordering equivalence: a record that is neither < nor > the pivot
+        # belongs in the middle partition (#2323 — an `==` test dropped
+        # distinct records that only define a strict weak ordering).
+        left  = [x for x in arr if x < pivot]
+        mid   = [x for x in arr if x == x and not (x < pivot) and not (pivot < x)]
+        right = [x for x in arr if pivot < x]
     return quick_sort(left) + mid + quick_sort(right)
 
 

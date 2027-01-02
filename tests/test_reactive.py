@@ -456,3 +456,33 @@ class TestBuiltins:
         builtins = get_reactive_builtins()
         s = builtins["Signal"](42)
         assert s.get() == 42
+
+
+class TestTakeTerminal:
+    """#2325: take must complete exactly once and drop post-limit events."""
+
+    def test_take_completes_once_with_partial_buffer(self):
+        from lateralus_lang.reactive import Observable
+        stream = Observable.of(1, 2, 3).take(2)
+        assert stream.buffer(3).to_list() == [[1, 2]]
+        events = []
+        stream.subscribe(on_next=events.append,
+                         on_complete=lambda: events.append("done"))
+        assert events == [1, 2, "done"]
+
+    def test_take_short_source_completes_once(self):
+        from lateralus_lang.reactive import Observable
+        events = []
+        Observable.of(1).take(5).subscribe(
+            on_next=events.append, on_complete=lambda: events.append("done"))
+        assert events == [1, "done"]
+
+    def test_take_ignores_error_after_limit(self):
+        from lateralus_lang.reactive import Observable
+        events = []
+        src = Observable(lambda o: (o.on_next(1), o.on_next(2),
+                                    o.on_error(RuntimeError("late"))))
+        src.take(2).subscribe(on_next=events.append,
+                              on_error=lambda e: events.append("ERR"),
+                              on_complete=lambda: events.append("done"))
+        assert events == [1, 2, "done"]

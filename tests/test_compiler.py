@@ -172,3 +172,30 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+
+class TestMatSolveShapeGuard:
+    """#2326: emitted mat_solve must reject non-square coefficient matrices."""
+
+    def test_rejects_wide_matrix(self):
+        r = check("fn main() { let A = matrix([1, 0, 7], [0, 1, 8]) "
+                  "let x = mat_solve(A, [10, 20]) }")
+        assert r.ok
+        with pytest.raises(ValueError, match="square"):
+            exec(compile(r.python_src, "<matsolve-wide>", "exec"), {})
+
+    def test_rejects_uneven_rows(self):
+        r = check("fn main() { let A = matrix([1, 0], [0, 1, 8]) "
+                  "let x = mat_solve(A, [10, 20]) }")
+        assert r.ok
+        with pytest.raises(ValueError, match="square"):
+            exec(compile(r.python_src, "<matsolve-uneven>", "exec"), {})
+
+    def test_square_still_solves(self):
+        r = check("fn main() { let A = matrix([1, 0], [0, 1]) "
+                  "let x = mat_solve(A, [10, 20]) }")
+        assert r.ok
+        import contextlib as _ctx
+        import io as _io
+        with _ctx.redirect_stdout(_io.StringIO()):
+            exec(compile(r.python_src, "<matsolve-square>", "exec"), {})
