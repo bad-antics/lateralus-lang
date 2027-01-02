@@ -60,6 +60,29 @@ class TestProfileResult:
         summary = result.summary()
         assert "test.ltl" in summary
 
+    def test_summary_prints_all_selected_functions(self):
+        # Regression for issue #2806: summary() applied a second fixed
+        # [:20] slice, so an explicit --top larger than 20 lost the tail.
+        for n in (0, 1, 19, 20, 21, 25, 50):
+            rows = [
+                {"name": f"fn_{i}", "calls": 1, "tottime": 0.01, "cumtime": 0.01}
+                for i in range(n)
+            ]
+            result = ProfileResult("demo.ltl", 1.0, rows, 0.0, n)
+            printed = result.summary().count("fn_")
+            assert printed == n, f"n={n}: printed {printed}, expected {n}"
+
+    def test_summary_default_limit_still_20(self):
+        # profile_file() applies the --top limit; with the default top=20 the
+        # summary should show exactly 20 rows.
+        rows = [
+            {"name": f"fn_{i}", "calls": 1, "tottime": 0.01, "cumtime": 0.01}
+            for i in range(50)
+        ]
+        selected = rows[:20]  # what profile_file(top=20) would keep
+        result = ProfileResult("demo.ltl", 1.0, selected, 0.0, 20)
+        assert result.summary().count("fn_") == 20
+
 
 # ─── TimingBlock Tests ──────────────────────────────────────────────────
 
