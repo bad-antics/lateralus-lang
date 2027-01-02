@@ -1,0 +1,186 @@
+// Advent of Code 2024 · Day 21 · Keypad Conundrum
+// A robot arm types on a numeric keypad; another robot arm types the
+// directions for the first, and so on, up a chain of directional
+// keypads, ending at you. Complexity of a code = (shortest button
+// sequence you must press) * (the code's numeric value).
+// Costs are computed recursively with memoization on
+// (from-key, to-key, chain depth): at depth 0 a human presses the
+// directional key directly; deeper, every candidate shortest path on
+// the keypad below is priced through the level above.
+// Part 2 is the same computation with 25 directional robots; the
+// problem publishes no sample answer for it, so only part 1 is
+// @test-ed here (part 2 still runs in main()).
+
+let SAMPLE = "029A
+980A
+179A
+456A
+379A"
+
+// key positions; pad 0 = numeric (gap at 3,0), pad 1 = directional
+// (gap at 0,0)
+fn pos_of(pad: int, ch: str) -> list {
+    if pad == 0 {
+        if ch == "7" { return [0, 0] }
+        if ch == "8" { return [0, 1] }
+        if ch == "9" { return [0, 2] }
+        if ch == "4" { return [1, 0] }
+        if ch == "5" { return [1, 1] }
+        if ch == "6" { return [1, 2] }
+        if ch == "1" { return [2, 0] }
+        if ch == "2" { return [2, 1] }
+        if ch == "3" { return [2, 2] }
+        if ch == "0" { return [3, 1] }
+        return [3, 2]
+    }
+    if ch == "^" { return [0, 1] }
+    if ch == "A" { return [0, 2] }
+    if ch == "<" { return [1, 0] }
+    if ch == "v" { return [1, 1] }
+    return [1, 2]
+}
+
+fn gap_of(pad: int) -> list {
+    if pad == 0 { return [3, 0] }
+    return [0, 0]
+}
+
+// all shortest move strings (without the final "A") from (r, c) to
+// (r2, c2) that never step on the pad's gap
+fn gen_paths(pad: int, r: int, c: int, r2: int, c2: int) -> list {
+    if r == r2 && c == c2 { return [""] }
+    let gap = gap_of(pad)
+    let out = []
+    if r < r2 && (r + 1 != gap[0] || c != gap[1]) {
+        let sub = gen_paths(pad, r + 1, c, r2, c2)
+        let i = 0
+        while i < len(sub) {
+            out = out + ["v" + sub[i]]
+            i = i + 1
+        }
+    }
+    if r > r2 && (r - 1 != gap[0] || c != gap[1]) {
+        let sub = gen_paths(pad, r - 1, c, r2, c2)
+        let i = 0
+        while i < len(sub) {
+            out = out + ["^" + sub[i]]
+            i = i + 1
+        }
+    }
+    if c < c2 && (r != gap[0] || c + 1 != gap[1]) {
+        let sub = gen_paths(pad, r, c + 1, r2, c2)
+        let i = 0
+        while i < len(sub) {
+            out = out + [">" + sub[i]]
+            i = i + 1
+        }
+    }
+    if c > c2 && (r != gap[0] || c - 1 != gap[1]) {
+        let sub = gen_paths(pad, r, c - 1, r2, c2)
+        let i = 0
+        while i < len(sub) {
+            out = out + ["<" + sub[i]]
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// cost of typing the sequence seq on a directional pad when `depth`
+// directional robots sit between you and that pad
+fn seq_cost(seq: str, depth: int, memo: list) -> int {
+    let total = 0
+    let cur = "A"
+    let i = 0
+    while i < len(seq) {
+        total = total + dir_cost(cur, seq[i], depth, memo)
+        cur = seq[i]
+        i = i + 1
+    }
+    return total
+}
+
+// min presses to move on a directional keypad from key a to key b and
+// press b, with `depth` robots above (depth 0 = you press directly)
+fn dir_cost(a: str, b: str, depth: int, memo: list) -> int {
+    let pa = pos_of(1, a)
+    let pb = pos_of(1, b)
+    let paths = gen_paths(1, pa[0], pa[1], pb[0], pb[1])
+    if depth == 0 {
+        return len(paths[0]) + 1
+    }
+    let key = a + "|" + b + "|" + str(depth)
+    if contains(memo, key) { return memo[key] }
+    let best = -1
+    let i = 0
+    while i < len(paths) {
+        let cost = seq_cost(paths[i] + "A", depth - 1, memo)
+        if best < 0 || cost < best { best = cost }
+        i = i + 1
+    }
+    memo[key] = best
+    return best
+}
+
+// your total button presses to type `code` on the numeric keypad with
+// `robots` directional robots in the chain
+fn code_length(code: str, robots: int) -> int {
+    let memo = {}
+    let total = 0
+    let cur = "A"
+    let i = 0
+    while i < len(code) {
+        let pa = pos_of(0, cur)
+        let pb = pos_of(0, code[i])
+        let paths = gen_paths(0, pa[0], pa[1], pb[0], pb[1])
+        let best = -1
+        let j = 0
+        while j < len(paths) {
+            let seq = paths[j] + "A"
+            let cost = 0
+            if robots == 0 {
+                cost = len(seq)
+            } else {
+                cost = seq_cost(seq, robots - 1, memo)
+            }
+            if best < 0 || cost < best { best = cost }
+            j = j + 1
+        }
+        total = total + best
+        cur = code[i]
+        i = i + 1
+    }
+    return total
+}
+
+fn solve(text: str, robots: int) -> int {
+    let total = 0
+    let lines = str_split(str_trim(text), "\n")
+    let i = 0
+    while i < len(lines) {
+        let code = str_trim(lines[i])
+        total = total + code_length(code, robots) * int(slice(code, 0, 3))
+        i = i + 1
+    }
+    return total
+}
+
+fn part1(text: str) -> int {
+    return solve(text, 2)
+}
+
+fn part2(text: str) -> int {
+    return solve(text, 25)
+}
+
+@test
+fn test_sample_part1() {
+    assert_eq(part1(SAMPLE), 126384)
+}
+
+fn main() {
+    print("Day 21 Part 1: " + str(part1(SAMPLE)))
+    print("Day 21 Part 2: " + str(part2(SAMPLE)))
+}
+
+main()
