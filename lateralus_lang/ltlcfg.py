@@ -489,6 +489,15 @@ class Config:
     def __init__(self, data: dict) -> None:
         self._data = data
         for section, fields in data.items():
+            # Reserved names stay available via bracket access
+            # (cfg["server"]["_data"], cfg.get("server._data")), but
+            # installing them as attributes would shadow the API:
+            # _data is the internal mapping itself, and get / to_dict /
+            # __getitem__ / __dict__ etc. are class attributes. Without
+            # this guard, e.g. a `_data` field makes to_dict() iterate a
+            # string and a `get` section makes cfg.get() uncallable.
+            if section == "_data" or hasattr(type(self), section):
+                continue
             if isinstance(fields, dict):
                 object.__setattr__(self, section, Config(fields))
             else:
