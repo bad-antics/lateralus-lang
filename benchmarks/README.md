@@ -1,7 +1,7 @@
 # Lateralus Benchmarks
 
 Cross-language micro-benchmarks comparing Lateralus against CPython and
-Node.js on five canonical workloads.
+Node.js on six canonical workloads.
 
 ## Structure
 
@@ -24,6 +24,7 @@ three backends produce byte-identical output before recording timings.
 | mandelbrot   | 150×100 grid, 255 max iterations           | 719122  |
 | binary_trees | Allocate & traverse a depth-12 binary tree | 8191    |
 | nbody        | 5-body gravitational sim, 5000 steps       | ≈ −14073.19 |
+| bobbin       | Sewing machine bobbin thread tracker       | 3 changes, 260mm discarded |
 
 ## Running
 
@@ -48,10 +49,10 @@ Output is written to `benchmarks/results/results.json` and
      primitive/struct variants aren't supported by the typed C codegen yet.
      It's skipped rather than faked.
 - On the workloads the C99 backend covers today, Lateralus is currently
-  **~60× faster than CPython** (fib), **~30× faster than CPython** (sieve
-  and mandelbrot), **~40× faster than CPython** (nbody). Those numbers are
-  with `gcc -O2` and no further tuning — LLVM IR + typed-IR specialisation
-  are on the v4.0 roadmap.
+   **~60× faster than CPython** (fib), **~30× faster than CPython** (sieve
+   and mandelbrot), **~40× faster than CPython** (nbody). Those numbers are
+   with `gcc -O2` and no further tuning — LLVM IR + typed-IR specialisation
+   are on the v4.0 roadmap.
 - All results are reproducible; contributions welcome.
 
 ## Honest Results (current)
