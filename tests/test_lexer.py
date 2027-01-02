@@ -133,3 +133,39 @@ class TestErrors:
         # @ and ? are now valid tokens in v1.1; use backtick which is never valid
         with pytest.raises(LexError):
             lex("`")
+
+
+class TestSuperscriptSubscript:
+    """Regression #3243: superscripts/subscripts must raise LexError, not ValueError."""
+
+    def test_superscript_after_digit_raises_lexerror(self):
+        with pytest.raises(LexError):
+            lex("a = 1\u00b2")
+
+    def test_subscript_after_digit_raises_lexerror(self):
+        with pytest.raises(LexError):
+            lex("a = 1\u2082")
+
+    def test_lone_superscript_raises_lexerror(self):
+        with pytest.raises(LexError):
+            lex("a = \u00b2")
+
+    def test_superscript_after_decimal_raises_lexerror(self):
+        with pytest.raises(LexError):
+            lex("a = 1.2\u00b2")
+
+    def test_superscript_after_exponent_raises_lexerror(self):
+        with pytest.raises(LexError):
+            lex("a = 1e2\u00b2")
+
+    def test_decimal_digits_still_parse(self):
+        for s in ["12", "\u0661\u0662", "1.2", "1e2", "1_000"]:
+            tokens = lex(s)
+            nums = [t for t in tokens if t.kind in (TK.INT, TK.FLOAT)]
+            assert nums, f"no number token for {s!r}"
+
+    def test_arabic_indic_digits_parse_as_12(self):
+        tokens = lex("\u0661\u0662")
+        nums = [t for t in tokens if t.kind in (TK.INT, TK.FLOAT)]
+        assert len(nums) == 1
+        assert nums[0].value == 12
