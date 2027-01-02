@@ -176,10 +176,14 @@ def euler_step(f: Callable, t: float, y: float, h: float) -> float:
 
 def rk4_step(f: Callable, t: float, y: float, h: float) -> float:
     """Single RK4 step."""
+    return _rk4_step(f, t, y, h, t + h/2, t + h)
+
+
+def _rk4_step(f: Callable, t: float, y: float, h: float, midpoint: float, endpoint: float) -> float:
     k1 = f(t, y)
-    k2 = f(t + h/2, y + h*k1/2)
-    k3 = f(t + h/2, y + h*k2/2)
-    k4 = f(t + h, y + h*k3)
+    k2 = f(midpoint, y + h*k1/2)
+    k3 = f(midpoint, y + h*k2/2)
+    k4 = f(endpoint, y + h*k3)
     return y + (h/6) * (k1 + 2*k2 + 2*k3 + k4)
 
 
@@ -204,12 +208,14 @@ def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
     ts = [t0]
     ys = [y0]
 
-    step_fn = rk4_step if method == "rk4" else euler_step
-
     t, y = t0, y0
-    for _ in range(n_steps):
-        y = step_fn(f, t, y, h)
-        t += h
+    for step in range(1, n_steps + 1):
+        endpoint = t1 if step == n_steps else t0 + step * h
+        if method == "rk4":
+            y = _rk4_step(f, t, y, h, t0 + (step - 0.5) * h, endpoint)
+        else:
+            y = euler_step(f, t, y, h)
+        t = endpoint
         ts.append(t)
         ys.append(y)
 
@@ -233,14 +239,16 @@ def solve_ode_system(f: Callable, y0: list[float], t_span: tuple[float, float],
     t = t0
     y = list(y0)
 
-    for _ in range(n_steps):
+    for step in range(1, n_steps + 1):
+        midpoint = t0 + (step - 0.5) * h
+        endpoint = t1 if step == n_steps else t0 + step * h
         k1 = f(t, y)
-        k2 = f(t + h/2, [y[i] + h*k1[i]/2 for i in range(dim)])
-        k3 = f(t + h/2, [y[i] + h*k2[i]/2 for i in range(dim)])
-        k4 = f(t + h, [y[i] + h*k3[i] for i in range(dim)])
+        k2 = f(midpoint, [y[i] + h*k1[i]/2 for i in range(dim)])
+        k3 = f(midpoint, [y[i] + h*k2[i]/2 for i in range(dim)])
+        k4 = f(endpoint, [y[i] + h*k3[i] for i in range(dim)])
 
         y = [y[i] + (h/6) * (k1[i] + 2*k2[i] + 2*k3[i] + k4[i]) for i in range(dim)]
-        t += h
+        t = endpoint
 
         ts.append(t)
         ys.append(list(y))
