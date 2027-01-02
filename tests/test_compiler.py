@@ -172,3 +172,28 @@ class TestCompileResult:
     def test_result_error_list_empty_on_success(self):
         r = check("fn f() { }")
         assert r.errors == [] or all(e.severity.value == "warning" for e in r.errors)
+
+    def test_python_str_split_empty_separator_and_str_reverse(self):
+        import io
+        from contextlib import redirect_stdout
+
+        src = (
+            'pub fn split(s: str, sep: str) -> list { return str_split(s, sep) }\n'
+            'pub fn join(parts: list, sep: str) -> str { return str_join(parts, sep) }\n'
+            'pub fn str_reverse(s: str) -> str {\n'
+            '    let parts = split(s, "")\n'
+            '    let reversed = reverse(parts)\n'
+            '    return join(reversed, "")\n'
+            '}\n'
+            'fn main() {\n'
+            '    println(str_reverse("abc"))\n'
+            '    println(str_reverse("한글"))\n'
+            '    println(str_reverse(""))\n'
+            '}\n'
+        )
+        r = Compiler().compile_source(src, target=Target.PYTHON)
+        assert r.ok and r.python_src
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(compile(r.python_src, "<test>", "exec"), {})
+        assert buf.getvalue().splitlines() == ["cba", "글한", ""]

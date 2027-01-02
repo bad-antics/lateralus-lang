@@ -264,7 +264,7 @@ class PythonTranspiler(ASTVisitor):
         self._w += "def str_upper(s):         return s.upper()"
         self._w += "def str_lower(s):         return s.lower()"
         self._w += "def str_trim(s):          return s.strip()"
-        self._w += "def str_split(s, sep):    return s.split(sep)"
+        self._w += "def str_split(s, sep):    return list(s) if sep == '' else s.split(sep)"
         self._w += "def str_join(lst, sep):   return sep.join(lst)"
         self._w += "def join(lst, sep=''):    return sep.join(str(x) for x in lst)"
         self._w += "def str_replace(s, a, b): return s.replace(a, b)"
