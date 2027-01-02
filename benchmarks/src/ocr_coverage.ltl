@@ -1,0 +1,270 @@
+// Subtitle OCR coverage check - measures how much subtitle time an OCR
+// pipeline missed when it split, merged or duplicated detections.
+
+// Merge overlapping intervals
+// intervals is a list of [start, end] pairs
+fn merge_intervals(intervals: list) -> list {
+    if len(intervals) == 0 {
+        return []
+    }
+    
+    // Sort by start time (simple bubble sort)
+    let mut sorted = intervals
+    let mut i = 0
+    while i < len(sorted) - 1 {
+        let mut j = 0
+        while j < len(sorted) - 1 - i {
+            if sorted[j][0] > sorted[j + 1][0] {
+                let temp = sorted[j]
+                sorted[j] = sorted[j + 1]
+                sorted[j + 1] = temp
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    // Merge overlapping intervals
+    let mut merged = [sorted[0]]
+    
+    let mut k = 1
+    while k < len(sorted) {
+        let last_idx = len(merged) - 1
+        let last_start = merged[last_idx][0]
+        let last_end = merged[last_idx][1]
+        let curr_start = sorted[k][0]
+        let curr_end = sorted[k][1]
+        
+        if curr_start <= last_end {
+            // Overlapping or adjacent, merge
+            if curr_end > last_end {
+                merged[last_idx] = [last_start, curr_end]
+            }
+        } else {
+            // No overlap, add new interval
+            merged = merged + [sorted[k]]
+        }
+        k = k + 1
+    }
+    
+    return merged
+}
+
+// Check OCR coverage for reference cues
+// ref_cues and detections are lists of [start, end] pairs
+fn coverage_check(ref_cues: list, detections: list) -> list {
+    let mut fully_missed = 0
+    let mut partially_missed = 0
+    let mut total_uncovered_ms = 0
+    let mut worst_gap_ms = 0
+    let mut worst_gap_idx = -1
+    
+    // Sort detections once
+    let mut sorted_dets = detections
+    let mut i = 0
+    while i < len(sorted_dets) - 1 {
+        let mut j = 0
+        while j < len(sorted_dets) - 1 - i {
+            if sorted_dets[j][0] > sorted_dets[j + 1][0] {
+                let temp = sorted_dets[j]
+                sorted_dets[j] = sorted_dets[j + 1]
+                sorted_dets[j + 1] = temp
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    let mut idx = 0
+    while idx < len(ref_cues) {
+        let ref_start = ref_cues[idx][0]
+        let ref_end = ref_cues[idx][1]
+        let ref_duration = ref_end - ref_start
+        
+        if ref_duration > 0 {
+            // Find detections that overlap with this cue
+            let mut overlapping = []
+            
+            let mut d = 0
+            while d < len(sorted_dets) {
+                let d_start = sorted_dets[d][0]
+                let d_end = sorted_dets[d][1]
+                
+                if d_start >= ref_end {
+                    // Detection starts after cue ends, no more overlaps
+                    d = d + 1
+                } else if d_end > ref_start {
+                    // Detection overlaps with cue, clip to cue boundaries
+                    let mut clip_start = ref_start
+                    if d_start > ref_start {
+                        clip_start = d_start
+                    }
+                    
+                    let mut clip_end = ref_end
+                    if d_end < ref_end {
+                        clip_end = d_end
+                    }
+                    
+                    if clip_start < clip_end {
+                        overlapping = overlapping + [[clip_start, clip_end]]
+                    }
+                    d = d + 1
+                } else {
+                    d = d + 1
+                }
+            }
+            
+            // Merge overlapping detections
+            let merged = merge_intervals(overlapping)
+            
+            // Calculate coverage
+            let mut coverage = 0
+            let mut m = 0
+            while m < len(merged) {
+                coverage = coverage + (merged[m][1] - merged[m][0])
+                m = m + 1
+            }
+            
+            let gap = ref_duration - coverage
+            
+            // Update statistics
+            if gap == ref_duration {
+                fully_missed = fully_missed + 1
+            } else if gap > 0 {
+                partially_missed = partially_missed + 1
+            }
+            
+            total_uncovered_ms = total_uncovered_ms + gap
+            
+            if gap > worst_gap_ms {
+                worst_gap_ms = gap
+                worst_gap_idx = idx
+            }
+        }
+        
+        idx = idx + 1
+    }
+    
+    return [fully_missed, partially_missed, total_uncovered_ms, worst_gap_ms, worst_gap_idx]
+}
+
+// Simple pseudo-random number generator
+fn next_random(seed: int) -> int {
+    return (seed * 1103515245 + 12345) % 2147483648
+}
+
+// Generate synthetic fixture for benchmarking
+fn generate_fixture(seed: int) -> list {
+    let mut ref_cues = []
+    let mut detections = []
+    let mut current_time = 0
+    let mut rng = seed
+    
+    // Generate 1000 reference cues (smaller for Lateralus due to interpreter speed)
+    let mut i = 0
+    while i < 1000 {
+        rng = next_random(rng)
+        let duration = 1000 + (rng % 4001)  // 1000-5000 ms
+        ref_cues = ref_cues + [[current_time, current_time + duration]]
+        
+        rng = next_random(rng)
+        current_time = current_time + duration + (rng % 2001)  // 0-2000 ms gap
+        i = i + 1
+    }
+    
+    // Generate detections based on patterns
+    let mut j = 0
+    while j < len(ref_cues) {
+        let ref_start = ref_cues[j][0]
+        let ref_end = ref_cues[j][1]
+        let ref_duration = ref_end - ref_start
+        
+        rng = next_random(rng)
+        let pattern = rng % 100
+        
+        if pattern < 8 {
+            // Fully missed (no detections) - do nothing
+            let dummy = 0
+        } else if pattern < 20 {
+            // Partially missed - single detection with gap
+            rng = next_random(rng)
+            let det_start = ref_start + (rng % (ref_duration / 2 + 1))
+            rng = next_random(rng)
+            let det_duration = ref_duration / 4 + (rng % (ref_duration / 4 + 1))
+            let det_end = det_start + det_duration
+            
+            let mut clip_end = ref_end
+            if det_end < ref_end {
+                clip_end = det_end
+            }
+            detections = detections + [[det_start, clip_end]]
+        } else if pattern < 35 {
+            // Split detection - two non-overlapping detections
+            let split_point = ref_start + ref_duration / 2
+            rng = next_random(rng)
+            let gap = 50 + (rng % 251)  // 50-300 ms
+            let det1_end = split_point - gap / 2
+            let det2_start = split_point + gap / 2
+            detections = detections + [[ref_start, det1_end]]
+            detections = detections + [[det2_start, ref_end]]
+        } else if pattern < 45 {
+            // Duplicate detections - overlapping
+            rng = next_random(rng)
+            let det_start = ref_start + (rng % (ref_duration / 3 + 1))
+            rng = next_random(rng)
+            let det_duration = ref_duration / 2 + (rng % (ref_duration / 2 + 1))
+            let det_end = det_start + det_duration
+            
+            let mut clip_end = ref_end
+            if det_end < ref_end {
+                clip_end = det_end
+            }
+            detections = detections + [[det_start, clip_end]]
+            
+            // Add duplicate with slight offset
+            rng = next_random(rng)
+            let offset = -100 + (rng % 201)  // -100 to 100
+            let dup_start = det_start + offset
+            let dup_end = det_end + offset
+            
+            let mut dup_clip_end = ref_end
+            if dup_end < ref_end {
+                dup_clip_end = dup_end
+            }
+            if dup_start < dup_clip_end {
+                detections = detections + [[dup_start, dup_clip_end]]
+            }
+        } else {
+            // Good coverage - single detection covering most of cue
+            rng = next_random(rng)
+            let det_start = ref_start + (rng % 101)  // 0-100 ms
+            rng = next_random(rng)
+            let det_end = ref_end - (rng % 101)  // 0-100 ms
+            detections = detections + [[det_start, det_end]]
+        }
+        
+        j = j + 1
+    }
+    
+    return [ref_cues, detections]
+}
+
+fn main() {
+    println("Generating fixture...")
+    let fixture = generate_fixture(42)
+    let ref_cues = fixture[0]
+    let detections = fixture[1]
+    
+    println("Reference cues: " + len(ref_cues))
+    println("Detections: " + len(detections))
+    
+    println("Running coverage check...")
+    let result = coverage_check(ref_cues, detections)
+    
+    println("Fully missed: " + result[0])
+    println("Partially missed: " + result[1])
+    println("Total uncovered: " + result[2] + " ms")
+    println("Worst gap: " + result[3] + " ms at cue index " + result[4])
+}
+
+main()
