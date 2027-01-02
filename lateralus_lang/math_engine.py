@@ -326,6 +326,15 @@ class Matrix:
         if self.rows != self.cols:
             raise ValueError("inverse requires a square matrix")
         n = self.rows
+        # Keep the 2x2 determinant exact until the final divisions.
+        # (proposed by @Fkleppe in issue #2335)
+        if n == 2 and all(type(v) is int for row in self._data for v in row):
+            (a, b), (c, d) = self._data
+            det = a * d - b * c
+            if det == 0:
+                raise ValueError("Matrix is singular — no inverse exists")
+            return Matrix([[d / det, -b / det], [-c / det, a / det]])
+
         aug = [[float(self._data[r][c]) for c in range(n)] +
                [1.0 if r == c else 0.0 for c in range(n)]
                for r in range(n)]
