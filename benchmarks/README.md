@@ -71,3 +71,28 @@ closing the remaining gap is:
 5. **Typed-IR specialisation** for `int`/`float` hot loops
 
 See [`results/results.md`](./results/results.md) for the latest table.
+
+## Optional example: streaming sensor statistics
+
+The Welford example computes a one-pass mean and sample variance without
+holding the input stream in memory. It is separate from the five-workload
+harness above. Each run checks an empty stream, one reading, four constant
+readings, and a three-reading ramp before processing 600,000 deterministic
+synthetic readings. It prints a count and two fixed-point values per case.
+The example reports zero variance when there are fewer than two readings.
+
+From the repository root, build and check both implementations:
+
+```sh
+build_dir=$(mktemp -d)
+python3 -m lateralus_lang c examples/welford_sensor_monitor.ltl -o "$build_dir/monitor.c"
+gcc -std=c99 -O2 -ffp-contract=off "$build_dir/monitor.c" -lm -o "$build_dir/monitor"
+python3 benchmarks/check_welford_sensor_monitor.py "$build_dir/monitor" --benchmark
+```
+
+A Linux x86-64 run with CPython 3.13.5 and GCC 14.2.0 measured 235.50 ms
+for Python and 4.77 ms for the native executable (49.40x). These are
+medians of nine processes per implementation, including process startup
+but not the one-time native build. The checker verifies both outputs
+first, then alternates timing order. The pinned synthetic mean and variance
+were independently checked using exact integer sums and squared sums.
