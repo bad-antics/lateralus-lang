@@ -90,12 +90,86 @@ def check_tree(node):
     return 1 + check_tree(node.left) + check_tree(node.right)
 
 
+def fresh_filament(moves):
+    """
+    Count fresh filament advanced across split retractions in 3D printing.
+
+    A slicer can retract filament during travel and restore it over several
+    moves.  This tracks the length still retracted and counts only forward
+    motion beyond it.
+
+    Returns: (fresh_units, final_retracted)
+    - fresh_units: total fresh filament advanced
+    - final_retracted: amount still retracted at the end
+
+    Example: [100, -30, 10, 25, -20] -> (105, 20)
+    """
+    retracted = 0
+    fresh = 0
+    for move in moves:
+        if move < 0:
+            retracted += -move
+        else:
+            if retracted > 0:
+                un_retract = min(move, retracted)
+                retracted -= un_retract
+                fresh += move - un_retract
+            else:
+                fresh += move
+    return fresh, retracted
+
+
+def fresh_filament_max_pos(moves):
+    """
+    Independent check: fresh filament equals maximum cumulative position.
+
+    This provides an alternative way to verify the fresh_filament calculation.
+    """
+    pos = 0
+    max_pos = 0
+    for move in moves:
+        pos += move
+        if pos > max_pos:
+            max_pos = pos
+    return max_pos
+
+
+def bench_fresh_filament():
+    """
+    Deterministic workload for benchmarking fresh filament calculation.
+    Simulates a complex print with many retractions and restorations.
+    """
+    # Generate a realistic print sequence with retractions
+    moves = []
+    for i in range(10000):
+        if i % 100 == 0:
+            # Retraction
+            moves.append(-50)
+        elif i % 100 == 50:
+            # Restoration spread over several moves
+            moves.append(10)
+            moves.append(10)
+            moves.append(10)
+            moves.append(10)
+            moves.append(10)
+        else:
+            # Normal extrusion
+            moves.append(5)
+
+    fresh, retracted = fresh_filament(moves)
+    # Verify against independent check
+    max_pos = fresh_filament_max_pos(moves)
+    assert fresh == max_pos, f"Mismatch: {fresh} != {max_pos}"
+    return fresh
+
+
 BENCHMARKS = {
     "fib": lambda: fib(32),
     "sieve": lambda: sieve(50000),
     "mandelbrot": lambda: mandelbrot(150, 100, 255),
     "nbody": lambda: nbody(5, 5000),
     "binary_trees": lambda: check_tree(make_tree(12)),
+    "fresh_filament": bench_fresh_filament,
 }
 
 
