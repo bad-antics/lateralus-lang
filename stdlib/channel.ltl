@@ -12,24 +12,39 @@
 //   channel_close(ch)               // close the channel
 //
 // Select:
-//   let result = select([ch1, ch2]) // wait on multiple channels
+//   let result = channel_select([ch1, ch2]) // wait on multiple channels
 // =======================================================================
 
 module channel
+
+import time
+
+// Internal: list without its first element (the toolchain has no
+// slice syntax yet, so channel_recv/try_recv use this instead of
+// buffer[1:]).
+fn drop_first(xs: list) -> list {
+    let out = []
+    let i = 1
+    while i < len(xs) {
+        out = out + [xs[i]]
+        i = i + 1
+    }
+    return out
+}
 
 // -- Channel -------------------------------------------------------------
 
 /// Create a new buffered channel with the given capacity.
 /// A capacity of 0 creates an unbuffered (synchronous) channel.
 pub fn channel_new(capacity: int) -> map {
-    return {
-        "type":     "channel",
-        "buffer":   [],
-        "capacity": max(capacity, 0),
-        "closed":   false,
-        "send_count": 0,
-        "recv_count": 0,
-    }
+    let ch = {}
+    ch["type"] = "channel"
+    ch["buffer"] = []
+    ch["capacity"] = max(capacity, 0)
+    ch["closed"] = false
+    ch["send_count"] = 0
+    ch["recv_count"] = 0
+    return ch
 }
 
 /// Create an unbuffered channel (synchronous send/recv).
@@ -51,7 +66,6 @@ pub fn channel_send(ch: map, value) -> bool {
             if ch["closed"] {
                 return false
             }
-            yield()
         }
     }
 
@@ -68,11 +82,10 @@ pub fn channel_recv(ch: map) {
         if ch["closed"] {
             return none
         }
-        yield()
     }
 
     let value = ch["buffer"][0]
-    ch["buffer"] = ch["buffer"][1:]
+    ch["buffer"] = drop_first(ch["buffer"])
     ch["recv_count"] = ch["recv_count"] + 1
     return value
 }
@@ -96,7 +109,7 @@ pub fn try_recv(ch: map) {
         return none
     }
     let value = ch["buffer"][0]
-    ch["buffer"] = ch["buffer"][1:]
+    ch["buffer"] = drop_first(ch["buffer"])
     ch["recv_count"] = ch["recv_count"] + 1
     return value
 }
@@ -139,7 +152,7 @@ pub fn pending(ch: map) -> int {
 ///
 /// Polls channels in order and returns the first with data.
 /// If all channels are closed and empty, returns none.
-pub fn select(channels: list) {
+pub fn channel_select(channels: list) {
     loop {
         let all_closed = true
         for i in range(0, len(channels)) {
@@ -149,24 +162,23 @@ pub fn select(channels: list) {
             }
             if len(ch["buffer"]) > 0 {
                 let value = channel_recv(ch)
-                return {
-                    "index":   i,
-                    "value":   value,
-                    "channel": ch,
-                }
+                let result = {}
+                result["index"] = i
+                result["value"] = value
+                result["channel"] = ch
+                return result
             }
         }
         if all_closed {
             return none
         }
-        yield()
     }
 }
 
 /// Select with a timeout (in milliseconds).
 /// Returns the select result, or none if timed out.
 pub fn select_timeout(channels: list, timeout_ms: int) {
-    let start = clock_ms()
+    let start = time.time() * 1000
     loop {
         let all_closed = true
         for i in range(0, len(channels)) {
@@ -176,20 +188,19 @@ pub fn select_timeout(channels: list, timeout_ms: int) {
             }
             if len(ch["buffer"]) > 0 {
                 let value = channel_recv(ch)
-                return {
-                    "index":   i,
-                    "value":   value,
-                    "channel": ch,
-                }
+                let result = {}
+                result["index"] = i
+                result["value"] = value
+                result["channel"] = ch
+                return result
             }
         }
         if all_closed {
             return none
         }
-        if clock_ms() - start >= timeout_ms {
+        if time.time() * 1000 - start >= timeout_ms {
             return none
         }
-        yield()
     }
 }
 
@@ -213,7 +224,7 @@ pub fn fan_out(source: map, n: int, capacity: int) -> list {
         } else if is_closed(source) {
             break
         } else {
-            yield()
+            pass  // busy-wait: no yield() in the toolchain yet
         }
     }
 
@@ -243,7 +254,7 @@ pub fn fan_in(sources: list, capacity: int) -> map {
             }
         }
         if done < len(sources) {
-            yield()
+            pass  // busy-wait
         }
     }
 
@@ -266,7 +277,7 @@ pub fn pipeline(input: map, transform, capacity: int) -> map {
         } else if is_closed(input) {
             break
         } else {
-            yield()
+            pass  // busy-wait: no yield() in the toolchain yet
         }
     }
 
@@ -298,7 +309,7 @@ pub fn collect(ch: map) -> list {
         if val != none {
             result = result + [val]
         } else {
-            yield()
+            pass  // busy-wait: no yield() in the toolchain yet
         }
     }
     return result
@@ -308,11 +319,11 @@ pub fn collect(ch: map) -> list {
 
 /// Get channel statistics.
 pub fn stats(ch: map) -> map {
-    return {
-        "capacity":   ch["capacity"],
-        "pending":    len(ch["buffer"]),
-        "sent":       ch["send_count"],
-        "received":   ch["recv_count"],
-        "closed":     ch["closed"],
-    }
+    let s = {}
+    s["capacity"] = ch["capacity"]
+    s["pending"] = len(ch["buffer"])
+    s["sent"] = ch["send_count"]
+    s["received"] = ch["recv_count"]
+    s["closed"] = ch["closed"]
+    return s
 }
