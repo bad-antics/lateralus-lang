@@ -187,6 +187,35 @@ pub fn test_metrics_histogram() -> bool {
     return index_of(text, "lat_bucket") >= 0 && index_of(text, "lat_count") >= 0
 }
 
+pub fn test_metrics_label_delimiter_collision() -> bool {
+    // Regression test: label values containing delimiters (commas, equals)
+    // must not cause distinct series to be merged.
+    let reg = metrics_new_registry()
+    metrics_register_counter(reg, "requests_total", "total requests")
+    
+    // Two distinct label sets that would collide with naive comma-joining
+    let lbl1 = {}
+    lbl1["a"] = "x,b=y"
+    lbl1["b"] = "z"
+    
+    let lbl2 = {}
+    lbl2["a"] = "x"
+    lbl2["b"] = "y,b=z"
+    
+    metrics_inc(reg, "requests_total", lbl1, 1.0)
+    metrics_inc(reg, "requests_total", lbl2, 2.0)
+    
+    let text = metrics_render_prometheus(reg)
+    
+    // Both series should appear in the output with their correct values
+    // Series 1: a="x,b=y",b="z" should have value 1
+    // Series 2: a="x",b="y,b=z" should have value 2
+    let has_series1 = index_of(text, "a=\"x,b=y\"") >= 0 && index_of(text, "b=\"z\"") >= 0
+    let has_series2 = index_of(text, "a=\"x\"") >= 0 && index_of(text, "b=\"y,b=z\"") >= 0
+    
+    return has_series1 && has_series2
+}
+
 // -- tracing --------------------------------------------------------
 
 pub fn test_tracing_span_lifecycle() -> bool {
@@ -235,6 +264,7 @@ pub fn run_all() -> map {
     results["tar_roundtrip"]              = test_tar_roundtrip()
     results["metrics_counter"]            = test_metrics_counter()
     results["metrics_histogram"]          = test_metrics_histogram()
+    results["metrics_label_delimiter_collision"] = test_metrics_label_delimiter_collision()
     results["tracing_span_lifecycle"]     = test_tracing_span_lifecycle()
     results["tracing_traceparent_roundtrip"] = test_tracing_traceparent_roundtrip()
     return results
