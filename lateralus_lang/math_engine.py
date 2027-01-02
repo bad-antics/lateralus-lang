@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 import operator
+import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 from fractions import Fraction
@@ -77,7 +78,8 @@ class LTLNumber:
         elif isinstance(value, float):
             self._val = Decimal(str(value))
         elif isinstance(value, str):
-            self._val = Decimal(value) if "." in value else int(value)
+            exponent = re.fullmatch(r"[+-]?\d+[eE][+-]?\d+", value.strip())
+            self._val = Decimal(value) if "." in value or exponent else int(value)
         elif isinstance(value, (Decimal, complex)):
             self._val = value
         else:
