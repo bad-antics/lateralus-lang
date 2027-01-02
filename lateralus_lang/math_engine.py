@@ -167,6 +167,11 @@ def _coerce_op(a, b, op):
     if isinstance(a, complex) or isinstance(b, complex):
         return op(complex(a) if not isinstance(a, complex) else a,
                   complex(b) if not isinstance(b, complex) else b)
+    # Promote int/float mixes to Decimal to avoid precision loss
+    if isinstance(a, int) and isinstance(b, float):
+        b = Decimal(str(b))
+    elif isinstance(a, float) and isinstance(b, int):
+        a = Decimal(str(a))
     if isinstance(a, Decimal) or isinstance(b, Decimal):
         da = Decimal(str(a)) if not isinstance(a, Decimal) else a
         db = Decimal(str(b)) if not isinstance(b, Decimal) else b
