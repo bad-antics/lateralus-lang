@@ -198,6 +198,9 @@ def solve_ode(f: Callable, y0: float, t_span: tuple[float, float],
     Returns:
         (t_values, y_values)
     """
+    if method not in ("rk4", "euler"):
+        raise ValueError("method must be 'rk4' or 'euler'")
+
     t0, t1 = t_span
     h = (t1 - t0) / n_steps
 
