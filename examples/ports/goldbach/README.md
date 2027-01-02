@@ -1,8 +1,9 @@
 # Goldbach port — Python → Lateralus ($25 port micro-bounty)
 
-An idiomatic ~50-line Python program (58 code lines, excluding
-docstring/comments) that checks the Goldbach conjecture by trial
-division for every even `n` in `[4, 200000]`, ported to Lateralus.
+An idiomatic ~50-line Python program (74 lines total, 39 code lines
+excluding docstrings, comments, and blanks) that checks the Goldbach
+conjecture by trial division for every even `n` in `[4, 200000]`,
+ported to Lateralus.
 
 - `reference.py` — original Python implementation.
 - `port.ltl` — Lateralus port mirroring the same algorithm exactly:
@@ -44,7 +45,8 @@ Median of 5 runs, this machine (Python 3.14.4, gcc -O3):
 | Compiled Lateralus (C backend) | 0.154 s |
 
 The compiled Lateralus version is ~7.8× faster on wall time.
-Compilation was timed separately, as required by BOUNTIES.md.
+Compilation was timed separately (~0.25 s total for transpile + gcc -O3;
+compile + run still beats Python by >3×).
 
 Note: the C backend does not like `is_prime(p) and is_prime(n - p)`
 between two `bool`-returning functions, so the inner test is nested
