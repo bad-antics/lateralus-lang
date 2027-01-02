@@ -1,0 +1,182 @@
+// Perishable inventory allocation using FEFO (First Expiring, First Out)
+// Allocates stock to orders by earliest expiry date
+
+fn make_stock_item(batch_id: str, expiry_day: int, quantity: int) -> map {
+    let item = {}
+    item["batch_id"] = batch_id
+    item["expiry_day"] = expiry_day
+    item["quantity"] = quantity
+    return item
+}
+
+fn make_order(order_id: str, quantity: int) -> map {
+    let order = {}
+    order["order_id"] = order_id
+    order["quantity"] = quantity
+    return order
+}
+
+fn make_allocation(order_id: str, batch_id: str, quantity: int) -> map {
+    let alloc = {}
+    alloc["order_id"] = order_id
+    alloc["batch_id"] = batch_id
+    alloc["quantity"] = quantity
+    return alloc
+}
+
+fn allocate_inventory(stock: list, orders: list, current_day: int) -> map {
+    // Filter out already expired stock
+    let valid_stock = []
+    let expired_items = []
+    let total_wasted = 0
+    
+    for item in stock {
+        if item["expiry_day"] >= current_day {
+            valid_stock = valid_stock + [item]
+        } else {
+            expired_items = expired_items + [item]
+            total_wasted = total_wasted + item["quantity"]
+        }
+    }
+    
+    // Sort by expiry day (FEFO - First Expiring, First Out)
+    valid_stock = valid_stock |> sort_by(fn(x) x["expiry_day"])
+    
+    let allocations = []
+    let stock_remaining = {}
+    
+    for batch in valid_stock {
+        stock_remaining[batch["batch_id"]] = batch["quantity"]
+    }
+    
+    for order in orders {
+        let order_id = order["order_id"]
+        let needed = order["quantity"]
+        
+        // Allocate from batches in expiry order
+        for batch in valid_stock {
+            if needed <= 0 {
+                break
+            }
+            
+            let batch_id = batch["batch_id"]
+            let available = stock_remaining[batch_id]
+            
+            if available > 0 {
+                let allocate_qty = min(needed, available)
+                allocations = allocations + [make_allocation(order_id, batch_id, allocate_qty)]
+                stock_remaining[batch_id] = available - allocate_qty
+                needed = needed - allocate_qty
+            }
+        }
+    }
+    
+    let result = {}
+    result["allocations"] = allocations
+    result["expired_items"] = expired_items
+    result["total_wasted"] = total_wasted
+    return result
+}
+
+fn run_test_case(name: str, stock: list, orders: list, current_day: int) {
+    println("\n=== " + name + " ===")
+    println("Current day: " + str(current_day))
+    println("Stock: " + str(stock))
+    println("Orders: " + str(orders))
+    
+    let result = allocate_inventory(stock, orders, current_day)
+    let allocations = result["allocations"]
+    let expired = result["expired_items"]
+    let wasted = result["total_wasted"]
+    
+    println("Allocations: " + str(allocations))
+    if len(expired) > 0 {
+        println("Expired items: " + str(expired))
+        println("Total wasted: " + str(wasted))
+    }
+    
+    // Verify total allocated matches orders (or stock if insufficient)
+    let total_allocated = 0
+    for a in allocations {
+        total_allocated = total_allocated + a["quantity"]
+    }
+    
+    let total_ordered = 0
+    for o in orders {
+        total_ordered = total_ordered + o["quantity"]
+    }
+    
+    let total_available = 0
+    for s in stock {
+        if s["expiry_day"] >= current_day {
+            total_available = total_available + s["quantity"]
+        }
+    }
+    
+    println("Total ordered: " + str(total_ordered) + ", Allocated: " + str(total_allocated) + ", Available: " + str(total_available))
+}
+
+fn main() {
+    // Test case 1: Basic FEFO allocation
+    let stock1 = [
+        make_stock_item("B1", 10, 50),
+        make_stock_item("B2", 5, 30),
+        make_stock_item("B3", 15, 40)
+    ]
+    let orders1 = [
+        make_order("O1", 40),
+        make_order("O2", 20)
+    ]
+    run_test_case("Basic FEFO", stock1, orders1, 1)
+    
+    // Test case 2: Expiry-day case (items expiring today)
+    let stock2 = [
+        make_stock_item("B1", 5, 20),
+        make_stock_item("B2", 5, 30),
+        make_stock_item("B3", 10, 25)
+    ]
+    let orders2 = [
+        make_order("O1", 40)
+    ]
+    run_test_case("Expiry-day items", stock2, orders2, 5)
+    
+    // Test case 3: Stockout case (insufficient stock)
+    let stock3 = [
+        make_stock_item("B1", 7, 15),
+        make_stock_item("B2", 12, 20)
+    ]
+    let orders3 = [
+        make_order("O1", 50)
+    ]
+    run_test_case("Stockout case", stock3, orders3, 1)
+    
+    // Test case 4: Already expired items
+    let stock4 = [
+        make_stock_item("B1", 3, 25),
+        make_stock_item("B2", 8, 35),
+        make_stock_item("B3", 15, 20)
+    ]
+    let orders4 = [
+        make_order("O1", 30),
+        make_order("O2", 15)
+    ]
+    run_test_case("Already expired items", stock4, orders4, 5)
+    
+    // Test case 5: Multiple orders, complex FEFO
+    let stock5 = [
+        make_stock_item("B1", 6, 10),
+        make_stock_item("B2", 8, 25),
+        make_stock_item("B3", 10, 15),
+        make_stock_item("B4", 12, 30)
+    ]
+    let orders5 = [
+        make_order("O1", 20),
+        make_order("O2", 25),
+        make_order("O3", 10)
+    ]
+    run_test_case("Complex FEFO", stock5, orders5, 1)
+    
+    println("\n=== All test cases completed ===")
+}
+
+main()
