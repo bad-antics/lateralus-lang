@@ -192,10 +192,75 @@ def power_mod(base: int, exp: int, modulus: int) -> int:
     return pow(base, exp, modulus)
 
 
+# --- Stock span (monotonic stack) -------------------------------------
+
+def daily_stock_span(prices: list) -> list:
+    """
+    Calculate the stock span for each day using a monotonic stack.
+    
+    The span of a day is the number of consecutive days (including the current day)
+    where the price was less than or equal to the current day's price.
+    
+    Uses a monotonic decreasing stack for O(n) time complexity.
+    
+    Args:
+        prices: List of daily stock prices
+        
+    Returns:
+        List of spans for each day
+        
+    Example:
+        >>> daily_stock_span([100, 80, 60, 70, 60, 75, 85])
+        [1, 1, 1, 2, 1, 4, 6]
+    """
+    n = len(prices)
+    if n == 0:
+        return []
+    
+    spans = [0] * n
+    # Stack stores indices of prices in decreasing order
+    stack = []
+    
+    for i in range(n):
+        # Pop all indices where price is less than or equal to current price
+        while stack and prices[stack[-1]] <= prices[i]:
+            stack.pop()
+        
+        # Span is distance to previous greater element (or i+1 if none)
+        if stack:
+            spans[i] = i - stack[-1]
+        else:
+            spans[i] = i + 1
+        
+        # Push current index
+        stack.append(i)
+    
+    return spans
+
+
+def _brute_force_stock_span(prices: list) -> list:
+    """
+    Brute-force O(n^2) implementation for testing/verification.
+    
+    For each day, count backwards until we find a price greater than current.
+    """
+    n = len(prices)
+    spans = []
+    for i in range(n):
+        span = 1
+        j = i - 1
+        while j >= 0 and prices[j] <= prices[i]:
+            span += 1
+            j -= 1
+        spans.append(span)
+    return spans
+
+
 __all__ = [
     'bubble_sort', 'insertion_sort', 'merge_sorted', 'merge_sort', 'quick_sort',
     'binary_search', 'linear_search', 'find_min_index', 'find_max_index',
     'unique', 'flatten', 'chunk', 'interleave', 'rotate', 'sliding_window',
     'is_palindrome', 'count_occurrences', 'caesar_cipher',
     'gcd', 'lcm', 'is_prime', 'primes_up_to', 'fibonacci_sequence', 'power_mod',
+    'daily_stock_span',
 ]
