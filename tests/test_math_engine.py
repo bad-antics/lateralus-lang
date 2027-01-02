@@ -292,6 +292,20 @@ class TestNumericalMethods:
         result = trapezoidal_integrate(lambda x: x*x, 0, 1, 10000)
         assert result == pytest.approx(1/3, abs=1e-4)
 
+    def test_trapezoidal_piecewise_linear_reflection(self):
+        # Regression test for issue #2424
+        # Both forward and reverse orientations should integrate to 1.0
+        y = [0.0, 2.0**53, 1.0, -(2.0**53), 0.0]
+        for values in (y, y[::-1]):
+            def f(x):
+                i = int(x)
+                if x == i:
+                    return values[i]
+                t = x - i
+                return (1 - t) * values[i] + t * values[i+1]
+            result = trapezoidal_integrate(f, 0.0, 4.0, n=4)
+            assert result == pytest.approx(1.0, abs=1e-10)
+
     def test_simpson(self):
         # ∫₀^π sin(x) dx = 2
         result = simpson_integrate(math.sin, 0, math.pi, 1000)
